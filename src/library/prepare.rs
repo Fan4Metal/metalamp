@@ -356,9 +356,6 @@ pub struct Profile {
     /// The tag's parts not in `keep` removed.
     pub clean: bool,
     pub keep: Vec<TagPart>,
-    /// Their text fields emptied rather than removed (Tag&Rename's way);
-    /// pictures and data go all the same.
-    pub clean_clears: bool,
     /// An MP3's ID3v1 and APE tags removed (else as the settings say).
     pub only_id3v2: bool,
     /// The fields every file is to have.
@@ -451,7 +448,6 @@ impl Default for Profile {
             unify: Unify::ALL.to_vec(),
             fill: Fill::ALL.to_vec(),
             clean: true,
-            clean_clears: false,
             keep: vec![
                 TagPart::Composer,
                 TagPart::Lyrics,
@@ -1325,8 +1321,6 @@ pub struct Plan {
     pub from_folder: Vec<Key>,
     /// The fields given the album's own values (`ThisAlbum`).
     pub own: Vec<Key>,
-    /// The text fields of the parts not kept are emptied, not removed.
-    pub clears: bool,
     /// The tag's parts the album's files hold, each with its items (one
     /// of a code), in `TagPart::ALL`'s order: what the preset's "Keep"
     /// keeps or not, for this album.
@@ -1769,12 +1763,10 @@ pub fn plan(
                 }
             }
             if profile.clean {
-                // Cleared, an empty text field is as wanted already.
                 plan.removed = tag
                     .parts
                     .iter()
                     .filter(|i| !profile.keep.contains(&i.part))
-                    .filter(|i| !(profile.clean_clears && i.text && i.value.is_empty()))
                     .cloned()
                     .collect();
             }
@@ -2072,7 +2064,6 @@ pub fn plan(
         year: common(&values, Key::Year).unwrap_or_default(),
         own,
         parts,
-        clears: profile.clean && profile.clean_clears,
     }
 }
 
@@ -2156,7 +2147,6 @@ pub fn apply(
             }
             if profile.clean {
                 changes.keep = Some(profile.keep.clone());
-                changes.clear = profile.clean_clears;
             }
             if f.cover
                 && let Some(cover) = &plan.cover
@@ -2494,7 +2484,6 @@ mod tests {
                         code: format!("{p:?}"),
                         key: None,
                         value: String::new(),
-                        text: true,
                     })
                     .collect(),
                 ..Default::default()
@@ -2777,10 +2766,8 @@ mod tests {
             .filter(|e| e.file_type().is_file() && crate::filetypes::is_audio(e.path()))
             .map(walkdir::DirEntry::into_path)
             .collect();
-        // `METALAMP_CLEAR=1`: the parts emptied, not removed.
         let profile = Profile {
             extras: Extras::Keep,
-            clean_clears: std::env::var_os("METALAMP_CLEAR").is_some_and(|v| !v.is_empty()),
             ..Profile::default()
         };
         let source = read(paths);

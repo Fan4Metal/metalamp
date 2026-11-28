@@ -274,10 +274,6 @@ pub struct Changes {
     /// The parts of the tag beyond the main fields that stay, the rest
     /// removed (an album's preparation, `prepare`); `None`: all stay.
     pub keep: Option<Vec<TagPart>>,
-    /// With `keep`: the other parts' text fields emptied, not removed, as
-    /// Tag&Rename leaves them; pictures and data that are no text go all
-    /// the same.
-    pub clear: bool,
 }
 
 /// The parts of a tag beyond the main fields, kept or removed as a whole
@@ -522,8 +518,6 @@ pub struct Item {
     pub key: Option<ItemKey>,
     /// Its text, empty when it has none (or is not text).
     pub value: String,
-    /// It is text, which can be emptied (not a picture, nor data).
-    pub text: bool,
 }
 
 /// An ID3v2 frame as an [`Item`].
@@ -556,55 +550,28 @@ fn frame_item(frame: &Frame, part: TagPart) -> Item {
         code,
         key,
         value: value.trim_matches('\0').trim().to_owned(),
-        text: matches!(
-            frame,
-            Frame::Text(_) | Frame::UserText(_) | Frame::Comment(_) | Frame::UnsynchronizedText(_)
-        ),
     }
 }
 
-/// A text frame's text emptied.
-fn emptied(frame: &mut Frame) {
-    match frame {
-        Frame::Text(f) => f.value = "".into(),
-        Frame::UserText(f) => f.content = "".into(),
-        Frame::Comment(f) => f.content = "".into(),
-        Frame::UnsynchronizedText(f) => f.content = "".into(),
-        _ => {}
-    }
-}
-
-/// Removes the frames of the parts not in `keep` (or with `clear`,
-/// empties their text ones), before the tag is split; what was removed or
-/// emptied (a frame empty already is left alone).
-fn strip_frames(tag: &mut Id3v2Tag, keep: &[TagPart], clear: bool) -> Vec<Item> {
+/// Removes the frames of the parts not in `keep`, before the tag is
+/// split; what was removed.
+fn strip_frames(tag: &mut Id3v2Tag, keep: &[TagPart]) -> Vec<Item> {
     let mut removed = Vec::new();
-    tag.retain_mut(|frame| match part_of_frame(frame) {
+    tag.retain(|frame| match part_of_frame(frame) {
         Some(part) if !keep.contains(&part) => {
-            let item = frame_item(frame, part);
-            if clear && item.text {
-                if !item.value.is_empty() {
-                    emptied(frame);
-                    removed.push(item);
-                }
-                true
-            } else {
-                removed.push(item);
-                false
-            }
+            removed.push(frame_item(frame, part));
+            false
         }
         _ => true,
     });
     removed
 }
 
-/// Removes the common tag's items of the parts not in `keep` (or with
-/// `clear`, empties their text ones), and its pictures other than the
-/// front cover (the first front cover, else the first picture) unless
-/// `TagPart::Pictures` is kept; what was removed or emptied.
-fn strip_items(tag: &mut Tag, keep: &[TagPart], clear: bool) -> Vec<Item> {
+/// Removes the common tag's items of the parts not in `keep`, and its
+/// pictures other than the front cover (the first front cover, else the
+/// first picture) unless `TagPart::Pictures` is kept; what was removed.
+fn strip_items(tag: &mut Tag, keep: &[TagPart]) -> Vec<Item> {
     let mut removed = Vec::new();
-    let mut cleared = Vec::new();
     let tag_type = tag.tag_type();
     tag.retain(|item| match part_of_key(item.key()) {
         Some(part) if !keep.contains(&part) => {
@@ -612,31 +579,17 @@ fn strip_items(tag: &mut Tag, keep: &[TagPart], clear: bool) -> Vec<Item> {
                 .key()
                 .map_key(tag_type)
                 .map_or_else(|| format!("{:?}", item.key()), str::to_owned);
-            let text = item.value().text();
-            let value = text.or(item.value().locator()).unwrap_or("").trim().to_owned();
-            if clear && text.is_some() && value.is_empty() {
-                return true;
-            }
-            if clear && text.is_some() {
-                let mut empty = lofty::tag::TagItem::new(item.key(), lofty::tag::ItemValue::Text(String::new()));
-                empty.set_lang(*item.lang());
-                empty.set_description(item.description().to_owned());
-                cleared.push(empty);
-            }
+            let value = item.value().text().or(item.value().locator()).unwrap_or("");
             removed.push(Item {
                 part,
                 code,
                 key: Some(item.key()),
-                value,
-                text: text.is_some(),
+                value: value.trim().to_owned(),
             });
             false
         }
         _ => true,
     });
-    for item in cleared {
-        tag.push_unchecked(item);
-    }
     if !keep.contains(&TagPart::Pictures) && tag.pictures().len() > 1 {
         let cover = tag
             .pictures()
@@ -651,7 +604,6 @@ fn strip_items(tag: &mut Tag, keep: &[TagPart], clear: bool) -> Vec<Item> {
                     code: format!("{:?}", picture.pic_type()),
                     key: None,
                     value: String::new(),
-                    text: false,
                 });
             }
         }
@@ -685,7 +637,7 @@ pub fn inspect(path: &Path) -> Result<Inspected, String> {
                 .or_else(|| tag.pictures().first())
                 .map(|p| p.data().to_vec());
             let mut parts = raw;
-            parts.extend(strip_items(&mut tag.clone(), &[], false));
+            parts.extend(strip_items(&mut tag.clone(), &[]));
             Ok(Inspected {
                 main,
                 parts,
@@ -696,7 +648,7 @@ pub fn inspect(path: &Path) -> Result<Inspected, String> {
         },
         None,
         Id3Version::default(),
-        Some((&[], false)),
+        Some(&[]),
     )?;
     if FileType::from_path(path) == Some(FileType::Mpeg) {
         let options = ParseOptions::new().read_properties(false);
@@ -817,7 +769,7 @@ pub fn write(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), Strin
         |tag, _, _| apply(tag, changes),
         Some(changes),
         how.id3v2,
-        changes.keep.as_deref().map(|k| (k, changes.clear)),
+        changes.keep.as_deref(),
     )?;
     if FileType::from_path(path) == Some(FileType::Mpeg) {
         other_tags(path, changes, how)?;
@@ -895,17 +847,16 @@ fn other_tags(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), Stri
 
 /// Reads `path`'s own tag, lets `f` see (and change) its common fields,
 /// and when it writes `changes`, writes it back with the rest of it kept.
-/// With `keep`, an ID3v2 tag's frames of the other parts are removed (or
-/// with its `clear`, emptied) before it is split (`strip_frames`), and `f`
-/// is told which.
+/// With `keep`, an ID3v2 tag's frames of the other parts are removed
+/// before it is split (`strip_frames`), and `f` is told which.
 fn with_tag<R>(
     path: &Path,
     f: impl FnOnce(&mut Tag, Kind, Vec<Item>) -> Result<R, String>,
     changes: Option<&Changes>,
     version: Id3Version,
-    keep: Option<(&[TagPart], bool)>,
+    keep: Option<&[TagPart]>,
 ) -> Result<R, String> {
-    let strip = |tag: &mut Id3v2Tag| keep.map(|(k, clear)| strip_frames(tag, k, clear)).unwrap_or_default();
+    let strip = |tag: &mut Id3v2Tag| keep.map(|k| strip_frames(tag, k)).unwrap_or_default();
     let save = changes.is_some();
     let numbers = |tag: &mut Id3v2Tag, read: &[(&'static str, String)]| {
         if let Some(changes) = changes {
@@ -1438,7 +1389,7 @@ fn number_text(key: Key, value: &str) -> Result<Option<(String, Option<String>)>
 
 fn apply(tag: &mut Tag, changes: &Changes) -> Result<(), String> {
     if let Some(keep) = &changes.keep {
-        strip_items(tag, keep, changes.clear);
+        strip_items(tag, keep);
     }
     for (key, value) in &changes.other {
         put_other(tag, *key, value);
@@ -2514,39 +2465,5 @@ mod tests {
         written.unwrap();
         assert_eq!(frames, ["TIT2", "TRCK", "TXXX"]);
         assert_eq!(again.unwrap().main[Key::Track as usize], "01");
-    }
-
-    /// Cleared, as Tag&Rename leaves them: the text frames stay empty, the
-    /// data goes; cleared again, nothing is left to do.
-    #[test]
-    fn parts_cleared() {
-        let text = |s: &str| [&[0u8][..], s.as_bytes()].concat();
-        let bytes = mp3_with(&[
-            (b"TIT2", text("Song")),
-            (b"COMM", [&[0u8][..], b"eng\0hi"].concat()),
-            (b"TENC", text("Someone")),
-            (b"PRIV", b"owner\0data".to_vec()),
-            (b"TXXX", [&[0u8][..], b"REPLAYGAIN_TRACK_GAIN\0-6.5 dB"].concat()),
-        ]);
-        let dir = std::env::temp_dir().join(format!("metalamp_cleared_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("cleared.mp3");
-        std::fs::write(&file, &bytes).unwrap();
-        let changes = Changes {
-            keep: Some(Vec::new()),
-            clear: true,
-            ..Default::default()
-        };
-        let written = write(&file, &changes, WriteTags::default());
-        let frames = id3_frames(&file);
-        let again = inspect(&file);
-        std::fs::remove_dir_all(&dir).unwrap();
-        written.unwrap();
-        let mut frames = frames;
-        frames.sort();
-        assert_eq!(frames, ["COMM", "TENC", "TIT2", "TXXX"]);
-        let again = again.unwrap();
-        assert!(again.parts.iter().all(|i| i.text && i.value.is_empty()), "{:?}", again.parts);
-        assert_eq!(again.main[Key::Title as usize], "Song");
     }
 }
