@@ -1700,11 +1700,8 @@ fn album_menu(
                 });
             }
         }
-        // The file info editing the album's tracks at once.
-        Some(MenuChoice::EditTags) if album.is_some() => {
-            actions.push(LibraryAction::EditTags(album_tracks(library, view, album)));
-        }
-        // The file info showing them at once.
+        // The file info showing the album's tracks at once (its Edit
+        // edits them all: no "Edit the album's tags" beside it).
         Some(MenuChoice::Info) if album.is_some() => {
             actions.push(LibraryAction::AlbumInfo(album_tracks(library, view, album)));
         }
@@ -1717,16 +1714,11 @@ fn album_menu(
     }
 }
 
-/// An album's menu goes to its artist, edits its tags, prepares it and
-/// shows its tracks' info; the menu of every album shown, none of them.
+/// An album's menu goes to its artist, prepares it and shows its tracks'
+/// info; the menu of every album shown, none of them.
 fn album_extras(album: Option<AlbumId>) -> &'static [MenuChoice] {
     if album.is_some() {
-        &[
-            MenuChoice::GoToArtist,
-            MenuChoice::EditTags,
-            MenuChoice::Prepare,
-            MenuChoice::Info,
-        ]
+        &[MenuChoice::GoToArtist, MenuChoice::Prepare, MenuChoice::Info]
     } else {
         &[]
     }
@@ -2418,14 +2410,7 @@ fn context_menu(
                 ),
             );
             if extras.contains(&MenuChoice::EditTags) {
-                // An album's: its tracks at once, which Ctrl+E (the
-                // selection) does not do.
-                let label = if album {
-                    tr!("Edit the album's tags…", "Изменить теги альбома…").to_owned()
-                } else {
-                    edit_tags_label()
-                };
-                item(ui, MenuChoice::EditTags, &label);
+                item(ui, MenuChoice::EditTags, &edit_tags_label());
             }
             if extras.contains(&MenuChoice::Prepare) {
                 item(
