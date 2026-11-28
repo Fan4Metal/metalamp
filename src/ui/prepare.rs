@@ -837,7 +837,7 @@ fn table_row(ui: &mut Ui, widths: [f32; 3], cells: [RichText; 3], hint: Option<&
 
 /// A field of the tag removed: its name in words (the file info's), its
 /// value before, "removed" after; the tag's own code as the tooltip.
-fn removed_row(item: &Item) -> Row {
+fn removed_row(item: &Item, clears: bool) -> Row {
     let name = item_name(item);
     let before = if item.value.is_empty() {
         RichText::new(tr!("(empty)", "(пусто)")).color(palette::text_weak())
@@ -849,7 +849,12 @@ fn removed_row(item: &Item) -> Row {
         cells: [
             RichText::new(name).color(palette::text_weak()),
             before,
-            RichText::new(tr!("removed", "удаляется")).color(palette::text_weak()),
+            RichText::new(if clears && item.text {
+                tr!("emptied", "очищается")
+            } else {
+                tr!("removed", "удаляется")
+            })
+            .color(palette::text_weak()),
         ],
         hint,
     }
@@ -1094,7 +1099,7 @@ fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool) {
                     };
                     rows.push(row);
                 }
-                rows.extend(f.removed.iter().map(removed_row));
+                rows.extend(f.removed.iter().map(|i| removed_row(i, plan.clears)));
                 if f.cover
                     && let Some(cover) = &plan.cover
                 {
@@ -1645,6 +1650,16 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
             ui.label(RichText::new(tr!("Keep:", "Оставлять:")).color(palette::text_weak()));
             toggles(ui, &mut p.keep, &TagPart::ALL, TagPart::label, |t| Some(part_hint(t)));
             ui.add_space(6.0);
+            row(
+                ui,
+                tr!("Empty them, not remove", "Очищать, а не удалять"),
+                Some(tr!(
+                    "The text fields stay, empty, as Tag&Rename leaves them; pictures and data are removed all the same",
+                    "Текстовые поля остаются пустыми, как их оставляет Tag&Rename; картинки и служебные данные всё равно удаляются"
+                )),
+                60.0,
+                |ui| switch(ui, &mut p.clean_clears),
+            );
             if let Some(plan) = sample {
                 album_parts(ui, plan, &p.keep);
             }
@@ -1799,8 +1814,13 @@ fn album_parts(ui: &mut Ui, plan: &Plan, keep: &[TagPart]) {
             ui.label(RichText::new(part.label()).size(12.5).strong().color(palette::text()));
             ui.label(RichText::new("—").size(12.5).color(palette::text_weak()));
             ui.label(RichText::new(names.join(", ")).size(12.5).color(palette::text()));
+            let texts = items.iter().filter(|i| i.text).count();
             let (status, colour) = if stays {
                 (tr!("· stays", "· остаётся"), palette::text_weak())
+            } else if plan.clears && texts == items.len() {
+                (tr!("· emptied", "· очищается"), palette::accent())
+            } else if plan.clears && texts > 0 {
+                (tr!("· text emptied, the rest removed", "· текст очищается, остальное удаляется"), palette::accent())
             } else {
                 (tr!("· removed", "· удаляется"), palette::accent())
             };
