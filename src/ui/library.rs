@@ -78,6 +78,8 @@ pub enum LibraryAction {
     Rate(Vec<TrackId>, u8),
     /// Open the tag editor for tracks.
     EditTags(Vec<TrackId>),
+    /// Open the file info on an album's tracks, all of them at once.
+    AlbumInfo(Vec<TrackId>),
     /// Prepare an album (`ui::prepare`).
     Prepare(AlbumId),
     /// Choose a folder and prepare its album.
@@ -1702,6 +1704,10 @@ fn album_menu(
         Some(MenuChoice::EditTags) if album.is_some() => {
             actions.push(LibraryAction::EditTags(album_tracks(library, view, album)));
         }
+        // The file info showing them at once.
+        Some(MenuChoice::Info) if album.is_some() => {
+            actions.push(LibraryAction::AlbumInfo(album_tracks(library, view, album)));
+        }
         Some(MenuChoice::Prepare) => {
             if let Some(album) = album {
                 actions.push(LibraryAction::Prepare(album));
@@ -1711,11 +1717,16 @@ fn album_menu(
     }
 }
 
-/// An album's menu goes to its artist, edits its tags and prepares it;
-/// the menu of every album shown, none of them.
+/// An album's menu goes to its artist, edits its tags, prepares it and
+/// shows its tracks' info; the menu of every album shown, none of them.
 fn album_extras(album: Option<AlbumId>) -> &'static [MenuChoice] {
     if album.is_some() {
-        &[MenuChoice::GoToArtist, MenuChoice::EditTags, MenuChoice::Prepare]
+        &[
+            MenuChoice::GoToArtist,
+            MenuChoice::EditTags,
+            MenuChoice::Prepare,
+            MenuChoice::Info,
+        ]
     } else {
         &[]
     }
@@ -2357,8 +2368,10 @@ fn context_menu(
                 MenuChoice::Enqueue,
                 tr!("Add to the playlist", "Добавить в плейлист"),
             );
-            // The keys go from a track, not from an album clicked.
-            let go = if id == "albums" {
+            // The keys go from a track, not from an album clicked (the
+            // albums' list or their grid).
+            let album = id.starts_with("albums");
+            let go = if album {
                 [
                     (MenuChoice::GoToAlbum, go_to_album_label()),
                     (
@@ -2407,7 +2420,7 @@ fn context_menu(
             if extras.contains(&MenuChoice::EditTags) {
                 // An album's: its tracks at once, which Ctrl+E (the
                 // selection) does not do.
-                let label = if id == "albums" {
+                let label = if album {
                     tr!("Edit the album's tags…", "Изменить теги альбома…").to_owned()
                 } else {
                     edit_tags_label()
@@ -2422,11 +2435,14 @@ fn context_menu(
                 );
             }
             if extras.contains(&MenuChoice::Info) {
-                item(
-                    ui,
-                    MenuChoice::Info,
-                    &with_key(tr!("File info…", "Сведения о файле…"), Cmd::Info),
-                );
+                // An album's: all its tracks at once, the first one shown
+                // by I (the selection) does not do.
+                let label = if album {
+                    tr!("Album info…", "Сведения об альбоме…").to_owned()
+                } else {
+                    with_key(tr!("File info…", "Сведения о файле…"), Cmd::Info)
+                };
+                item(ui, MenuChoice::Info, &label);
             }
         });
     choice.get()

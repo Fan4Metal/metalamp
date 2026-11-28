@@ -903,6 +903,18 @@ impl InfoView {
     /// several, all of them at once), editing when `edit`; the files are
     /// read again (the tags may have been changed since).
     pub fn open(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, edit: bool) {
+        let all = edit && paths.len() > 1;
+        self.open_on(ctx, paths, edit, all);
+    }
+
+    /// Opens the window for `paths` showing all of them at once (an
+    /// album's tracks), not editing.
+    pub fn open_all(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        let all = paths.len() > 1;
+        self.open_on(ctx, paths, false, all);
+    }
+
+    fn open_on(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, edit: bool, all: bool) {
         if paths.is_empty() {
             return;
         }
@@ -913,11 +925,7 @@ impl InfoView {
         self.cover_note = None;
         // The cover shown large was another file's.
         self.zoom = None;
-        let to = if edit && paths.len() > 1 {
-            None
-        } else {
-            Some(0)
-        };
+        let to = if all { None } else { Some(0) };
         self.paths = paths;
         self.lrclib_found.clear();
         // Another file's details are not shown while these are read.

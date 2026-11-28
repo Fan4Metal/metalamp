@@ -502,6 +502,12 @@ impl App {
                     self.file_info.open(&ctx, paths, true);
                 }
             }
+            LibraryAction::AlbumInfo(tracks) => {
+                let paths = self.paths_of(&tracks);
+                if let Some(ctx) = self.wake.get().cloned() {
+                    self.file_info.open_all(&ctx, paths);
+                }
+            }
             LibraryAction::Prepare(album) => self.prepare_album(album, ctx),
             LibraryAction::PrepareFolder => {
                 let make = || {

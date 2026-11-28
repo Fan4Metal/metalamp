@@ -96,7 +96,7 @@ Albums are grouped by album artist (else artist) and album title, whatever the y
 <summary>Playing, the menus, going to an album or an artist</summary>
 
 - **Playing**: a double click or `Enter` plays: an artist plays its tracks, an album its tracks, a track the whole table from it on.
-- **Menus**: the right button opens a menu with **Play**, **Play next** (right after the track playing, also when shuffled), **Add to the playlist** and **Show in folder**, on an album also **Go to artist**, **Edit tags…** (its tracks at once) and **Prepare the album…** (see [Preparing an album](#preparing-an-album)), on a track also **Go to album**, **Go to artist**, **Rating**, **Edit tags…** and **File info…**.
+- **Menus**: the right button opens a menu with **Play**, **Play next** (right after the track playing, also when shuffled), **Add to the playlist** and **Show in folder**, on an album also **Go to artist**, **Edit tags…** (its tracks at once), **Prepare the album…** (see [Preparing an album](#preparing-an-album)) and **Album info…** (the file info of all its tracks at once), on a track also **Go to album**, **Go to artist**, **Rating**, **Edit tags…** and **File info…**.
 - **Edit tags…** (`Ctrl+E`, also in the playlist's menu) opens the file info window with the tags of the selected files in text fields (see [File info](#file-info)).
 - **Going to an album or an artist** chooses them in the panes, scrolls them into sight and selects the track the menu was opened on; a search or a view that would hide them is cleared. The keys `G` (album) and `Shift+G` (artist) do the same for the track selected in the tracks' table or the playlist, whichever was clicked last, else for the track playing.
 
@@ -154,7 +154,7 @@ The chart button in the library's bar (or `F6`) opens the library's statistics: 
 
 ### File info
 
-A click on the cover in the player bar or a double click on the track's name there opens the file info window of the track playing; `I` (or `Alt+3`) and **File info…** in the context menus of the tracks and of the playlist open it for the track selected. **Edit** in the window (or `Ctrl+E`) edits the tags. The cross, `Esc`, `Enter` or a click outside closes the window.
+A click on the cover in the player bar or a double click on the track's name there opens the file info window of the track playing; `I` (or `Alt+3`) and **File info…** in the context menus of the tracks and of the playlist open it for the track selected, **Album info…** in an album's menu for all its tracks at once. **Edit** in the window (or `Ctrl+E`) edits the tags. The cross, `Esc`, `Enter` or a click outside closes the window.
 
 <details>
 <summary>What the window shows</summary>
