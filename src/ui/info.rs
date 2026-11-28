@@ -1942,7 +1942,7 @@ impl InfoView {
                     .as_mut()
                     .filter(|f| editing && f.paths.first() == Some(&d.path));
                 let own = height.is_none();
-                tabbed(ui, d, form, genres, room, own, saving, acts);
+                tabbed(ui, d, form, editing, genres, room, own, saving, acts);
             }
         }
         if editing {
@@ -1982,22 +1982,24 @@ fn scrolled(ui: &mut Ui, room: f32, add: impl FnOnce(&mut Ui)) -> f32 {
 }
 
 /// One file's body: the tabs' row and the tab shown, in `room` (`own`: the
-/// rest of a window of its own).
+/// rest of a window of its own); `editing`: also while its form is not
+/// there yet (`form` none).
 #[allow(clippy::too_many_arguments)]
 fn tabbed(
     ui: &mut Ui,
     d: &Details,
     mut form: Option<&mut Form>,
+    editing: bool,
     genres: &[String],
     room: f32,
     own: bool,
     saving: bool,
     acts: &mut Vec<Act>,
 ) {
-    match tab_row(ui, d, form.as_deref_mut(), saving, acts) {
+    match tab_row(ui, d, form.as_deref_mut(), editing, saving, acts) {
         Tab::Main => {
             scrolled(ui, room, |ui| {
-                ui.add_enabled_ui(!saving, |ui| body_one(ui, d, form, genres));
+                ui.add_enabled_ui(!saving, |ui| body_one(ui, d, form, editing, genres));
             });
         }
         Tab::Lyrics => {
@@ -2013,7 +2015,7 @@ fn tabbed(
                         .invisible(),
                 );
                 scrolled(&mut probe, room, |ui| {
-                    body_one(ui, d, form.as_deref_mut(), genres)
+                    body_one(ui, d, form.as_deref_mut(), editing, genres)
                 })
             };
             ui.add_enabled_ui(!saving, |ui| lyrics_tab(ui, d, form, tall));
@@ -2060,11 +2062,11 @@ fn tab_row(
     ui: &mut Ui,
     d: &Details,
     form: Option<&mut Form>,
+    editing: bool,
     saving: bool,
     acts: &mut Vec<Act>,
 ) -> Tab {
     let mut shown = tab(ui.ctx());
-    let editing = form.is_some();
     let (count, touched) = {
         let form = form.as_deref();
         let lyrics = match form.and_then(|f| f.lyrics.as_ref()) {
@@ -2606,8 +2608,16 @@ enum Mode<'a> {
 
 /// One file's sections (the tab `Tab::Main`): the main fields, the tag's
 /// other fields (only those it has), then the file. The names of every section
-/// in one column. Editing (`form`), the fields of `edit` in text fields.
-fn body_one(ui: &mut Ui, d: &Details, form: Option<&mut Form>, genres: &[String]) {
+/// in one column. Editing (`form`), the fields of `edit` in text fields;
+/// `editing` without a form ready (the next file read, or written), laid
+/// out as with one, so the window keeps its height.
+fn body_one(
+    ui: &mut Ui,
+    d: &Details,
+    form: Option<&mut Form>,
+    editing: bool,
+    genres: &[String],
+) {
     // Under the tabs' row.
     ui.add_space(8.0);
     ui.spacing_mut().item_spacing.y = 6.0;
@@ -2663,12 +2673,17 @@ fn body_one(ui: &mut Ui, d: &Details, form: Option<&mut Form>, genres: &[String]
         None => main_lines(ui, width, pad, &mut Mode::Read(d), genres),
     }
 
-    if !more.is_empty() || !addable.is_empty() {
+    // Editing, "Add a field" stays (disabled while there is nothing to
+    // add): gone for the frames the next file was read, the window
+    // shrank by its line and grew back, a blink.
+    if !more.is_empty() || !addable.is_empty() || editing {
         ui.add_space(14.0);
         let mut added = None;
         section(ui, tr!("Additional", "Дополнительно"), |ui| {
-            if !addable.is_empty() {
-                added = add_field_button(ui, &addable);
+            if editing {
+                ui.add_enabled_ui(!addable.is_empty(), |ui| {
+                    added = add_field_button(ui, &addable);
+                });
             }
         });
         if let (Some(key), Some(f)) = (added, form.as_mut()) {
@@ -4693,6 +4708,16 @@ mod tests {
     /// The file info's modal around one file's tabs, laid out headless for
     /// a few frames: its height on `tab`.
     fn modal_height(d: &Details, tab: Tab) -> f32 {
+        modal_height_with(d, tab, false, None)
+    }
+
+    /// `modal_height` while `editing`, with `form` or before it is read.
+    fn modal_height_with(
+        d: &Details,
+        tab: Tab,
+        editing: bool,
+        mut form: Option<&mut Form>,
+    ) -> f32 {
         let ctx = egui::Context::default();
         let mut height = 0.0;
         for frame in 0..4 {
@@ -4710,13 +4735,57 @@ mod tests {
                 let shown = egui::Modal::new(egui::Id::new("file_info")).show(&ctx, |ui| {
                     ui.set_width(WIDTH);
                     let room = 1000.0;
-                    tabbed(ui, d, None, &[], room, false, false, &mut Vec::new());
+                    let form = form.as_deref_mut();
+                    tabbed(ui, d, form, editing, &[], room, false, false, &mut Vec::new());
                 });
                 height = shown.response.rect.height();
             });
             out.textures_delta.clear();
         }
         height
+    }
+
+    /// A form of `d` as read, the tag able to hold one more field.
+    fn ready_form(d: &Details) -> Form {
+        let main = edit::Key::ALL
+            .iter()
+            .map(|k| Field::of(std::iter::once(&value(d, k.items()).to_owned())))
+            .collect();
+        let lyrics = value(d, &[ItemKey::UnsyncLyrics]).to_owned();
+        Form {
+            paths: vec![d.path.clone()],
+            state: State::Ready,
+            rx: channel().1,
+            main,
+            other: Vec::new(),
+            addable: vec![(edit::Group::ALL[0], ItemKey::Publisher)],
+            lyrics: Some(Field::of(std::iter::once(&lyrics))),
+            focus_other: None,
+            errors: Vec::new(),
+            focus_first: false,
+            cover: None,
+            lrclib_on: false,
+            lrclib: None,
+            prefill: None,
+        }
+    }
+
+    #[test]
+    fn the_window_keeps_its_height_while_the_next_file_is_read() {
+        // "Save and next": for a frame or two the file before is shown
+        // without a form (the next one's is read): laid out as edited.
+        let d = details_with("One line");
+        let mut form = ready_form(&d);
+        let edited = modal_height_with(&d, Tab::Main, true, Some(&mut form));
+        let waiting = modal_height_with(&d, Tab::Main, true, None);
+        let shown = modal_height_with(&d, Tab::Main, false, None);
+        assert!((edited - waiting).abs() < 1.0, "{edited} against {waiting}");
+        assert!(shown < edited, "{shown} against {edited}");
+        // The lyrics' tab, as tall as the general one, the same.
+        let mut form = ready_form(&d);
+        let edited = modal_height_with(&d, Tab::Lyrics, true, Some(&mut form));
+        let waiting = modal_height_with(&d, Tab::Lyrics, true, None);
+        assert!((edited - waiting).abs() < 1.0, "{edited} against {waiting}");
     }
 
     #[test]
