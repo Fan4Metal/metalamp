@@ -25,7 +25,8 @@ use crate::library::prepare::{
 };
 use crate::palette;
 use crate::settings::{CoverSide, Settings};
-use crate::ui::settings::{divider, round_widgets, row, section, switch, tall_row};
+use crate::ui::icons::{self, Icon};
+use crate::ui::settings::{card, divider, round_widgets, row, section, switch, tall_row};
 
 /// The window's size, when the program's window has room for it.
 const SIZE: egui::Vec2 = vec2(980.0, 700.0);
@@ -1228,7 +1229,8 @@ fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool, kept: &mut
         });
 }
 
-/// What was done.
+/// What was done: a heading with a mark, a card of what each step did,
+/// the errors in a card of their own, the journal under them.
 fn report(ui: &mut Ui, outcome: &Outcome, plan: Option<&Plan>, height: f32) {
     egui::ScrollArea::vertical()
         .id_salt("prepare_report")
@@ -1236,70 +1238,171 @@ fn report(ui: &mut Ui, outcome: &Outcome, plan: Option<&Plan>, height: f32) {
         .min_scrolled_height(height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let line = |ui: &mut Ui, text: String| {
-                ui.label(RichText::new(text).color(palette::text()));
-            };
-            let (title, colour) = if outcome.errors.is_empty() {
-                (tr!("Done.", "Готово."), palette::text_bright())
-            } else {
-                (tr!("Done, with errors.", "Готово, но с ошибками."), palette::error())
-            };
-            ui.label(RichText::new(title).size(16.0).strong().color(colour));
-            line(ui, tr!(
-                format!("Tags written: {}", outcome.written),
-                format!("Записано тегов: {}", outcome.written)
-            ));
-            let renamed = outcome
-                .moved
-                .iter()
-                .filter(|(a, b)| a.file_name() != b.file_name())
-                .count();
-            line(ui, tr!(
-                format!("Files renamed: {renamed}"),
-                format!("Переименовано файлов: {renamed}")
-            ));
-            if let Some((_, new)) = &outcome.folder {
-                line(ui, tr!(
-                    format!("The folder is now {}", name_of(new)),
-                    format!("Папка теперь называется {}", name_of(new))
-                ));
+            let failed = !outcome.errors.is_empty();
+            let files = plan.map_or(outcome.moved.len(), |p| p.files.len());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::hover());
+                let colour = if failed { palette::error() } else { palette::accent() };
+                ui.painter().circle_stroke(rect.center(), 16.0, egui::Stroke::new(2.0, colour));
+                let icon = if failed { Icon::Close } else { Icon::Check };
+                icons::paint(ui.painter(), icon, rect.center(), 18.0, colour, palette::panel_bg());
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    let title = if failed {
+                        tr!("Done, with errors", "Готово, но с ошибками")
+                    } else {
+                        tr!("The album is prepared", "Альбом подготовлен")
+                    };
+                    ui.label(RichText::new(title).size(17.0).strong().color(palette::text_bright()));
+                    let sub = if failed {
+                        tr!(
+                            format!("Errors: {}; the rest is done", outcome.errors.len()),
+                            format!("Ошибок: {}; остальное сделано", outcome.errors.len())
+                        )
+                    } else {
+                        tr!(format!("Files: {files}"), format!("Файлов: {files}"))
+                    };
+                    ui.label(RichText::new(sub).color(palette::text_weak()));
+                });
+            });
+
+            ui.add_space(12.0);
+            card(ui, |ui| {
+                let mut first = true;
+                let mut fact = |ui: &mut Ui, name: &str, value: String, note: Option<String>| {
+                    if !std::mem::take(&mut first) {
+                        divider(ui);
+                    }
+                    report_row(ui, name, &value, note.as_deref());
+                };
+                let of = |n: usize| {
+                    if n == files || files == 0 {
+                        String::new()
+                    } else {
+                        tr!(format!(" of {files}"), format!(" из {files}"))
+                    }
+                };
+                fact(
+                    ui,
+                    tr!("Tags", "Теги"),
+                    if outcome.written == 0 {
+                        tr!("not changed", "не менялись").to_owned()
+                    } else {
+                        let n = outcome.written;
+                        tr!(
+                            format!("written to {n}{} files", of(n)),
+                            format!(
+                                "записаны в {n}{} {}",
+                                of(n),
+                                crate::i18n::ru_plural(n as u64, "файле", "файлах", "файлах")
+                            )
+                        )
+                    },
+                    None,
+                );
+                let renamed = outcome
+                    .moved
+                    .iter()
+                    .filter(|(a, b)| a.file_name() != b.file_name())
+                    .count();
+                fact(
+                    ui,
+                    tr!("Files' names", "Имена файлов"),
+                    if renamed == 0 {
+                        tr!("not changed", "не менялись").to_owned()
+                    } else {
+                        tr!(format!("renamed: {renamed}{}", of(renamed)), format!("переименовано: {renamed}{}", of(renamed)))
+                    },
+                    None,
+                );
+                if let Some((old, new)) = &outcome.folder {
+                    fact(
+                        ui,
+                        tr!("Folder", "Папка"),
+                        name_of(new),
+                        Some(tr!(format!("was {}", name_of(old)), format!("была {}", name_of(old)))),
+                    );
+                }
+                if outcome.cover_file {
+                    let value = match plan {
+                        Some(plan) => {
+                            let name = cover_file_name(plan);
+                            tr!(format!("{name} written"), format!("{name} записан"))
+                        }
+                        None => tr!("written", "записан").to_owned(),
+                    };
+                    fact(ui, tr!("The cover's file", "Файл обложки"), value, None);
+                }
+                if outcome.extras > 0 {
+                    fact(
+                        ui,
+                        tr!("Other files", "Прочие файлы"),
+                        match plan {
+                            Some(plan) => tr!(
+                                format!("moved {}: {}", extras_where(plan), outcome.extras),
+                                format!("{}: {}", extras_where(plan), outcome.extras)
+                            ),
+                            None => tr!(format!("moved: {}", outcome.extras), format!("перемещено: {}", outcome.extras)),
+                        },
+                        None,
+                    );
+                }
+            });
+
+            if failed {
+                section(ui, tr!("Errors", "Ошибки"), |ui| {
+                    for (i, (path, e)) in outcome.errors.iter().enumerate() {
+                        if i > 0 {
+                            divider(ui);
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(name_of(path)).color(palette::text_bright()));
+                        ui.label(RichText::new(e).size(12.5).color(palette::error()));
+                        ui.add_space(6.0);
+                    }
+                });
             }
-            if outcome.cover_file {
-                let name = plan.map(cover_file_name).unwrap_or_default();
-                line(ui, tr!(format!("{name} written"), format!("{name} записан")));
-            }
-            if outcome.extras > 0 {
-                line(ui, tr!(
-                    format!(
-                        "Other files {}: {}",
-                        plan.map(extras_where).unwrap_or_default(),
-                        outcome.extras
-                    ),
-                    format!(
-                        "Прочие файлы {}: {}",
-                        plan.map(extras_where).unwrap_or_default(),
-                        outcome.extras
-                    )
-                ));
-            }
+
             if let Some(journal) = &outcome.journal {
-                ui.label(
-                    RichText::new(tr!(
-                        format!("What was done is kept in {}", journal.display()),
-                        format!("Что сделано, записано в {}", journal.display())
-                    ))
-                    .size(12.0)
-                    .color(palette::text_weak()),
-                );
-            }
-            for (path, e) in &outcome.errors {
-                ui.label(
-                    RichText::new(format!("{}: {e}", name_of(path)))
-                        .size(12.5)
-                        .color(palette::error()),
-                );
+                ui.add_space(12.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(
+                        RichText::new(tr!("What was done is kept in the journal", "Что сделано, записано в журнал"))
+                            .size(12.5)
+                            .color(palette::text_weak()),
+                    );
+                    if ui
+                        .link(RichText::new(name_of(journal)).size(12.5))
+                        .on_hover_text(journal.display().to_string())
+                        .clicked()
+                    {
+                        crate::win::show_in_folder(journal);
+                    }
+                });
             }
         });
+}
+
+/// A row of the report's card: the step's name in a column of its own,
+/// what it did, and a note under that.
+fn report_row(ui: &mut Ui, name: &str, value: &str, note: Option<&str>) {
+    const NAME: f32 = 150.0;
+    ui.add_space(8.0);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(vec2(NAME, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(NAME);
+            ui.label(RichText::new(name).color(palette::text_weak()));
+        });
+        ui.vertical(|ui| {
+            ui.add(egui::Label::new(RichText::new(value).color(palette::text_bright())).wrap());
+            if let Some(note) = note {
+                ui.add(egui::Label::new(RichText::new(note).size(12.5).color(palette::text_weak())).wrap());
+            }
+        });
+    });
+    ui.add_space(8.0);
 }
 
 /// The editor's tabs.
