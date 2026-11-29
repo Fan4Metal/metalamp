@@ -458,6 +458,12 @@ pub fn for_tag(bytes: Vec<u8>, max_side: Option<u32>, preview: u32) -> Result<Fo
 /// The quality of a cover made smaller for a tag or saved as `folder.jpg`.
 const TAG_QUALITY: u8 = 90;
 
+/// A picture (`bytes`, a JPEG or PNG) at most `side` pixels a side, to be
+/// shown; none when it cannot be decoded.
+pub(crate) fn thumbnail(bytes: &[u8], side: u32) -> Option<egui::ColorImage> {
+    decode(bytes).map(|picture| preview_of(&picture, side))
+}
+
 fn preview_of(picture: &image::DynamicImage, side: u32) -> egui::ColorImage {
     if picture.width().max(picture.height()) > side {
         color_image(&picture.resize(side, side, image::imageops::FilterType::Triangle))

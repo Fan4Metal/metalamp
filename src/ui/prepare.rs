@@ -11,12 +11,12 @@
 //! and afterwards moves the plays, ratings, loudness and playlist entries
 //! to the new paths and reads the folders again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
-use egui::{Align, Key, Layout, RichText, Ui, vec2};
+use egui::{Align, Key, Layout, RichText, Ui, pos2, vec2};
 
 use crate::library::edit::{self, Item, TagPart};
 use crate::library::prepare::{
@@ -79,6 +79,12 @@ pub struct PrepareWindow {
     /// The files that change alone.
     only_changes: bool,
     editor: PresetEditor,
+    /// The covers' pictures, for the table and the chooser.
+    thumbs: Thumbs,
+    /// The cover chooser is open (`cover_picker`), and why the picture
+    /// clicked in it was not taken.
+    picking: bool,
+    pick_error: Option<String>,
 }
 
 struct Applying {
@@ -133,6 +139,10 @@ impl PrepareWindow {
                 "folder" => Tab::Folder,
                 _ => Tab::Tags,
             };
+        }
+        // `METALAMP_PREPARE_PICK`: the cover chooser open (GUI checks).
+        if std::env::var_os("METALAMP_PREPARE_PICK").is_some_and(|v| !v.is_empty()) {
+            self.picking = true;
         }
         let (tx, rx) = channel();
         let ctx = ctx.clone();
@@ -215,6 +225,7 @@ impl PrepareWindow {
             self.source = Some(Arc::new(source));
             self.reading = None;
         }
+        self.thumbs.poll(ctx);
         if let Some(applying) = &self.applying {
             if let Ok(outcome) = applying.answer.try_recv() {
                 shown.done = Some(outcome.clone());
@@ -337,8 +348,14 @@ impl PrepareWindow {
                     });
                     ui.add_space(4.0);
                     match (&self.plan, &self.source) {
-                        (Some((_, _, plan)), Some(_)) => {
-                            preview(ui, plan, body - 30.0, self.only_changes, &mut self.this.extras_kept)
+                        (Some((profile, _, plan)), Some(source)) => {
+                            let covers = Covers {
+                                source,
+                                thumbs: &mut self.thumbs,
+                                touches: profile.tag_cover != TagCover::Keep || profile.cover_file != CoverFile::Keep,
+                                pick: &mut self.picking,
+                            };
+                            preview(ui, plan, covers, body - 30.0, self.only_changes, &mut self.this)
                         }
                         _ => {
                             ui.allocate_ui(vec2(ui.available_width(), body), |ui| {
@@ -406,8 +423,12 @@ impl PrepareWindow {
             });
         let sample = self.plan.as_ref().map(|(_, _, p)| p.clone());
         shown.changed |= self.editor.show(ctx, settings, sample.as_deref());
+        if self.picking && !busy {
+            self.cover_picker(ctx);
+        }
         if !busy
             && !self.editor.open
+            && !self.picking
             && modal.is_top_modal
             && !modal.any_popup_open
             && ctx.memory(|m| m.focused().is_none())
@@ -421,6 +442,8 @@ impl PrepareWindow {
             self.source = None;
             self.plan = None;
             self.made.clear();
+            self.picking = false;
+            self.thumbs = Thumbs::default();
         }
         shown
     }
@@ -971,7 +994,7 @@ fn same(name: &str, now: &str) -> Row {
 
 /// A group of the table: its heading (a name and a note on the right),
 /// then its rows.
-fn group(ui: &mut Ui, heading: &str, note: RichText, rows: Vec<Row>) {
+fn group(ui: &mut Ui, heading: &str, note: RichText, rows: Vec<Row>, more: impl FnOnce(&mut Ui, [f32; 3])) {
     egui::Frame::new()
         .fill(palette::card_bg())
         .corner_radius(6.0)
@@ -1001,13 +1024,27 @@ fn group(ui: &mut Ui, heading: &str, note: RichText, rows: Vec<Row>) {
                     table_row(ui, w, row.cells, row.hint.as_deref());
                 }
             }
+            let w = widths(ui);
+            more(ui, w);
         });
     ui.add_space(4.0);
 }
 
 /// What the plan would do: the warnings, the album (folder, cover, other
 /// files), then each file, as the fields before and after.
-fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool, kept: &mut Vec<PathBuf>) {
+/// What the table's cover rows need beside the plan.
+struct Covers<'a> {
+    source: &'a Source,
+    thumbs: &'a mut Thumbs,
+    /// The preset changes the tags' covers or the cover's file.
+    touches: bool,
+    /// "Choose…" clicked.
+    pick: &'a mut bool,
+}
+
+fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: bool, this: &mut ThisAlbum) {
+    let kept = &mut this.extras_kept;
+    let cover = &mut this.cover;
     for w in &plan.warnings {
         ui.label(RichText::new(w).size(12.5).color(palette::error()));
     }
@@ -1060,32 +1097,6 @@ fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool, kept: &mut
                 )),
                 None => rows.push(same(tr!("Folder", "Папка"), &folder)),
             }
-            if let Some(cover) = &plan.cover {
-                let from = match cover.kind {
-                    Kind::Tag => tr!("the tags", "из тегов").to_owned(),
-                    _ => name_of(&cover.from),
-                };
-                let made = picture(cover.made.size, cover.made.data.len());
-                rows.push(Row::from([
-                    RichText::new(tr!("Album cover", "Обложка альбома")).color(palette::text_weak()),
-                    RichText::new(format!("{from}, {}×{}", cover.size.0, cover.size.1)).color(palette::text()),
-                    RichText::new(tr!(format!("for the tags: {made}"), format!("для тегов: {made}")))
-                        .color(palette::text()),
-                ]));
-            }
-            let file_now = plan
-                .cover_file_now
-                .map(|(size, bytes)| picture(size, bytes));
-            let file_name = cover_file_name(plan);
-            match (&plan.cover_file, &file_now) {
-                (Some(bytes), now) => rows.push(change(
-                    &file_name,
-                    now.as_deref().unwrap_or(""),
-                    &picture(prepare::picture_size(bytes).unwrap_or_default(), bytes.len()),
-                )),
-                (None, Some(now)) => rows.push(same(&file_name, now)),
-                (None, None) => {}
-            }
             if !plan.extras.is_empty() {
                 let names: Vec<String> = plan.extras.iter().map(|p| name_of(p)).collect();
                 rows.push(change(tr!("Other files", "Прочие файлы"), &names.join(", "), &extras_where(plan)));
@@ -1099,6 +1110,18 @@ fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool, kept: &mut
                 ))
                 .color(palette::text_weak()),
                 rows,
+                |ui, w| {
+                    cover_rows(
+                        ui,
+                        w,
+                        plan,
+                        covers.source,
+                        covers.thumbs,
+                        covers.touches,
+                        cover,
+                        covers.pick,
+                    )
+                },
             );
 
             // The other files, each left where it is when unticked.
@@ -1215,7 +1238,7 @@ fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool, kept: &mut
                             .color(palette::accent())
                     }
                 };
-                group(ui, &name_of(&f.path), note, rows);
+                group(ui, &name_of(&f.path), note, rows, |_, _| {});
             }
             if hidden > 0 {
                 ui.label(
@@ -1403,6 +1426,618 @@ fn report_row(ui: &mut Ui, name: &str, value: &str, note: Option<&str>) {
         });
     });
     ui.add_space(8.0);
+}
+
+/// A picture's side in the table; the pictures are made this large for it
+/// (its tooltip) and the chooser.
+const PIC: f32 = 56.0;
+const THUMB: u32 = 256;
+/// The cover chooser.
+const PICKER: egui::Vec2 = vec2(900.0, 640.0);
+/// A tile of the chooser, its picture's side.
+const TILE: f32 = 150.0;
+
+/// What a picture is made of: bytes read, or a file read for it (a
+/// subfolder's picture, `Source::nested`).
+enum ThumbFrom {
+    Bytes(Arc<Vec<u8>>),
+    File(PathBuf),
+}
+
+/// A picture to be shown, as it stands.
+#[derive(Clone)]
+enum Pic {
+    /// No picture there.
+    None,
+    Loading,
+    Ready(egui::TextureHandle),
+    /// Not a picture that decodes.
+    Failed,
+}
+
+/// A picture made small: its texture, and the picture's size and bytes.
+type ThumbMade = (egui::TextureHandle, (u32, u32), usize);
+/// A picture made small on the thread, for the texture.
+type ThumbDone = (u64, Option<(egui::ColorImage, (u32, u32), usize)>);
+
+/// The pictures made small on a thread of their own, one at a time (a
+/// folder of scans of thousands of pixels each would take the frame's
+/// time, and all at once the memory), kept as textures by `bytes_key` or
+/// `path_key`.
+#[derive(Default)]
+struct Thumbs {
+    jobs: Option<Sender<(u64, ThumbFrom)>>,
+    done: Option<Receiver<ThumbDone>>,
+    shown: HashMap<u64, Option<ThumbMade>>,
+    asked: HashSet<u64>,
+}
+
+impl Thumbs {
+    /// The pictures made since the last frame, as textures.
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(done) = &self.done else {
+            return;
+        };
+        while let Ok((key, made)) = done.try_recv() {
+            let made = made.map(|(image, size, bytes)| {
+                let texture = ctx.load_texture(format!("prepare_thumb_{key}"), image, egui::TextureOptions::LINEAR);
+                (texture, size, bytes)
+            });
+            self.shown.insert(key, made);
+        }
+    }
+
+    /// The picture of `key`, asked for of `from` the first time.
+    fn get(&mut self, ctx: &egui::Context, key: u64, from: impl FnOnce() -> ThumbFrom) -> Pic {
+        match self.shown.get(&key) {
+            Some(Some((texture, ..))) => return Pic::Ready(texture.clone()),
+            Some(None) => return Pic::Failed,
+            None => {}
+        }
+        if !self.asked.insert(key) {
+            return Pic::Loading;
+        }
+        if self.jobs.is_none() {
+            let (jobs, asked) = channel::<(u64, ThumbFrom)>();
+            let (tx, done) = channel();
+            let ctx = ctx.clone();
+            let spawned = std::thread::Builder::new()
+                .name("prepare thumbs".into())
+                .spawn(move || {
+                    for (key, from) in asked {
+                        let made = match from {
+                            ThumbFrom::Bytes(bytes) => Ok(bytes),
+                            ThumbFrom::File(path) => prepare::nested_candidate(&path).map(|c| c.bytes),
+                        }
+                        .ok()
+                        .and_then(|bytes| {
+                            let image =
+                                crate::guard::catch(Path::new("cover"), || crate::covers::thumbnail(&bytes, THUMB))
+                                    .flatten()?;
+                            Some((image, prepare::picture_size(&bytes).unwrap_or_default(), bytes.len()))
+                        });
+                        if tx.send((key, made)).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint();
+                    }
+                });
+            if let Err(e) = spawned {
+                log::warn!("cannot start the thumbnails' thread: {e}");
+                self.shown.insert(key, None);
+                return Pic::Failed;
+            }
+            self.jobs = Some(jobs);
+            self.done = Some(done);
+        }
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send((key, from()));
+        }
+        Pic::Loading
+    }
+
+    /// The size and bytes of a picture made (a subfolder's, read for it).
+    fn size_of(&self, key: u64) -> Option<((u32, u32), usize)> {
+        self.shown.get(&key)?.as_ref().map(|(_, size, bytes)| (*size, *bytes))
+    }
+
+    /// A picture of bytes read.
+    fn of_bytes(&mut self, ctx: &egui::Context, bytes: &Arc<Vec<u8>>) -> Pic {
+        self.get(ctx, bytes_key(bytes), || ThumbFrom::Bytes(bytes.clone()))
+    }
+}
+
+/// The key of a picture by its bytes: their length and their two ends
+/// (hashing all of a scan each frame would cost).
+fn bytes_key(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.len().hash(&mut h);
+    bytes[..bytes.len().min(4096)].hash(&mut h);
+    bytes[bytes.len().saturating_sub(4096)..].hash(&mut h);
+    h.finish()
+}
+
+/// The key of a picture by its file, not read yet.
+fn path_key(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "file".hash(&mut h);
+    path.to_string_lossy().to_lowercase().hash(&mut h);
+    h.finish()
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// `pic` fitted into `rect`: a plain square while it is made, a "?" when
+/// it is no picture, a frame when there is none.
+fn paint_pic(painter: &egui::Painter, rect: egui::Rect, pic: &Pic) {
+    match pic {
+        Pic::Ready(texture) => {
+            let size = texture.size_vec2();
+            let k = (rect.width() / size.x).min(rect.height() / size.y);
+            let fitted = egui::Rect::from_center_size(rect.center(), size * k);
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            painter.image(texture.id(), fitted, uv, egui::Color32::WHITE);
+        }
+        Pic::Loading => {
+            painter.rect_filled(rect, 4.0, palette::list_bg());
+        }
+        Pic::Failed => {
+            painter.rect_filled(rect, 4.0, palette::list_bg());
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "?",
+                egui::FontId::proportional(rect.height() / 3.0),
+                palette::text_weak(),
+            );
+        }
+        Pic::None => {
+            painter.rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(1.0, palette::line()),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+/// A row of the table with pictures: the name, with what `name` adds
+/// under it; before and after, each a picture (none: its lines alone)
+/// beside its lines, the picture larger in its tooltip.
+fn picture_row(ui: &mut Ui, w: [f32; 3], name: impl FnOnce(&mut Ui), cells: [(Pic, Vec<RichText>); 2]) {
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.allocate_ui_with_layout(vec2(w[0], PIC), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(w[0]);
+            ui.set_min_height(PIC);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            name(ui);
+        });
+        for ((pic, lines), w) in cells.into_iter().zip([w[1], w[2]]) {
+            ui.allocate_ui_with_layout(vec2(w, PIC), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(w);
+                ui.set_min_height(PIC);
+                if !matches!(pic, Pic::None) {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(PIC, PIC), egui::Sense::hover());
+                    paint_pic(ui.painter(), rect, &pic);
+                    if let Pic::Ready(texture) = &pic {
+                        let big = texture.size_vec2().max_elem().min(THUMB as f32);
+                        resp.on_hover_ui(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(vec2(big, big), egui::Sense::hover());
+                            paint_pic(ui.painter(), rect, &pic);
+                        });
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for line in lines {
+                        ui.add(egui::Label::new(line).truncate());
+                    }
+                });
+            });
+        }
+    });
+    ui.add_space(3.0);
+}
+
+/// `count` tiles in rows as many as the width holds (`horizontal_wrapped`
+/// put each tile lower than the one before).
+fn tile_rows(ui: &mut Ui, count: usize, mut add: impl FnMut(&mut Ui, usize)) {
+    const GAP: f32 = 10.0;
+    let width = TILE + 16.0 + GAP;
+    let per = ((ui.available_width() + GAP) / width).floor().max(1.0) as usize;
+    for start in (0..count).step_by(per) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            for i in start..(start + per).min(count) {
+                add(ui, i);
+            }
+        });
+        ui.add_space((GAP - ui.spacing().item_spacing.y).max(0.0));
+    }
+}
+
+/// A tile of the cover chooser: the picture, its name and size; `chosen`
+/// outlined in the accent, the preset's own marked on the picture.
+/// Clicked, it is chosen.
+fn tile(ui: &mut Ui, pic: &Pic, title: &str, sub: &str, chosen: bool, preset: bool) -> bool {
+    const PAD: f32 = 8.0;
+    let size = vec2(TILE + 2.0 * PAD, TILE + 2.0 * PAD + 38.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let fill = if resp.hovered() { palette::list_bg() } else { palette::card_bg() };
+    ui.painter().rect_filled(rect, 6.0, fill);
+    if chosen {
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            egui::Stroke::new(2.0, palette::accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let pic_rect = egui::Rect::from_min_size(rect.min + vec2(PAD, PAD), vec2(TILE, TILE));
+    paint_pic(ui.painter(), pic_rect, pic);
+    if preset {
+        let text = ui.painter().layout_no_wrap(
+            tr!("the preset's", "пресет").to_owned(),
+            egui::FontId::proportional(11.5),
+            palette::panel_bg(),
+        );
+        let badge = egui::Rect::from_min_size(pic_rect.min + vec2(4.0, 4.0), text.size() + vec2(10.0, 4.0));
+        ui.painter().rect_filled(badge, 4.0, palette::accent());
+        ui.painter().galley(badge.min + vec2(5.0, 2.0), text, palette::panel_bg());
+    }
+    let line = |top: f32| egui::Rect::from_min_size(pos2(rect.left() + PAD, top), vec2(TILE, 17.0));
+    let colour = if chosen { palette::accent() } else { palette::text_bright() };
+    ui.put(
+        line(pic_rect.bottom() + 4.0),
+        egui::Label::new(RichText::new(title).size(13.0).color(colour)).truncate(),
+    );
+    ui.put(
+        line(pic_rect.bottom() + 21.0),
+        egui::Label::new(RichText::new(sub).size(12.0).color(palette::text_weak())).truncate(),
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// The album cover's rows of the table: what the tags hold and get, the
+/// cover's file now and written; under the name, "Choose…" and, when one
+/// was chosen, back to the preset's.
+#[allow(clippy::too_many_arguments)]
+fn cover_rows(
+    ui: &mut Ui,
+    w: [f32; 3],
+    plan: &Plan,
+    source: &Source,
+    thumbs: &mut Thumbs,
+    touches: bool,
+    cover: &mut Option<PathBuf>,
+    pick: &mut bool,
+) {
+    let ctx = ui.ctx().clone();
+    let weak = |t: String| RichText::new(t).color(palette::text_weak());
+    let plain = |t: String| RichText::new(t).color(palette::text());
+    let accent = |t: String| RichText::new(t).color(palette::accent());
+    let tags_now = source.candidates.iter().find(|c| c.kind == Kind::Tag);
+    let offered = !source.candidates.is_empty() || !source.nested.is_empty();
+    if plan.cover.is_some() || tags_now.is_some() || (touches && offered) {
+        let before = match tags_now {
+            Some(c) => (
+                thumbs.of_bytes(&ctx, &c.bytes),
+                vec![
+                    weak(tr!("in the tags", "в тегах").to_owned()),
+                    plain(picture(c.size.unwrap_or_default(), c.bytes.len())),
+                ],
+            ),
+            None => (Pic::None, vec![weak(tr!("none in the tags", "в тегах нет").to_owned())]),
+        };
+        let after = match &plan.cover {
+            Some(c) => {
+                let from = match c.kind {
+                    Kind::Tag => tr!("from the tags", "из тегов").to_owned(),
+                    _ => shown_path(&source.folder, &c.from),
+                };
+                let from = format!("{from}, {}×{}", c.size.0, c.size.1);
+                let from = if plan.cover_chosen {
+                    tr!(format!("chosen: {from}"), format!("выбрана: {from}"))
+                } else {
+                    from
+                };
+                let n = plan.files.iter().filter(|f| f.cover).count();
+                let made = picture(c.made.size, c.made.data.len());
+                let tags = if n == 0 {
+                    weak(tr!("the tags as they are", "теги без изменений").to_owned())
+                } else if n == plan.files.len() {
+                    accent(tr!(format!("into the tags: {made}"), format!("в теги: {made}")))
+                } else {
+                    let total = plan.files.len();
+                    accent(tr!(
+                        format!("into the tags ({n} of {total}): {made}"),
+                        format!("в теги ({n} из {total}): {made}")
+                    ))
+                };
+                (thumbs.of_bytes(&ctx, &c.made.data), vec![plain(from), tags])
+            }
+            None => (Pic::None, vec![weak("—".to_owned())]),
+        };
+        picture_row(
+            ui,
+            w,
+            |ui| {
+                ui.label(RichText::new(tr!("Album cover", "Обложка альбома")).color(palette::text_weak()));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let choose = ui
+                        .add_enabled(
+                            touches && offered,
+                            egui::Link::new(RichText::new(tr!("Choose…", "Выбрать…")).size(12.5)),
+                        )
+                        .on_hover_text(tr!(
+                            "Choose the album's cover among the pictures of the folder, its subfolders and the tags",
+                            "Выбрать обложку альбома среди картинок папки, её подпапок и тегов"
+                        ))
+                        .on_disabled_hover_text(tr!(
+                            "The preset leaves both the tags' covers and the cover's file as they are",
+                            "Пресет не трогает ни обложки в тегах, ни файл обложки"
+                        ));
+                    if choose.clicked() {
+                        *pick = true;
+                    }
+                    if plan.cover_chosen
+                        && ui
+                            .link(RichText::new(tr!("the preset's", "по пресету")).size(12.5))
+                            .on_hover_text(tr!(
+                                "Back to the cover the preset takes",
+                                "Вернуть обложку, которую выбирает пресет"
+                            ))
+                            .clicked()
+                    {
+                        *cover = None;
+                    }
+                });
+            },
+            [before, after],
+        );
+    }
+
+    let file_now = plan.cover_file_path.as_ref().and_then(|p| {
+        source
+            .candidates
+            .iter()
+            .find(|c| c.kind == Kind::Picture && same_path(&c.from, p))
+    });
+    if plan.cover_file.is_some() || file_now.is_some() {
+        let before = match file_now {
+            Some(c) => (
+                thumbs.of_bytes(&ctx, &c.bytes),
+                vec![plain(picture(c.size.unwrap_or_default(), c.bytes.len()))],
+            ),
+            None => (Pic::None, vec![weak(tr!("none", "нет").to_owned())]),
+        };
+        let after = match &plan.cover_file {
+            Some(bytes) => (
+                thumbs.of_bytes(&ctx, bytes),
+                vec![accent(picture(prepare::picture_size(bytes).unwrap_or_default(), bytes.len()))],
+            ),
+            None => (Pic::None, vec![weak(tr!("as it is", "без изменений").to_owned())]),
+        };
+        let name = cover_file_name(plan);
+        picture_row(
+            ui,
+            w,
+            |ui| {
+                ui.add(egui::Label::new(RichText::new(name).color(palette::text_weak())).truncate());
+            },
+            [before, after],
+        );
+    }
+}
+
+/// A path under the album's folder as from it (`Scans\front.jpg`).
+fn shown_path(folder: &Path, path: &Path) -> String {
+    path.strip_prefix(folder)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| name_of(path))
+}
+
+impl PrepareWindow {
+    /// The cover chooser, over the window: the preset's choice, the tags'
+    /// cover, the folder's pictures, each subfolder's (read as they are
+    /// shown); a click chooses one for this album (`ThisAlbum::cover`).
+    fn cover_picker(&mut self, ctx: &egui::Context) {
+        // Shown once the album is read (the switch opens it before).
+        let (Some(source), Some(plan)) = (self.source.clone(), self.plan.as_ref().map(|(_, _, p)| p.clone())) else {
+            return;
+        };
+        // Some(None): the preset's.
+        let mut chosen: Option<Option<PathBuf>> = None;
+        let mut close = false;
+        let thumbs = &mut self.thumbs;
+        let error = &self.pick_error;
+        let modal = egui::Modal::new(egui::Id::new("prepare_cover_picker"))
+            .frame(
+                egui::Frame::window(&ctx.style_of(egui::Theme::Dark))
+                    .fill(palette::panel_bg())
+                    .inner_margin(egui::Margin::same(18))
+                    .corner_radius(10.0),
+            )
+            .show(ctx, |ui| {
+                round_widgets(ui);
+                let size = super::modal_size(ctx, PICKER, 24.0);
+                ui.set_width(size.x);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr!("The album's cover", "Обложка альбома"))
+                            .size(20.0)
+                            .strong()
+                            .color(palette::text_bright()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close |= super::close_cross(ui);
+                    });
+                });
+                ui.label(
+                    RichText::new(tr!(
+                        "The picture chosen is the album's cover this time: the tags get it (unless the preset leaves them alone), and the cover's file as the preset says.",
+                        "Выбранная картинка станет обложкой альбома в этот раз: её получат теги (если пресет их не оставляет как есть) и файл обложки, как задано в пресете."
+                    ))
+                    .size(12.5)
+                    .color(palette::text_weak()),
+                );
+                if let Some(e) = error {
+                    ui.label(RichText::new(e).size(12.5).color(palette::error()));
+                }
+                ui.add_space(4.0);
+                let body = (size.y - 130.0).max(200.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("prepare_cover_tiles")
+                    .max_height(body)
+                    .min_scrolled_height(body)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let current = plan.cover.as_ref().map(|c| c.from.clone());
+                        let is_current = |p: &Path| plan.cover_chosen && current.as_deref().is_some_and(|c| same_path(c, p));
+                        let heading = |ui: &mut Ui, text: &str| {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(text).strong().color(palette::text_bright()));
+                            ui.add_space(2.0);
+                        };
+                        let label_of = |c: &prepare::Candidate| match c.kind {
+                            Kind::Tag => tr!("From the tags", "Из тегов").to_owned(),
+                            _ => shown_path(&source.folder, &c.from),
+                        };
+                        let size_of = |c: &prepare::Candidate| match c.size {
+                            Some(size) => picture(size, c.bytes.len()),
+                            None => tr!("not a picture", "не картинка").to_owned(),
+                        };
+
+                        // The preset's own chosen again is the preset's.
+                        let pick = |c: &Path| {
+                            if plan.cover_auto.as_deref().is_some_and(|a| same_path(a, c)) {
+                                None
+                            } else {
+                                Some(c.to_path_buf())
+                            }
+                        };
+                        let is_auto = |c: &Path| plan.cover_auto.as_deref().is_some_and(|a| same_path(a, c));
+                        let tags = source.candidates.iter().filter(|c| c.kind == Kind::Tag);
+                        let top = source.candidates.iter().filter(|c| {
+                            c.kind == Kind::Picture && c.from.parent().is_some_and(|d| same_path(d, &source.folder))
+                        });
+                        let first: Vec<&prepare::Candidate> = tags.chain(top).collect();
+                        if !first.is_empty() {
+                            heading(ui, tr!("The tags and the folder", "Теги и папка"));
+                            tile_rows(ui, first.len(), |ui, i| {
+                                let c = first[i];
+                                {
+                                    let pic = thumbs.of_bytes(ctx, &c.bytes);
+                                    let on = is_current(&c.from) || (!plan.cover_chosen && is_auto(&c.from));
+                                    if tile(ui, &pic, &label_of(c), &size_of(c), on, is_auto(&c.from))
+                                        && c.size.is_some()
+                                    {
+                                        chosen = Some(pick(&c.from));
+                                    }
+                                }
+                            });
+                        }
+
+                        // Each subfolder's, in their names' order.
+                        let mut dirs: Vec<(PathBuf, Vec<&PathBuf>)> = Vec::new();
+                        for p in &source.nested {
+                            let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
+                            match dirs.iter_mut().find(|(d, _)| *d == dir) {
+                                Some((_, list)) => list.push(p),
+                                None => dirs.push((dir, vec![p])),
+                            }
+                        }
+                        for (dir, list) in dirs {
+                            heading(ui, &format!("{}\\", shown_path(&source.folder, &dir)));
+                            tile_rows(ui, list.len(), |ui, i| {
+                                let p = list[i];
+                                {
+                                    let key = path_key(p);
+                                    let pic = thumbs.get(ctx, key, || ThumbFrom::File(p.clone()));
+                                    let sub = match (&pic, thumbs.size_of(key)) {
+                                        (_, Some((size, bytes))) => picture(size, bytes),
+                                        (Pic::Failed, None) => tr!("not a picture", "не картинка").to_owned(),
+                                        _ => "…".to_owned(),
+                                    };
+                                    let on = is_current(p) || (!plan.cover_chosen && is_auto(p));
+                                    if tile(ui, &pic, &name_of(p), &sub, on, is_auto(p)) && !matches!(pic, Pic::Failed) {
+                                        chosen = Some(pick(p));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if plan.cover_chosen
+                        && ui
+                            .button(tr!("The preset's cover", "Обложка по пресету"))
+                            .on_hover_text(tr!(
+                                "Back to the cover the preset takes",
+                                "Вернуть обложку, которую выбирает пресет"
+                            ))
+                            .clicked()
+                    {
+                        chosen = Some(None);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close |= ui
+                            .add(egui::Button::new(tr!("Close", "Закрыть")).min_size(vec2(90.0, 0.0)))
+                            .clicked();
+                    });
+                });
+            });
+        if modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            close = true;
+        }
+        match chosen {
+            Some(None) => {
+                self.this.cover = None;
+                close = true;
+            }
+            Some(Some(path)) => {
+                let known = source.candidates.iter().any(|c| same_path(&c.from, &path));
+                let read = if known {
+                    Ok(())
+                } else {
+                    // A subfolder's picture: read now, a candidate then.
+                    match prepare::nested_candidate(&path) {
+                        Ok(c) if c.size.is_some() => {
+                            if let Some(source) = &mut self.source {
+                                Arc::make_mut(source).candidates.push(c);
+                            }
+                            Ok(())
+                        }
+                        Ok(_) => Err(tr!("Not a JPEG or PNG picture.", "Это не картинка JPEG или PNG.").to_owned()),
+                        Err(e) => Err(format!("{}: {e}", name_of(&path))),
+                    }
+                };
+                match read {
+                    Ok(()) => {
+                        self.this.cover = Some(path);
+                        close = true;
+                    }
+                    Err(e) => self.pick_error = Some(e),
+                }
+            }
+            None => {}
+        }
+        if close {
+            self.picking = false;
+            self.pick_error = None;
+        }
+    }
 }
 
 /// The editor's tabs.

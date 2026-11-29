@@ -648,6 +648,9 @@ pub struct Source {
     /// Audio files of the folders that are not the album's: the folder is
     /// not renamed then.
     pub foreign: Vec<PathBuf>,
+    /// The pictures of the folder's subfolders without audio (scans,
+    /// artwork), not read: offered to be chosen, read then (`nested_candidate`).
+    pub nested: Vec<PathBuf>,
     /// What the library knows (set by the window, not read).
     pub known: Known,
     /// The candidates made ready for the sides asked for and as they are,
@@ -730,6 +733,9 @@ pub struct ThisAlbum {
     pub album: Option<String>,
     pub album_artist: Option<String>,
     pub year: Option<String>,
+    /// The cover chosen for the album: a candidate's `from` (a picture,
+    /// or the track whose tag holds it), over the preset's order.
+    pub cover: Option<PathBuf>,
 }
 
 impl ThisAlbum {
@@ -863,6 +869,20 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
     extras.sort();
     foreign.sort();
     pictures.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut nested: Vec<PathBuf> = extras
+        .iter()
+        .filter(|p| p.is_dir())
+        .flat_map(|dir| {
+            walkdir::WalkDir::new(dir)
+                .max_depth(NESTED_DEPTH)
+                .into_iter()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_type().is_file() && is_picture(e.path()))
+                .map(|e| e.into_path())
+        })
+        .take(NESTED_MAX)
+        .collect();
+    nested.sort_by(|a, b| crate::format::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
     let folder_cover = if one_place { crate::covers::in_folder(&folder) } else { None };
     let candidates = candidates(pictures, &files);
     // The ones likely taken made ready now: the cover named so, the tags'.
@@ -885,9 +905,31 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
         folder_cover,
         candidates,
         foreign,
+        nested,
         known: Known::default(),
         made,
     }
+}
+
+/// How deep the subfolders are looked into for pictures, and how many
+/// are offered at most.
+const NESTED_DEPTH: usize = 3;
+const NESTED_MAX: usize = 300;
+
+/// A picture of a subfolder (`Source::nested`) read as a candidate, to be
+/// chosen.
+pub fn nested_candidate(path: &Path) -> Result<Candidate, String> {
+    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > PICTURE_MAX {
+        return Err(tr!("the picture is too large", "картинка слишком большая").to_owned());
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    Ok(Candidate {
+        from: path.to_path_buf(),
+        kind: Kind::Picture,
+        size: picture_size(&bytes),
+        bytes: Arc::new(bytes),
+    })
 }
 
 /// The folder an album's files are in, and whether they are all in it or
@@ -1364,10 +1406,12 @@ pub struct Plan {
     /// The cover's file (`Profile::cover_file_name`), whether it is
     /// written or not; none when its name lacks a field.
     pub cover_file_path: Option<PathBuf>,
-    /// `folder.jpg` now: its size and bytes.
-    pub cover_file_now: Option<((u32, u32), usize)>,
     /// The cover the tags get.
     pub cover: Option<CoverPlan>,
+    /// The cover the preset would take (`from`), and whether the one in
+    /// `cover` was chosen for this album instead (`ThisAlbum::cover`).
+    pub cover_auto: Option<PathBuf>,
+    pub cover_chosen: bool,
     /// The other files deleted or moved.
     pub extras: Vec<PathBuf>,
     /// Those the preset deals with, before the ones left this time.
@@ -1807,6 +1851,16 @@ pub fn plan(
         let ordered = order.iter().find_map(|f| f());
         (fitting_tag.or(ordered), ordered)
     };
+    // The one chosen for this album is both.
+    let cover_auto = candidate.map(|i| source.candidates[i].from.clone());
+    let chosen = this.cover.as_ref().and_then(|p| {
+        let p = folded(p);
+        source
+            .candidates
+            .iter()
+            .position(|c| c.size.is_some() && folded(&c.from) == p)
+    });
+    let (candidate, ordered) = (chosen.or(candidate), chosen.or(ordered));
     let touches_cover = profile.tag_cover != TagCover::Keep || profile.cover_file != CoverFile::Keep;
     let cover = candidate
         .filter(|_| touches_cover)
@@ -1905,9 +1959,12 @@ pub fn plan(
             plan.cover = cover.as_ref().is_some_and(|c| {
                 let now = tag.cover.as_deref();
                 let differs = now != Some(c.made.data.as_slice());
+                // One chosen for the album goes into every tag, unless
+                // the preset leaves them alone.
                 differs
                     && match profile.tag_cover {
                         TagCover::Keep => false,
+                        _ if chosen.is_some() => true,
                         TagCover::Missing => now.is_none(),
                         TagCover::Fitting => {
                             now.is_none_or(|b| !fits(profile, picture_size(b), b.len()))
@@ -2181,13 +2238,14 @@ pub fn plan(
         new_folder,
         files,
         cover_file,
-        cover_file_now: cover_file_now.map(|c| (c.size.unwrap_or_default(), c.bytes.len())),
         cover_file_path,
         genre: (
             common(&original, Key::Genre).unwrap_or_default(),
             common(&values, Key::Genre).unwrap_or_default(),
         ),
         cover,
+        cover_auto,
+        cover_chosen: chosen.is_some(),
         extras,
         extras_offered,
         extras_to: (profile.extras == Extras::Folder).then(|| as_file_name(&profile.extras_folder)),
@@ -3102,6 +3160,65 @@ mod tests {
         let plan = plan(&source, &profile, &ThisAlbum::default(), &mut make);
         assert!(plan.cover_file.is_none(), "folder.jpg is the source and stays");
         assert!(plan.files.iter().all(|f| !f.cover), "the tag's cover fits and stays");
+    }
+
+    /// A picture chosen for the album: over the preset's order and the
+    /// tags' cover that fits, into every tag and the cover's file.
+    #[test]
+    fn a_cover_chosen() {
+        let jpeg_of = |side: u32| {
+            let mut bytes = Vec::new();
+            image::DynamicImage::new_rgb8(side, side)
+                .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
+                .unwrap();
+            bytes
+        };
+        let mut files = Vec::new();
+        for n in 1..=2 {
+            let mut one = file(&format!(r"Z:\A\0{n} - A.mp3"), &[(Key::Title, "A"), (Key::Track, "01")], &[]);
+            if let Ok(tag) = &mut one.tag {
+                tag.cover = Some(jpeg_of(600));
+            }
+            files.push(one);
+        }
+        let mut source = Source {
+            folder: PathBuf::from(r"Z:\A"),
+            one_place: true,
+            files,
+            ..Default::default()
+        };
+        source.candidates = candidates(
+            vec![
+                (PathBuf::from(r"Z:\A\back.jpg"), Arc::new(jpeg_of(700))),
+                (PathBuf::from(r"Z:\A\folder.jpg"), Arc::new(jpeg_of(800))),
+            ],
+            &source.files,
+        );
+        let profile = Profile {
+            rename_files: false,
+            rename_folder: false,
+            ..Profile::default()
+        };
+        let mut make = |i: usize, side: Option<u32>| make_cover(&source.candidates[i].bytes, side);
+        let auto = plan(&source, &profile, &ThisAlbum::default(), &mut make);
+        assert!(!auto.cover_chosen);
+        assert!(auto.files.iter().all(|f| !f.cover), "the tags' cover fits");
+        let this = ThisAlbum {
+            cover: Some(PathBuf::from(r"z:\a\BACK.jpg")),
+            ..ThisAlbum::default()
+        };
+        let chosen = plan(&source, &profile, &this, &mut make);
+        assert!(chosen.cover_chosen);
+        assert_eq!(chosen.cover_auto, auto.cover.as_ref().map(|c| c.from.clone()));
+        assert_eq!(chosen.cover.as_ref().map(|c| c.size), Some((700, 700)));
+        assert!(chosen.files.iter().all(|f| f.cover));
+        assert!(chosen.cover_file.is_some());
+        // The preset leaving the tags alone, they stay.
+        let keep = Profile {
+            tag_cover: TagCover::Keep,
+            ..profile.clone()
+        };
+        assert!(plan(&source, &keep, &this, &mut make).files.iter().all(|f| !f.cover));
     }
 
     #[test]
