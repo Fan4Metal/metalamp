@@ -2442,8 +2442,11 @@ pub fn apply(
     // The tags.
     for f in &plan.files {
         if f.writes() {
-            // `edit::write` takes the read-only attribute off; a file to
-            // keep it was skipped in the plan.
+            // The read-only attribute taken off for good (`edit::write`
+            // would put it back); a file to keep it was skipped in the plan.
+            if profile.clear_read_only {
+                let _ = edit::take_off_read_only(&f.path);
+            }
             let mut changes = edit::Changes::default();
             for (k, _, after) in &f.fields {
                 changes.main[*k as usize] = Some(after.clone());
@@ -3316,6 +3319,46 @@ mod tests {
         assert_eq!(tmp_left.len(), 2, "{tmp_left:?}");
         assert_eq!(outcome.errors.len(), 1);
         assert!(outcome.moved.is_empty());
+    }
+
+    /// Preparing an album with "Take off read-only" on writes a read-only
+    /// file and leaves the attribute off (`edit::write` alone puts it back).
+    #[test]
+    fn read_only_taken_off_for_good() {
+        let dir = std::env::temp_dir().join(format!("metalamp_prepare_ro_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.mp3");
+        let mut bytes = Vec::new();
+        for _ in 0..4 {
+            bytes.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
+            bytes.extend_from_slice(&[0; 413]);
+        }
+        std::fs::write(&file, &bytes).unwrap();
+        let mut p = std::fs::metadata(&file).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&file, p).unwrap();
+        let plan = Plan {
+            folder: dir.clone(),
+            files: vec![FilePlan {
+                path: file.clone(),
+                fields: vec![(Key::Genre, String::new(), "Metal".into())],
+                ..FilePlan::default()
+            }],
+            ..Plan::default()
+        };
+        let profile = Profile::default();
+        assert!(profile.clear_read_only);
+        let outcome = apply(&plan, &profile, WriteTags::default(), None, &Progress::default());
+        let read_only = std::fs::metadata(&file).unwrap().permissions().readonly();
+        if read_only {
+            let mut p = std::fs::metadata(&file).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            p.set_readonly(false);
+            std::fs::set_permissions(&file, p).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((outcome.written, outcome.errors.len()), (1, 0), "{:?}", outcome.errors);
+        assert!(!read_only);
     }
 
     #[test]

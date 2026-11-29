@@ -759,12 +759,20 @@ pub fn write(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), Strin
             number_text(*key, v)?;
         }
     }
-    // A read-only file has the attribute taken off (many of a ripped
-    // collection have it, set by no choice of the user's); one that keeps
-    // it is said so plainly rather than as Windows' "access denied".
-    if take_off_read_only(path).is_err() {
-        return Err(read_only());
+    // A read-only file has the attribute taken off while it is written and
+    // put back after, written or not (as Tag&Rename does: many of a ripped
+    // collection have it); one whose attribute cannot be taken off is said
+    // so plainly rather than as Windows' "access denied".
+    let was_read_only = take_off_read_only(path).map_err(|_| read_only())?;
+    let result = write_tags(path, changes, how);
+    if was_read_only && let Err(e) = put_read_only_back(path) {
+        log::warn!("tags: {}: the read-only attribute not put back: {e}", path.display());
     }
+    result
+}
+
+/// `write` past its checks.
+fn write_tags(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), String> {
     with_tag(
         path,
         |tag, _, _| apply(tag, changes),
@@ -1295,18 +1303,25 @@ pub fn read_only() -> String {
     tr!("the file is read-only", "файл только для чтения").to_owned()
 }
 
-/// The read-only attribute taken off `path`, if it has it; a file that
-/// cannot be looked at is left to the write to fail on.
-pub fn take_off_read_only(path: &Path) -> std::io::Result<()> {
+/// The read-only attribute taken off `path`, if it has it (`true` then); a
+/// file that cannot be looked at is left to the write to fail on.
+pub fn take_off_read_only(path: &Path) -> std::io::Result<bool> {
     let Ok(meta) = std::fs::metadata(path) else {
-        return Ok(());
+        return Ok(false);
     };
     let mut permissions = meta.permissions();
     if !permissions.readonly() {
-        return Ok(());
+        return Ok(false);
     }
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
+    std::fs::set_permissions(path, permissions).map(|()| true)
+}
+
+/// The read-only attribute `take_off_read_only` took off, put back.
+fn put_read_only_back(path: &Path) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_readonly(true);
     std::fs::set_permissions(path, permissions)
 }
 
@@ -1766,30 +1781,37 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A read-only file has the attribute taken off and its tag written.
+    /// A read-only file is written, the attribute taken off for it and put
+    /// back after; put back too when the write fails.
     #[test]
-    fn a_read_only_file_is_written() {
+    fn a_read_only_file_is_written_and_stays_read_only() {
         let dir = std::env::temp_dir().join(format!("metalamp_read_only_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("kept.flac");
-        let bytes = flac_with_cover();
-        std::fs::write(&file, &bytes).unwrap();
-        let set = |read_only: bool| {
-            let mut p = std::fs::metadata(&file).unwrap().permissions();
+        let broken = dir.join("broken.flac");
+        std::fs::write(&file, flac_with_cover()).unwrap();
+        std::fs::write(&broken, b"not a flac at all").unwrap();
+        let set = |path: &Path, read_only: bool| {
+            let mut p = std::fs::metadata(path).unwrap().permissions();
             p.set_readonly(read_only);
-            std::fs::set_permissions(&file, p).unwrap();
+            std::fs::set_permissions(path, p).unwrap();
         };
-        set(true);
+        let is_read_only = |path: &Path| std::fs::metadata(path).unwrap().permissions().readonly();
+        set(&file, true);
+        set(&broken, true);
         let mut changes: Changes = Default::default();
         changes.main[Key::Genre as usize] = Some("Metal".into());
         changes.lyrics = Some("[00:01.00]words".into());
         let result = write(&file, &changes, WriteTags::default());
-        let still = std::fs::metadata(&file).unwrap().permissions().readonly();
+        let failed = write(&broken, &changes, WriteTags::default());
+        let still = (is_read_only(&file), is_read_only(&broken));
         let genre = read(&file, Id3Version::default()).map(|t| t.main[Key::Genre as usize].clone());
-        set(false);
+        set(&file, false);
+        set(&broken, false);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(result, Ok(()));
-        assert!(!still);
+        assert!(failed.is_err());
+        assert_eq!(still, (true, true));
         assert_eq!(genre.as_deref().ok(), Some("Metal"));
     }
 
