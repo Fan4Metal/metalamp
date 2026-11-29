@@ -1779,7 +1779,9 @@ pub fn plan(
     });
 
     // The cover: its source, then what each tag gets.
-    let candidate = {
+    // `ordered` is the source by the preset's order; `candidate`, the
+    // album's cover, may instead be a fitting tag's, which the tags keep.
+    let (candidate, ordered) = {
         let at_path = |p: Option<&PathBuf>| {
             let p = folded(p?);
             source
@@ -1802,7 +1804,8 @@ pub fn plan(
                 let c = &source.candidates[i];
                 fits(profile, c.size, c.bytes.len())
             });
-        fitting_tag.or_else(|| order.iter().find_map(|f| f()))
+        let ordered = order.iter().find_map(|f| f());
+        (fitting_tag.or(ordered), ordered)
     };
     let touches_cover = profile.tag_cover != TagCover::Keep || profile.cover_file != CoverFile::Keep;
     let cover = candidate
@@ -2090,7 +2093,9 @@ pub fn plan(
         let wanted = match profile.cover_file {
             CoverFile::Keep => None,
             CoverFile::Same => Some(c.made.jpeg.clone()),
-            CoverFile::Original => candidate.and_then(|i| make(i, None)).map(|m| m.jpeg),
+            // The source by the order, not the tags' picture kept for
+            // fitting: a folder.jpg larger than the tags' stays.
+            CoverFile::Original => ordered.and_then(|i| make(i, None)).map(|m| m.jpeg),
         };
         if let Some(wanted) = wanted
             && cover_file_now.is_none_or(|now| now.bytes.as_slice() != wanted.as_slice())
@@ -3064,6 +3069,39 @@ mod tests {
         let lacking = plan_of(&profile("%year%.jpg"), &mut make);
         assert_eq!(lacking.cover_file_path, None);
         assert!(lacking.warnings.iter().any(|w| w.contains("Year") || w.contains("Год")));
+    }
+
+    /// The source picture as it is: the folder's, by the order, though the
+    /// tags keep a smaller one that fits.
+    #[test]
+    fn the_original_is_not_the_tags_kept() {
+        let jpeg_of = |side: u32| {
+            let mut bytes = Vec::new();
+            image::DynamicImage::new_rgb8(side, side)
+                .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
+                .unwrap();
+            bytes
+        };
+        let mut one = file(r"Z:\A\01 - A.mp3", &[(Key::Title, "A"), (Key::Track, "01")], &[]);
+        if let Ok(tag) = &mut one.tag {
+            tag.cover = Some(jpeg_of(600));
+        }
+        let mut source = Source {
+            folder: PathBuf::from(r"Z:\A"),
+            one_place: true,
+            files: vec![one],
+            ..Default::default()
+        };
+        source.candidates = candidates(vec![(PathBuf::from(r"Z:\A\folder.jpg"), Arc::new(jpeg_of(1200)))], &source.files);
+        let profile = Profile {
+            cover_file: CoverFile::Original,
+            rename_folder: false,
+            ..Profile::default()
+        };
+        let mut make = |i: usize, side: Option<u32>| make_cover(&source.candidates[i].bytes, side);
+        let plan = plan(&source, &profile, &ThisAlbum::default(), &mut make);
+        assert!(plan.cover_file.is_none(), "folder.jpg is the source and stays");
+        assert!(plan.files.iter().all(|f| !f.cover), "the tag's cover fits and stays");
     }
 
     #[test]
