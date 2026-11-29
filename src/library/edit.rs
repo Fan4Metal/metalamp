@@ -759,9 +759,10 @@ pub fn write(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), Strin
             number_text(*key, v)?;
         }
     }
-    // A read-only file is left as it is (the user's choice), and said so
-    // plainly rather than as Windows' "access denied".
-    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+    // A read-only file has the attribute taken off (many of a ripped
+    // collection have it, set by no choice of the user's); one that keeps
+    // it is said so plainly rather than as Windows' "access denied".
+    if take_off_read_only(path).is_err() {
         return Err(read_only());
     }
     with_tag(
@@ -1294,6 +1295,21 @@ pub fn read_only() -> String {
     tr!("the file is read-only", "файл только для чтения").to_owned()
 }
 
+/// The read-only attribute taken off `path`, if it has it; a file that
+/// cannot be looked at is left to the write to fail on.
+pub fn take_off_read_only(path: &Path) -> std::io::Result<()> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(());
+    };
+    let mut permissions = meta.permissions();
+    if !permissions.readonly() {
+        return Ok(());
+    }
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(path, permissions)
+}
+
 /// The file's ID3v2 tag is of version 2.3 (most taggers' default).
 #[cfg(test)]
 fn is_id3v23(path: &Path) -> bool {
@@ -1750,9 +1766,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A read-only file is not written, and said so; its bytes stay.
+    /// A read-only file has the attribute taken off and its tag written.
     #[test]
-    fn a_read_only_file_is_said_so() {
+    fn a_read_only_file_is_written() {
         let dir = std::env::temp_dir().join(format!("metalamp_read_only_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("kept.flac");
@@ -1768,11 +1784,13 @@ mod tests {
         changes.main[Key::Genre as usize] = Some("Metal".into());
         changes.lyrics = Some("[00:01.00]words".into());
         let result = write(&file, &changes, WriteTags::default());
-        let after = std::fs::read(&file).unwrap();
+        let still = std::fs::metadata(&file).unwrap().permissions().readonly();
+        let genre = read(&file, Id3Version::default()).map(|t| t.main[Key::Genre as usize].clone());
         set(false);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(result, Err(read_only()));
-        assert_eq!(after, bytes);
+        assert_eq!(result, Ok(()));
+        assert!(!still);
+        assert_eq!(genre.as_deref().ok(), Some("Metal"));
     }
 
     /// An MP3 without ID3v2 gets one with the cover (APIC) and a field.

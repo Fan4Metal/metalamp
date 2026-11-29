@@ -1406,7 +1406,6 @@ pub struct FilePlan {
     /// The mask its name was read by, and the fields it filled.
     pub mask: Option<String>,
     pub from_name: Vec<Key>,
-    pub read_only: bool,
 }
 
 impl FilePlan {
@@ -1943,7 +1942,6 @@ pub fn plan(
     for (i, f) in source.files.iter().enumerate() {
         let mut plan = FilePlan {
             path: f.path.clone(),
-            read_only: f.read_only,
             mask: read_by[i].clone(),
             from_name: from_name[i].clone(),
             numbered: numbered[i],
@@ -2444,9 +2442,8 @@ pub fn apply(
     // The tags.
     for f in &plan.files {
         if f.writes() {
-            if f.read_only && profile.clear_read_only {
-                writable(&f.path);
-            }
+            // `edit::write` takes the read-only attribute off; a file to
+            // keep it was skipped in the plan.
             let mut changes = edit::Changes::default();
             for (k, _, after) in &f.fields {
                 changes.main[*k as usize] = Some(after.clone());
@@ -2471,9 +2468,7 @@ pub fn apply(
     // The cover beside them.
     progress.begin(Step::CoverFile);
     if let (Some(bytes), Some(path)) = (&plan.cover_file, &plan.cover_file_path) {
-        if path.exists() {
-            writable(path);
-        }
+        let _ = edit::take_off_read_only(path);
         match crate::covers::save_cover_file(path, bytes) {
             Ok(()) => outcome.cover_file = true,
             Err(e) => error(&mut outcome, path, e),
@@ -2611,18 +2606,6 @@ pub fn apply(
         outcome.journal = journal_path;
     }
     outcome
-}
-
-/// The read-only attribute taken off.
-fn writable(path: &Path) {
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut permissions = meta.permissions();
-        if permissions.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            permissions.set_readonly(false);
-            let _ = std::fs::set_permissions(path, permissions);
-        }
-    }
 }
 
 /// `std::fs::rename`, tried again for a while when the file is busy or
