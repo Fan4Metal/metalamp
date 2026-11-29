@@ -30,6 +30,9 @@ use crate::ui::settings::{card, divider, round_widgets, row, section, switch, ta
 
 /// The window's size, when the program's window has room for it.
 const SIZE: egui::Vec2 = vec2(980.0, 700.0);
+/// The room the buttons under the table take (Cancel and Apply, or
+/// Open the folder and Close).
+const BUTTONS: f32 = 250.0;
 /// The table's first column: the field's name.
 const NAME: f32 = 150.0;
 /// The window's rows' names (preset, album, genre, masks), so that what
@@ -370,20 +373,26 @@ impl PrepareWindow {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if let Some(applying) = &self.applying {
-                        ui.spinner();
-                        let (step, done) = applying.progress.now();
-                        let total = step.of(&applying.plan);
-                        let done = done.min(total);
-                        ui.label(tr!(
-                            format!("{}… {done} of {total}", step.label()),
-                            format!("{}… {done} из {total}", step.label())
-                        ));
-                    } else if self.outcome.is_none()
-                        && let Some((_, _, plan)) = &self.plan
-                    {
-                        ui.label(RichText::new(summary(plan)).color(palette::text_weak()));
-                    }
+                    // The words on the left up to the buttons, cut with "…"
+                    // (whole in the tooltip): a long summary ran under them.
+                    let words = (ui.available_width() - BUTTONS).max(80.0);
+                    ui.allocate_ui_with_layout(vec2(words, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_width(words);
+                        if let Some(applying) = &self.applying {
+                            ui.spinner();
+                            let (step, done) = applying.progress.now();
+                            let total = step.of(&applying.plan);
+                            let done = done.min(total);
+                            ui.label(tr!(
+                                format!("{}… {done} of {total}", step.label()),
+                                format!("{}… {done} из {total}", step.label())
+                            ));
+                        } else if self.outcome.is_none()
+                            && let Some((_, _, plan)) = &self.plan
+                        {
+                            ui.add(egui::Label::new(RichText::new(summary(plan)).color(palette::text_weak())).truncate());
+                        }
+                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(outcome) = &self.outcome {
                             close |= ui
