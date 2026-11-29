@@ -702,6 +702,8 @@ pub struct ThisAlbum {
     pub genre: GenreChoice,
     pub file_mask: MaskChoice,
     pub folder_mask: MaskChoice,
+    /// The folder's other files left where they are this time.
+    pub extras_kept: Vec<PathBuf>,
     /// Values typed for the album, put into every file as they are (an
     /// empty one is not put).
     pub album: Option<String>,
@@ -1325,6 +1327,8 @@ pub struct Plan {
     pub cover: Option<CoverPlan>,
     /// The other files deleted or moved.
     pub extras: Vec<PathBuf>,
+    /// Those the preset deals with, before the ones left this time.
+    pub extras_offered: Vec<PathBuf>,
     /// The subfolder they are moved into; none: the recycle bin.
     pub extras_to: Option<String>,
     /// The fields the folder's template needs and the tags lack: it keeps
@@ -2031,11 +2035,11 @@ pub fn plan(
         }
     }
 
-    let extras = match profile.extras {
+    let extras_offered: Vec<PathBuf> = match profile.extras {
         Extras::Keep => Vec::new(),
         Extras::Delete => source.extras.clone(),
         Extras::Folder => {
-            let into = folded(&source.folder.join(&profile.extras_folder));
+            let into = folded(&source.folder.join(as_file_name(&profile.extras_folder)));
             source
                 .extras
                 .iter()
@@ -2044,6 +2048,11 @@ pub fn plan(
                 .collect()
         }
     };
+    let extras: Vec<PathBuf> = extras_offered
+        .iter()
+        .filter(|p| !this.extras_kept.iter().any(|k| folded(k) == folded(p)))
+        .cloned()
+        .collect();
 
     let skipped = files.iter().filter(|f| f.skip.is_some()).count();
     if skipped > 0 {
@@ -2097,6 +2106,7 @@ pub fn plan(
             .map(|(_, b)| (picture_size(b).unwrap_or_default(), b.len())),
         cover,
         extras,
+        extras_offered,
         extras_to: (profile.extras == Extras::Folder).then(|| as_file_name(&profile.extras_folder)),
         folder_unnamed,
         warnings,
@@ -2316,7 +2326,7 @@ pub fn apply(
                             error(&mut outcome, path, taken_name());
                             continue;
                         }
-                        match std::fs::rename(path, into.join(name)) {
+                        match rename(path, &into.join(name)) {
                             Ok(()) => {
                                 outcome.extras += 1;
                                 progress.one();
@@ -2340,29 +2350,36 @@ pub fn apply(
             "{}.metalamp-tmp",
             f.path.file_name().unwrap_or_default().to_string_lossy()
         ));
-        match std::fs::rename(&f.path, &tmp) {
+        match rename(&f.path, &tmp) {
             Ok(()) => aside.push((f.path.clone(), tmp, to.clone())),
             Err(e) => error(&mut outcome, &f.path, in_use(e)),
         }
     }
+    // Back to its own name, or said where it is left.
+    let back = |outcome: &mut Outcome, tmp: &Path, from: &Path, why: String| {
+        let why = match rename(tmp, from) {
+            Ok(()) => why,
+            Err(e) => tr!(
+                format!("{why}; left as {}: {}", name_of_path(tmp), in_use(e)),
+                format!("{why}; оставлен как {}: {}", name_of_path(tmp), in_use(e))
+            ),
+        };
+        error(outcome, from, why);
+    };
     for (from, tmp, to) in aside {
         // Windows' rename writes over a file of the name: what is there
         // now is no file of the album moving (they are all aside), so it
         // is never written over, whatever the plan missed.
         if to.exists() {
-            let _ = std::fs::rename(&tmp, &from);
-            error(&mut outcome, &from, taken_name());
+            back(&mut outcome, &tmp, &from, taken_name());
             progress.one();
             continue;
         }
-        match std::fs::rename(&tmp, &to) {
+        match rename(&tmp, &to) {
             Ok(()) => {
                 moved.insert(from, to);
             }
-            Err(e) => {
-                let _ = std::fs::rename(&tmp, &from);
-                error(&mut outcome, &from, e.to_string());
-            }
+            Err(e) => back(&mut outcome, &tmp, &from, in_use(e)),
         }
         progress.one();
     }
@@ -2375,15 +2392,15 @@ pub fn apply(
                 "{}.metalamp-tmp",
                 plan.folder.file_name().unwrap_or_default().to_string_lossy()
             ));
-            std::fs::rename(&plan.folder, &tmp).and_then(|()| {
-                std::fs::rename(&tmp, new).inspect_err(|_| {
-                    let _ = std::fs::rename(&tmp, &plan.folder);
+            rename(&plan.folder, &tmp).and_then(|()| {
+                rename(&tmp, new).inspect_err(|_| {
+                    let _ = rename(&tmp, &plan.folder);
                 })
             })
         } else if new.exists() {
             Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, taken_name()))
         } else {
-            std::fs::rename(&plan.folder, new)
+            rename(&plan.folder, new)
         };
         match renamed {
             Ok(()) => folder = Some((plan.folder.clone(), new.clone())),
@@ -2429,6 +2446,29 @@ fn writable(path: &Path) {
             let _ = std::fs::set_permissions(path, permissions);
         }
     }
+}
+
+/// `std::fs::rename`, tried again for a while when the file is busy or
+/// refused: an antivirus looks at a file just written and holds it a
+/// moment, and a rename back to a file's name that failed so left it
+/// under its temporary name, unsaid.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            // 5: access denied, 32: in use by another process.
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn name_of_path(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 fn taken_name() -> String {
@@ -2901,6 +2941,24 @@ mod tests {
     }
 
     #[test]
+    fn other_files_left_this_time() {
+        let source = Source {
+            folder: PathBuf::from(r"Z:\A"),
+            one_place: true,
+            files: vec![file(r"Z:\A\01 - A.mp3", &[(Key::Title, "A"), (Key::Track, "01")], &[])],
+            extras: vec![PathBuf::from(r"Z:\A\a.cue"), PathBuf::from(r"Z:\A\Scans")],
+            ..Default::default()
+        };
+        let this = ThisAlbum {
+            extras_kept: vec![PathBuf::from(r"Z:\A\scans")],
+            ..ThisAlbum::default()
+        };
+        let plan = plan(&source, &Profile::default(), &this, &mut no_cover);
+        assert_eq!(plan.extras, [PathBuf::from(r"Z:\A\a.cue")]);
+        assert_eq!(plan.extras_offered.len(), 2);
+    }
+
+    #[test]
     fn a_name_kept_is_not_taken() {
         // a to "01 - B" (b's name), b to "01 - C" (c's), c staying: b keeps
         // its name, so a must keep its own too.
@@ -2940,11 +2998,11 @@ mod tests {
         };
         let outcome = apply(&plan, &Profile::default(), WriteTags::default(), None, &Progress::default());
         let (left_a, left_b) = (std::fs::read(&a), std::fs::read(&b));
-        let tmp_left = std::fs::read_dir(&dir).unwrap().count();
+        let tmp_left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(left_a.unwrap(), b"a");
         assert_eq!(left_b.unwrap(), b"b");
-        assert_eq!(tmp_left, 2);
+        assert_eq!(tmp_left.len(), 2, "{tmp_left:?}");
         assert_eq!(outcome.errors.len(), 1);
         assert!(outcome.moved.is_empty());
     }

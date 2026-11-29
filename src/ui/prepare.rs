@@ -337,7 +337,7 @@ impl PrepareWindow {
                     ui.add_space(4.0);
                     match (&self.plan, &self.source) {
                         (Some((_, _, plan)), Some(_)) => {
-                            preview(ui, plan, body - 30.0, self.only_changes)
+                            preview(ui, plan, body - 30.0, self.only_changes, &mut self.this.extras_kept)
                         }
                         _ => {
                             ui.allocate_ui(vec2(ui.available_width(), body), |ui| {
@@ -998,7 +998,7 @@ fn group(ui: &mut Ui, heading: &str, note: RichText, rows: Vec<Row>) {
 
 /// What the plan would do: the warnings, the album (folder, cover, other
 /// files), then each file, as the fields before and after.
-fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool) {
+fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool, kept: &mut Vec<PathBuf>) {
     for w in &plan.warnings {
         ui.label(RichText::new(w).size(12.5).color(palette::error()));
     }
@@ -1090,6 +1090,51 @@ fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool) {
                 .color(palette::text_weak()),
                 rows,
             );
+
+            // The other files, each left where it is when unticked.
+            if !plan.extras_offered.is_empty() {
+                let title = tr!(
+                    format!(
+                        "Other files {}: {} of {}",
+                        extras_where(plan),
+                        plan.extras.len(),
+                        plan.extras_offered.len()
+                    ),
+                    format!(
+                        "Прочие файлы {}: {} из {}",
+                        extras_where(plan),
+                        plan.extras.len(),
+                        plan.extras_offered.len()
+                    )
+                );
+                egui::CollapsingHeader::new(RichText::new(title).color(palette::text()))
+                    .id_salt("prepare_extras")
+                    .show(ui, |ui| {
+                        for path in &plan.extras_offered {
+                            let mut on = !kept.contains(path);
+                            let name = if path.is_dir() {
+                                format!("{}\\", name_of(path))
+                            } else {
+                                name_of(path)
+                            };
+                            if ui
+                                .checkbox(&mut on, name)
+                                .on_hover_text(tr!(
+                                    "Unticked: left where it is this time",
+                                    "Без отметки — остаётся на месте в этот раз"
+                                ))
+                                .changed()
+                            {
+                                if on {
+                                    kept.retain(|k| k != path);
+                                } else {
+                                    kept.push(path.clone());
+                                }
+                            }
+                        }
+                    });
+                ui.add_space(4.0);
+            }
 
             // The files.
             let mut hidden = 0;
