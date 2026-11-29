@@ -420,10 +420,48 @@ pub struct Profile {
     pub folder_name: String,
     /// Spaces in the names made underscores.
     pub underscores: bool,
+    /// What the names have replaced, in order, as Tag&Rename's table of
+    /// replacements (the user's wish: a colon dropped, not made a dash);
+    /// a letter Windows refuses left after them is dropped.
+    pub replacements: Vec<Replacement>,
     pub extras: Extras,
     pub extras_folder: String,
     /// A file with the read-only attribute has it taken off to be written.
     pub clear_read_only: bool,
+}
+
+/// A replacement in the names: `from` (a letter or more) by `to`
+/// (nothing: dropped).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Replacement {
+    pub from: String,
+    pub to: String,
+}
+
+/// The letters Windows refuses in a name.
+pub const REFUSED: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+
+/// The replacements by default: those of Windows' refused letters, as the
+/// user's library is named (Tag&Rename's way: a colon dropped).
+pub fn default_replacements() -> Vec<Replacement> {
+    [
+        (":", ""),
+        ("/", "-"),
+        ("\\", "-"),
+        ("|", "-"),
+        ("\"", "'"),
+        ("?", ""),
+        ("*", ""),
+        ("<", ""),
+        (">", ""),
+    ]
+    .into_iter()
+    .map(|(from, to)| Replacement {
+        from: from.to_owned(),
+        to: to.to_owned(),
+    })
+    .collect()
 }
 
 /// The editions' words by default: what a release is (an edition, a
@@ -511,6 +549,7 @@ impl Default for Profile {
             rename_folder: true,
             folder_name: "(%year%) %album%".to_owned(),
             underscores: false,
+            replacements: default_replacements(),
             extras: Extras::Delete,
             extras_folder: "Scans".to_owned(),
             clear_read_only: true,
@@ -1295,18 +1334,16 @@ fn year_only(year: &str) -> String {
 /// `text` as a file's or folder's name: the letters Windows refuses made
 /// others (`:` a dash), spaces run together, dots and spaces at the end
 /// dropped; a device's name (CON, NUL…) followed by "_".
-pub fn as_file_name(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        match c {
-            ':' => out.push_str(" -"),
-            '/' | '\\' | '|' => out.push('-'),
-            '"' => out.push('\''),
-            '?' | '*' | '<' | '>' => {}
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
+pub fn as_file_name(text: &str, replacements: &[Replacement]) -> String {
+    let mut text = text.to_owned();
+    for r in replacements.iter().filter(|r| !r.from.is_empty()) {
+        text = text.replace(&r.from, &r.to);
     }
+    // Whatever Windows refuses that is left, dropped.
+    let out: String = text
+        .chars()
+        .filter(|c| !REFUSED.contains(c) && !c.is_control())
+        .collect();
     let mut spaced = String::new();
     for word in out.split(' ').filter(|w| !w.is_empty()) {
         if !spaced.is_empty() {
@@ -1799,7 +1836,7 @@ pub fn plan(
         let (name, empty) =
             crate::title_format::render_checked(&profile.cover_file_name, &|f| album_field(&values[0], f));
         cover_file_lacks = labels_of(&empty);
-        let mut name = as_file_name(&name);
+        let mut name = as_file_name(&name, &profile.replacements);
         let lower = name.to_lowercase();
         if !name.is_empty() && !lower.ends_with(".jpg") && !lower.ends_with(".jpeg") {
             name.push_str(".jpg");
@@ -2018,7 +2055,7 @@ pub fn plan(
                     _ => return None,
                 })
             });
-            let name = named(&name, profile.underscores);
+            let name = named(&name, profile);
             let extension = f
                 .path
                 .extension()
@@ -2115,7 +2152,7 @@ pub fn plan(
         } else {
             let (name, empty) =
                 crate::title_format::render_checked(&profile.folder_name, &|f| album_field(&values[0], f));
-            let name = named(&name, profile.underscores);
+            let name = named(&name, profile);
             let new = source.folder.with_file_name(&name);
             let lacking = labels_of(&empty);
             folder_unnamed = lacking.clone();
@@ -2177,7 +2214,7 @@ pub fn plan(
         Extras::Keep => Vec::new(),
         Extras::Delete => source.extras.clone(),
         Extras::Folder => {
-            let into = folded(&source.folder.join(as_file_name(&profile.extras_folder)));
+            let into = folded(&source.folder.join(as_file_name(&profile.extras_folder, &profile.replacements)));
             source
                 .extras
                 .iter()
@@ -2248,7 +2285,7 @@ pub fn plan(
         cover_chosen: chosen.is_some(),
         extras,
         extras_offered,
-        extras_to: (profile.extras == Extras::Folder).then(|| as_file_name(&profile.extras_folder)),
+        extras_to: (profile.extras == Extras::Folder).then(|| as_file_name(&profile.extras_folder, &profile.replacements)),
         folder_unnamed,
         warnings,
         album_cuts: if profile.album_title && !own.contains(&Key::Album) {
@@ -2295,9 +2332,9 @@ pub fn quoted(labels: &[&str]) -> String {
 
 /// A name for a file or a folder (`as_file_name`), its spaces made
 /// underscores when asked.
-fn named(text: &str, underscores: bool) -> String {
-    let name = as_file_name(text);
-    if underscores { name.replace(' ', "_") } else { name }
+fn named(text: &str, profile: &Profile) -> String {
+    let name = as_file_name(text, &profile.replacements);
+    if profile.underscores { name.replace(' ', "_") } else { name }
 }
 
 /// What the preparation did.
@@ -2456,7 +2493,7 @@ pub fn apply(
                 Err(e) => error(&mut outcome, &plan.folder, e),
             },
             Extras::Folder => {
-                let into = plan.folder.join(as_file_name(&profile.extras_folder));
+                let into = plan.folder.join(as_file_name(&profile.extras_folder, &profile.replacements));
                 if let Err(e) = std::fs::create_dir_all(&into) {
                     error(&mut outcome, &into, e.to_string());
                 } else {
@@ -2712,11 +2749,21 @@ mod tests {
 
     #[test]
     fn names_windows_takes() {
-        assert_eq!(as_file_name("Act I: The Lake"), "Act I - The Lake");
-        assert_eq!(as_file_name("AC/DC?  Live*"), "AC-DC Live");
-        assert_eq!(as_file_name("Say \"Hi\"..."), "Say 'Hi'");
-        assert_eq!(as_file_name("con"), "con_");
-        assert_eq!(as_file_name("Console"), "Console");
+        let table = default_replacements();
+        let name = |t: &str| as_file_name(t, &table);
+        assert_eq!(name("The Magician: Into the Fire"), "The Magician Into the Fire");
+        assert_eq!(name("AC/DC?  Live*"), "AC-DC Live");
+        assert_eq!(name("Say \"Hi\"..."), "Say 'Hi'");
+        assert_eq!(name("con"), "con_");
+        assert_eq!(name("Console"), "Console");
+        // A table of one's own; what Windows refuses left is dropped.
+        let own = [Replacement {
+            from: ":".into(),
+            to: " -".into(),
+        }];
+        assert_eq!(as_file_name("Act I: The Lake", &own), "Act I - The Lake");
+        assert_eq!(as_file_name("A/B?", &own), "AB");
+        assert_eq!(as_file_name("A/B", &[]), "AB");
     }
 
     #[test]
@@ -2892,7 +2939,7 @@ mod tests {
         );
         assert_eq!(
             plan.files[1].rename.as_deref(),
-            Some(Path::new(r"Z:\Music\Amaranthe\Amaranthe - 2011 [Deluxe]\02 - Hunger - Part 1.mp3"))
+            Some(Path::new(r"Z:\Music\Amaranthe\Amaranthe - 2011 [Deluxe]\02 - Hunger Part 1.mp3"))
         );
         assert_eq!(
             plan.new_folder.as_deref(),
