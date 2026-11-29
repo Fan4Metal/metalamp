@@ -2914,65 +2914,79 @@ fn names_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
 /// set back to the default.
 fn replacements(ui: &mut Ui, table: &mut Vec<prepare::Replacement>) {
     section(ui, tr!("Replacements in the names", "Замена символов в именах"), |ui| {
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(tr!(
-                "In order, in the files', the folder's and the cover's file's names; an empty replacement drops it. A letter Windows refuses (\\ / : * ? \" < > |) left after them is dropped.",
-                "По порядку, в именах файлов, папки и файла обложки; пустая замена удаляет символ. Недопустимый в Windows символ (\\ / : * ? \" < > |), оставшийся после замен, удаляется."
-            ))
-            .size(12.5)
-            .color(palette::text_weak()),
+        // Folded by default (the user's wish: nine rows took the tab);
+        // its heading says how many and of what.
+        let what: Vec<&str> = table.iter().map(|r| r.from.as_str()).filter(|f| !f.is_empty()).collect();
+        let title = tr!(
+            format!("Replacements: {} ({})", table.len(), what.join(" ")),
+            format!("Замен: {} ({})", table.len(), what.join(" "))
         );
         ui.add_space(4.0);
-        let mut remove = None;
-        for (i, r) in table.iter_mut().enumerate() {
-            divider(ui);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut r.from)
-                        .desired_width(70.0)
-                        .hint_text(tr!("what", "что")),
-                );
-                ui.label(RichText::new("»").color(palette::text_weak()));
-                ui.add(
-                    egui::TextEdit::singleline(&mut r.to)
-                        .desired_width(160.0)
-                        .hint_text(tr!("(dropped)", "(удаляется)")),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button("×")
-                        .on_hover_text(tr!("Remove the row", "Удалить строку"))
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                });
-            });
-            ui.add_space(4.0);
-        }
-        if let Some(i) = remove {
-            table.remove(i);
-        }
-        divider(ui);
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui.button(tr!("Add", "Добавить")).clicked() {
-                table.push(prepare::Replacement::default());
-            }
-            if ui
-                .button(tr!("Default", "По умолчанию"))
-                .on_hover_text(tr!(
-                    "A colon dropped; / \\ | a hyphen; \" an apostrophe; ? * < > dropped",
-                    "Двоеточие удаляется; / \\ | — дефис; \" — апостроф; ? * < > удаляются"
+        egui::CollapsingHeader::new(RichText::new(title).color(palette::text()))
+            .id_salt("prepare_replacements")
+            .default_open(false)
+            .show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr!(
+                    "In order, in the files', the folder's and the cover's file's names; an empty replacement drops it. A letter Windows refuses (\\ / : * ? \" < > |) left after them is dropped.",
+                    "По порядку, в именах файлов, папки и файла обложки; пустая замена удаляет символ. Недопустимый в Windows символ (\\ / : * ? \" < > |), оставшийся после замен, удаляется."
                 ))
-                .clicked()
-            {
-                *table = prepare::default_replacements();
+                .size(12.5)
+                .color(palette::text_weak()),
+            );
+            ui.add_space(4.0);
+            let mut remove = None;
+            for (i, r) in table.iter_mut().enumerate() {
+                divider(ui);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.from)
+                            .desired_width(70.0)
+                            .hint_text(tr!("what", "что")),
+                    );
+                    ui.label(RichText::new("»").color(palette::text_weak()));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.to)
+                            .desired_width(160.0)
+                            .hint_text(tr!("(dropped)", "(удаляется)")),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text(tr!("Remove the row", "Удалить строку"))
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
             }
-        });
-        ui.add_space(6.0);
+            if let Some(i) = remove {
+                table.remove(i);
+            }
+            divider(ui);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button(tr!("Add", "Добавить")).clicked() {
+                    table.push(prepare::Replacement::default());
+                }
+                if ui
+                    .button(tr!("Default", "По умолчанию"))
+                    .on_hover_text(tr!(
+                        "A colon dropped; / \\ | a hyphen; \" an apostrophe; ? * < > dropped",
+                        "Двоеточие удаляется; / \\ | — дефис; \" — апостроф; ? * < > удаляются"
+                    ))
+                    .clicked()
+                {
+                    *table = prepare::default_replacements();
+                }
+            });
+            ui.add_space(6.0);
+            });
+        ui.add_space(4.0);
     });
 }
 
