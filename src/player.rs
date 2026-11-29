@@ -617,8 +617,8 @@ impl Player {
     /// Files renamed or moved (an album prepared): the playlist's entries
     /// and the loudness measured follow them. True when the playlist
     /// changed.
-    pub fn moved(&mut self, moved: &[(PathBuf, PathBuf)]) -> bool {
-        self.loudness.moved(moved);
+    pub fn moved(&mut self, moved: &[(PathBuf, PathBuf)], now: bool) -> bool {
+        self.loudness.moved(moved, now);
         self.queue.moved(moved)
     }
 

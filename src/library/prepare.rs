@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -569,21 +569,35 @@ pub struct Candidate {
     pub size: Option<(u32, u32)>,
 }
 
-/// A cover made ready for the tags (`covers::for_tag`).
+/// A cover made ready for the tags (`covers::for_tag`), and as
+/// `folder.jpg` would be written of it.
 #[derive(Clone, Debug)]
 pub struct Made {
     pub data: Arc<Vec<u8>>,
     pub size: (u32, u32),
+    /// A JPEG: `data` itself; a PNG made one (compared with it, the PNG
+    /// was never the `folder.jpg` written, and a prepared album was to
+    /// get its `folder.jpg` again).
+    pub jpeg: Arc<Vec<u8>>,
 }
 
 /// `bytes` made ready for the tags, no side over `side`.
 pub fn make_cover(bytes: &[u8], side: Option<u32>) -> Option<Made> {
     let made = crate::covers::for_tag(bytes.to_vec(), side, 16).ok()?;
+    let data = Arc::new(made.data);
+    let jpeg = match image::guess_format(&data) {
+        Ok(image::ImageFormat::Jpeg) => data.clone(),
+        _ => Arc::new(crate::covers::as_folder_jpg(&data).ok()?),
+    };
     Some(Made {
-        data: Arc::new(made.data),
+        data,
         size: made.to,
+        jpeg,
     })
 }
+
+/// The covers made ready, by candidate and largest side.
+pub type MadeCovers = HashMap<(usize, Option<u32>), Option<Made>>;
 
 /// A picture's size from its header.
 pub fn picture_size(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -615,6 +629,10 @@ pub struct Source {
     pub foreign: Vec<PathBuf>,
     /// What the library knows (set by the window, not read).
     pub known: Known,
+    /// The candidates made ready for the sides asked for and as they are,
+    /// on the thread that read them (decoding, making smaller and a JPEG
+    /// of them took the window's time).
+    pub made: MadeCovers,
 }
 
 /// What the library knows that a preparation uses: the genres as it
@@ -744,8 +762,8 @@ pub fn genres_of(text: &str, profile: &Profile, known: &Known) -> String {
 }
 
 /// Reads the album of the files at `paths` (on a thread: every tag is
-/// read, the covers it may get looked for).
-pub fn read(paths: Vec<PathBuf>) -> Source {
+/// read, the covers it may get looked for and made ready for `sides`).
+pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
     let mut files: Vec<FileRead> = paths
         .iter()
         .map(|path| {
@@ -817,6 +835,12 @@ pub fn read(paths: Vec<PathBuf>) -> Source {
     extras.sort();
     foreign.sort();
     let candidates = candidates(&folder, folder_jpg.as_ref(), &files);
+    let mut made = MadeCovers::new();
+    for (i, c) in candidates.iter().enumerate() {
+        for &side in sides.iter().chain(&[None]) {
+            made.entry((i, side)).or_insert_with(|| make_cover(&c.bytes, side));
+        }
+    }
     Source {
         folder,
         one_place,
@@ -826,6 +850,7 @@ pub fn read(paths: Vec<PathBuf>) -> Source {
         candidates,
         foreign,
         known: Known::default(),
+        made,
     }
 }
 
@@ -1582,13 +1607,32 @@ pub fn plan(
         .filter_map(|f| f.path.parent())
         .map(folded)
         .collect();
+    // Several folders: each a disc, by the digits of its name (`CD2`),
+    // else by its place among them (`Side A`, `Side B` had none, and
+    // were numbered as one disc, mixed).
+    let mut by_name: Vec<&Path> = source.files.iter().filter_map(|f| f.path.parent()).collect();
+    by_name.sort_by(|a, b| crate::format::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
+    by_name.dedup_by(|a, b| folded(a) == folded(b));
+    let digits: Vec<Option<u32>> = by_name
+        .iter()
+        .map(|d| disc_of_folder(&d.join("x")))
+        .collect();
+    let all_digits = digits.iter().all(Option::is_some);
+    let folder_disc: HashMap<String, u32> = by_name
+        .iter()
+        .zip(&digits)
+        .enumerate()
+        .map(|(i, (d, n))| (folded(d), if all_digits { n.unwrap_or(0) } else { i as u32 + 1 }))
+        .collect();
     let disc_numbers: Vec<Option<u32>> = values
         .iter()
         .zip(&source.files)
         .map(|(v, f)| {
-            number_of(&v[at(Key::Disc)])
-                .filter(|&d| d > 0)
-                .or_else(|| (folders.len() > 1).then(|| disc_of_folder(&f.path)).flatten())
+            number_of(&v[at(Key::Disc)]).filter(|&d| d > 0).or_else(|| {
+                (folders.len() > 1)
+                    .then(|| f.path.parent().and_then(|p| folder_disc.get(&folded(p)).copied()))
+                    .flatten()
+            })
         })
         .collect();
     let discs: HashSet<u32> = disc_numbers.iter().flatten().copied().collect();
@@ -1850,23 +1894,33 @@ pub fn plan(
         files.push(plan);
     }
 
-    // Two files of one name, or a name another file has.
-    let mut taken: HashMap<String, usize> = HashMap::new();
-    for f in &files {
-        let to = f.rename.as_ref().unwrap_or(&f.path);
-        *taken.entry(folded(to)).or_default() += 1;
-    }
+    // Two files of one name, or a name another file has. Again after
+    // each round that kept a name: a file keeping its own may be where
+    // another was going (A to B, B to C, C staying: B keeps its name, and
+    // A to B would have written over it).
     let mine: HashSet<String> = files.iter().map(|f| folded(&f.path)).collect();
     let mut clashes = 0;
-    for f in &mut files {
-        if let Some(to) = &f.rename {
-            let key = folded(to);
-            let clash = taken.get(&key).copied().unwrap_or(0) > 1
-                || (to.exists() && !mine.contains(&key));
-            if clash {
-                f.rename = None;
-                clashes += 1;
+    loop {
+        let mut taken: HashMap<String, usize> = HashMap::new();
+        for f in &files {
+            let to = f.rename.as_ref().unwrap_or(&f.path);
+            *taken.entry(folded(to)).or_default() += 1;
+        }
+        let mut kept = false;
+        for f in &mut files {
+            if let Some(to) = &f.rename {
+                let key = folded(to);
+                let clash = taken.get(&key).copied().unwrap_or(0) > 1
+                    || (to.exists() && !mine.contains(&key));
+                if clash {
+                    f.rename = None;
+                    clashes += 1;
+                    kept = true;
+                }
             }
+        }
+        if !kept {
+            break;
         }
     }
     if clashes > 0 {
@@ -1963,8 +2017,8 @@ pub fn plan(
     {
         let wanted = match profile.folder_jpg {
             FolderJpg::Keep => None,
-            FolderJpg::Same => Some(c.made.data.clone()),
-            FolderJpg::Original => candidate.map(|i| source.candidates[i].bytes.clone()),
+            FolderJpg::Same => Some(c.made.jpeg.clone()),
+            FolderJpg::Original => candidate.and_then(|i| make(i, None)).map(|m| m.jpeg),
         };
         if let Some(wanted) = wanted {
             let same = source
@@ -2108,17 +2162,81 @@ pub struct Outcome {
     pub journal: Option<PathBuf>,
 }
 
-/// Does `plan` (on a thread), counting the steps done into `done` (the
-/// files written, then the ones renamed). `releaser` lets the player let go
-/// of the files meanwhile.
+/// A step of `apply`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Tags,
+    FolderJpg,
+    Extras,
+    Names,
+}
+
+impl Step {
+    pub fn label(self) -> &'static str {
+        match self {
+            Step::Tags => tr!("Tags", "Теги"),
+            Step::FolderJpg => "folder.jpg",
+            Step::Extras => tr!("Other files", "Прочие файлы"),
+            Step::Names => tr!("Renaming", "Переименование"),
+        }
+    }
+
+    /// How many things it does to `plan`.
+    pub fn of(self, plan: &Plan) -> usize {
+        match self {
+            Step::Tags => plan.files.len(),
+            Step::FolderJpg => 1,
+            Step::Extras => plan.extras.len(),
+            Step::Names => plan.renames(),
+        }
+    }
+}
+
+/// How far `apply` is: its step, and how much of it is done.
+#[derive(Debug, Default)]
+pub struct Progress {
+    step: AtomicU8,
+    done: AtomicUsize,
+}
+
+impl Progress {
+    fn begin(&self, step: Step) {
+        self.done.store(0, Ordering::Relaxed);
+        self.step.store(step as u8, Ordering::Relaxed);
+    }
+
+    fn one(&self) {
+        self.done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn now(&self) -> (Step, usize) {
+        let step = match self.step.load(Ordering::Relaxed) {
+            0 => Step::Tags,
+            1 => Step::FolderJpg,
+            2 => Step::Extras,
+            _ => Step::Names,
+        };
+        (step, self.done.load(Ordering::Relaxed))
+    }
+}
+
+/// Does `plan` (on a thread), saying how far it is in `progress`.
+/// `releaser` lets the player let go of the files meanwhile. The journal
+/// is written first, what is to be done, and again at the end: a run cut
+/// short leaves what it meant to do (and the `.metalamp-tmp` names).
 pub fn apply(
     plan: &Plan,
     profile: &Profile,
     how: WriteTags,
     releaser: Option<&crate::audio::Releaser>,
-    done: &AtomicUsize,
+    progress: &Progress,
 ) -> Outcome {
     let mut outcome = Outcome::default();
+    let journal_path = journal_path();
+    if let Some(path) = &journal_path {
+        write_journal(path, plan, &outcome, false);
+    }
+    progress.begin(Step::Tags);
     let all: Vec<PathBuf> = plan.files.iter().map(|f| f.path.clone()).collect();
     let held = releaser.and_then(|r| r.hold(all));
     let how = if profile.only_id3v2 {
@@ -2159,10 +2277,11 @@ pub fn apply(
                 None => error(&mut outcome, &f.path, "panic".into()),
             }
         }
-        done.fetch_add(1, Ordering::Relaxed);
+        progress.one();
     }
 
     // The cover beside them.
+    progress.begin(Step::FolderJpg);
     if let Some(bytes) = &plan.folder_jpg {
         let (path, exists) = crate::covers::folder_jpg(&plan.folder);
         if exists {
@@ -2175,11 +2294,15 @@ pub fn apply(
     }
 
     // The other files.
+    progress.begin(Step::Extras);
     if !plan.extras.is_empty() {
         match profile.extras {
             Extras::Keep => {}
             Extras::Delete => match crate::win::recycle(&plan.extras) {
-                Ok(()) => outcome.extras = plan.extras.len(),
+                Ok(()) => {
+                    outcome.extras = plan.extras.len();
+                    progress.done.store(plan.extras.len(), Ordering::Relaxed);
+                }
                 Err(e) => error(&mut outcome, &plan.folder, e),
             },
             Extras::Folder => {
@@ -2189,8 +2312,15 @@ pub fn apply(
                 } else {
                     for path in &plan.extras {
                         let Some(name) = path.file_name() else { continue };
+                        if into.join(name).exists() {
+                            error(&mut outcome, path, taken_name());
+                            continue;
+                        }
                         match std::fs::rename(path, into.join(name)) {
-                            Ok(()) => outcome.extras += 1,
+                            Ok(()) => {
+                                outcome.extras += 1;
+                                progress.one();
+                            }
                             Err(e) => error(&mut outcome, path, e.to_string()),
                         }
                     }
@@ -2201,6 +2331,7 @@ pub fn apply(
 
     // The files' names: each aside first, so names may change places and
     // a name may change only its case.
+    progress.begin(Step::Names);
     let mut moved: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut aside = Vec::new();
     for f in &plan.files {
@@ -2215,6 +2346,15 @@ pub fn apply(
         }
     }
     for (from, tmp, to) in aside {
+        // Windows' rename writes over a file of the name: what is there
+        // now is no file of the album moving (they are all aside), so it
+        // is never written over, whatever the plan missed.
+        if to.exists() {
+            let _ = std::fs::rename(&tmp, &from);
+            error(&mut outcome, &from, taken_name());
+            progress.one();
+            continue;
+        }
         match std::fs::rename(&tmp, &to) {
             Ok(()) => {
                 moved.insert(from, to);
@@ -2224,7 +2364,7 @@ pub fn apply(
                 error(&mut outcome, &from, e.to_string());
             }
         }
-        done.fetch_add(1, Ordering::Relaxed);
+        progress.one();
     }
 
     // The folder's.
@@ -2240,6 +2380,8 @@ pub fn apply(
                     let _ = std::fs::rename(&tmp, &plan.folder);
                 })
             })
+        } else if new.exists() {
+            Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, taken_name()))
         } else {
             std::fs::rename(&plan.folder, new)
         };
@@ -2269,7 +2411,11 @@ pub fn apply(
         }
     }
     outcome.folder = folder;
-    outcome.journal = journal(plan, &outcome);
+    if let Some(path) = &journal_path
+        && write_journal(path, plan, &outcome, true)
+    {
+        outcome.journal = journal_path;
+    }
     outcome
 }
 
@@ -2285,6 +2431,14 @@ fn writable(path: &Path) {
     }
 }
 
+fn taken_name() -> String {
+    tr!(
+        "its new name is another file's: kept as it was",
+        "новое имя уже занято другим файлом: оставлено как было"
+    )
+    .to_owned()
+}
+
 fn in_use(e: std::io::Error) -> String {
     if e.raw_os_error() == Some(32) {
         tr!("in use by another program", "занят другой программой").to_owned()
@@ -2293,16 +2447,25 @@ fn in_use(e: std::io::Error) -> String {
     }
 }
 
-/// What was done, written as `prepare\<seconds>.json` next to the
-/// settings: the names before and after, the fields before and after,
-/// what was removed (nothing is undone from it yet).
-fn journal(plan: &Plan, outcome: &Outcome) -> Option<PathBuf> {
+/// The journal's file, `prepare\<seconds>.json` next to the settings.
+fn journal_path() -> Option<PathBuf> {
     // Tests leave the user's settings folder alone.
     if cfg!(test) {
         return None;
     }
     let dir = crate::settings::data_dir()?.join("prepare");
     std::fs::create_dir_all(&dir).ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    Some(dir.join(format!("{now}.json")))
+}
+
+/// What is done, written into the journal: the names before and after,
+/// the fields before and after, what was removed; `finished` false while
+/// it is being done (the names it means to give then, nothing is undone
+/// from it yet). True when written.
+fn write_journal(path: &Path, plan: &Plan, outcome: &Outcome, finished: bool) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -2314,6 +2477,7 @@ fn journal(plan: &Plan, outcome: &Outcome) -> Option<PathBuf> {
             serde_json::json!({
                 "path": f.path,
                 "now": moved.get(&f.path),
+                "to": f.rename,
                 "fields": f.fields.iter().map(|(k, before, after)| {
                     serde_json::json!([format!("{k:?}"), before, after])
                 }).collect::<Vec<_>>(),
@@ -2325,15 +2489,15 @@ fn journal(plan: &Plan, outcome: &Outcome) -> Option<PathBuf> {
     let content = serde_json::json!({
         "version": 1,
         "time": now,
+        "finished": finished,
         "folder": plan.folder,
+        "to_folder": plan.new_folder,
         "new_folder": outcome.folder.as_ref().map(|(_, new)| new),
         "files": files,
         "extras": plan.extras,
         "errors": outcome.errors.iter().map(|(p, e)| serde_json::json!([p, e])).collect::<Vec<_>>(),
     });
-    let path = dir.join(format!("{now}.json"));
-    std::fs::write(&path, serde_json::to_vec_pretty(&content).ok()?).ok()?;
-    Some(path)
+    serde_json::to_vec_pretty(&content).is_ok_and(|bytes| std::fs::write(path, bytes).is_ok())
 }
 
 #[cfg(test)]
@@ -2673,6 +2837,118 @@ mod tests {
         assert!(plan.album_cuts.is_empty());
     }
 
+    /// A PNG cover that fits stays in the tags, and `folder.jpg` is the
+    /// JPEG made of it: prepared, the album has nothing more to do.
+    #[test]
+    fn a_png_cover_is_compared_as_written() {
+        let picture = image::DynamicImage::new_rgb8(600, 600);
+        let mut png = Vec::new();
+        picture
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut one = file(r"Z:\A\01 - A.mp3", &[(Key::Title, "A"), (Key::Track, "01")], &[]);
+        if let Ok(tag) = &mut one.tag {
+            tag.cover = Some(png.clone());
+        }
+        let mut source = Source {
+            folder: PathBuf::from(r"Z:\A"),
+            one_place: true,
+            files: vec![one],
+            ..Default::default()
+        };
+        source.candidates = candidates(&source.folder, None, &source.files);
+        let profile = Profile {
+            rename_folder: false,
+            ..Profile::default()
+        };
+        let mut make = |i: usize, side: Option<u32>| make_cover(&source.candidates[i].bytes, side);
+        let first = plan(&source, &profile, &ThisAlbum::default(), &mut make);
+        let written = first.folder_jpg.clone().expect("folder.jpg");
+        assert_eq!(image::guess_format(&written).unwrap(), image::ImageFormat::Jpeg);
+        source.folder_jpg = Some((PathBuf::from(r"Z:\A\folder.jpg"), written));
+        source.candidates = candidates(&source.folder, source.folder_jpg.as_ref(), &source.files);
+        let mut make = |i: usize, side: Option<u32>| make_cover(&source.candidates[i].bytes, side);
+        let again = plan(&source, &profile, &ThisAlbum::default(), &mut make);
+        assert!(again.folder_jpg.is_none());
+        assert!(again.files.iter().all(|f| !f.cover), "the PNG in the tag fits and stays");
+    }
+
+    /// Discs' folders without digits are discs all the same, in their
+    /// names' order.
+    #[test]
+    fn sides_are_discs() {
+        let source = Source {
+            folder: PathBuf::from(r"Z:\LP"),
+            one_place: true,
+            files: vec![
+                file(r"Z:\LP\Side A\a1.mp3", &[(Key::Title, "A1")], &[]),
+                file(r"Z:\LP\Side A\a2.mp3", &[(Key::Title, "A2")], &[]),
+                file(r"Z:\LP\Side B\b1.mp3", &[(Key::Title, "B1")], &[]),
+                file(r"Z:\LP\Side B\b2.mp3", &[(Key::Title, "B2")], &[]),
+            ],
+            ..Default::default()
+        };
+        let profile = Profile {
+            numbering: Numbering::All,
+            ..Profile::default()
+        };
+        let plan = plan(&source, &profile, &ThisAlbum::default(), &mut no_cover);
+        let field = |f: &FilePlan, k: Key| f.fields.iter().find(|(key, ..)| *key == k).map(|(_, _, a)| a.clone());
+        let got: Vec<(Option<String>, Option<String>)> =
+            plan.files.iter().map(|f| (field(f, Key::Disc), field(f, Key::Track))).collect();
+        let want = |d: &str, t: &str| (Some(d.to_owned()), Some(t.to_owned()));
+        assert_eq!(got, [want("1", "01"), want("1", "02"), want("2", "01"), want("2", "02")]);
+    }
+
+    #[test]
+    fn a_name_kept_is_not_taken() {
+        // a to "01 - B" (b's name), b to "01 - C" (c's), c staying: b keeps
+        // its name, so a must keep its own too.
+        let source = Source {
+            folder: PathBuf::from(r"Z:\A"),
+            one_place: true,
+            files: vec![
+                file(r"Z:\A\01 - A.mp3", &[(Key::Title, "B"), (Key::Track, "1")], &[]),
+                file(r"Z:\A\01 - B.mp3", &[(Key::Title, "C"), (Key::Track, "1")], &[]),
+                file(r"Z:\A\01 - C.mp3", &[(Key::Title, "C"), (Key::Track, "1")], &[]),
+            ],
+            ..Default::default()
+        };
+        let plan = plan(&source, &Profile::default(), &ThisAlbum::default(), &mut no_cover);
+        let renames: Vec<Option<&Path>> = plan.files.iter().map(|f| f.rename.as_deref()).collect();
+        assert_eq!(renames, [None, None, None]);
+        assert!(plan.warnings.iter().any(|w| w.contains('2')), "{:?}", plan.warnings);
+    }
+
+    /// Done, a name that turned out taken is never written over: the file
+    /// there stays whole, the one moving keeps its name.
+    #[test]
+    fn a_file_is_never_written_over() {
+        let dir = std::env::temp_dir().join(format!("metalamp_taken_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.mp3"), dir.join("b.mp3"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        let plan = Plan {
+            folder: dir.clone(),
+            files: vec![FilePlan {
+                path: a.clone(),
+                rename: Some(b.clone()),
+                ..FilePlan::default()
+            }],
+            ..Plan::default()
+        };
+        let outcome = apply(&plan, &Profile::default(), WriteTags::default(), None, &Progress::default());
+        let (left_a, left_b) = (std::fs::read(&a), std::fs::read(&b));
+        let tmp_left = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left_a.unwrap(), b"a");
+        assert_eq!(left_b.unwrap(), b"b");
+        assert_eq!(tmp_left, 2);
+        assert_eq!(outcome.errors.len(), 1);
+        assert!(outcome.moved.is_empty());
+    }
+
     #[test]
     fn numbered_in_order() {
         // Disc 1: b without a number, a with 5; disc 2: c with 1.
@@ -2770,7 +3046,7 @@ mod tests {
             extras: Extras::Keep,
             ..Profile::default()
         };
-        let source = read(paths);
+        let source = read(paths, &[]);
         let first = plan(&source, &profile, &ThisAlbum::default(), &mut made(&source));
         println!("folder: {:?} -> {:?}", first.folder, first.new_folder);
         println!("folder.jpg written: {}", first.folder_jpg.is_some());
@@ -2789,8 +3065,7 @@ mod tests {
                 f.missing
             );
         }
-        let done = AtomicUsize::new(0);
-        let outcome = apply(&first, &profile, WriteTags::default(), None, &done);
+        let outcome = apply(&first, &profile, WriteTags::default(), None, &Progress::default());
         println!("written {}, moved {}, errors {:?}", outcome.written, outcome.moved.len(), outcome.errors);
         let folder = outcome.folder.as_ref().map_or(copy.clone(), |(_, new)| new.clone());
         let paths: Vec<PathBuf> = walkdir::WalkDir::new(&folder)
@@ -2799,7 +3074,7 @@ mod tests {
             .filter(|e| e.file_type().is_file() && crate::filetypes::is_audio(e.path()))
             .map(walkdir::DirEntry::into_path)
             .collect();
-        let source = read(paths);
+        let source = read(paths, &[]);
         let again = plan(&source, &profile, &ThisAlbum::default(), &mut made(&source));
         let _ = std::fs::remove_dir_all(&root);
         assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);

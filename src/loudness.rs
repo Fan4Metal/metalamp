@@ -99,26 +99,20 @@ impl Loudness {
             }
         }
         if !out.is_empty() {
-            self.save();
+            self.save(false);
         }
         out
     }
 
     /// Files renamed or moved: their measurements go with them.
-    pub fn moved(&mut self, moved: &[(PathBuf, PathBuf)]) {
-        let mut any = false;
-        for (from, to) in moved {
-            if let Some(m) = self.known.remove(from) {
-                self.known.insert(to.clone(), m);
-                any = true;
-            }
-        }
-        if any {
-            self.save();
+    /// The paths moved; `now`: written at once (the program ends).
+    pub fn moved(&mut self, moved: &[(PathBuf, PathBuf)], now: bool) {
+        if crate::stats::move_keys(&mut self.known, moved) {
+            self.save(now);
         }
     }
 
-    fn save(&self) {
+    fn save(&self, now: bool) {
         let Some(file) = self.file.clone() else {
             return;
         };
@@ -132,13 +126,18 @@ impl Loudness {
         };
         static FILE: crate::kept::Kept = crate::kept::Kept::new();
         let number = FILE.ask();
-        std::thread::spawn(move || {
+        let write = move || {
             if let Ok(bytes) = serde_json::to_vec(&index)
                 && let Err(e) = FILE.write(number, &file, &bytes)
             {
                 log::warn!("cannot write {}: {e}", file.display());
             }
-        });
+        };
+        if now {
+            write();
+        } else {
+            std::thread::spawn(write);
+        }
     }
 }
 

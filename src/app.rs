@@ -1303,7 +1303,8 @@ impl App {
                     .unwrap_or_default();
                 if let Some(ctx) = self.wake.get().cloned() {
                     let known = crate::library::prepare::known(&self.library, &files);
-                    self.prepare.open(&ctx, files, title, known);
+                    let side = self.prepare_side();
+                    self.prepare.open(&ctx, files, title, known, side);
                 }
             }
         }
@@ -1318,7 +1319,13 @@ impl App {
         let paths = self.paths_of(&a.tracks);
         let title = format!("{} — {}", a.artist, a.title);
         let known = crate::library::prepare::known(&self.library, &paths);
-        self.prepare.open(ctx, paths, title, known);
+        let side = self.prepare_side();
+        self.prepare.open(ctx, paths, title, known, side);
+    }
+
+    /// The largest side of the cover the preset in use puts into the tags.
+    fn prepare_side(&self) -> Option<u32> {
+        crate::ui::prepare::profile_in_use(&self.settings).cover_side.pixels()
     }
 
     /// The preparation window's frame: Apply started (the player stopped
@@ -1355,8 +1362,8 @@ impl App {
         }
         if let Some(outcome) = shown.done {
             if !outcome.moved.is_empty() {
-                self.stats.moved(&outcome.moved);
-                self.player.moved(&outcome.moved);
+                self.stats.moved(&outcome.moved, false);
+                self.player.moved(&outcome.moved, false);
             }
             if let Some((old, _)) = &outcome.folder {
                 self.library_view.covers.look_again_in(&self.library, old);
@@ -1622,9 +1629,22 @@ impl App {
         log::info!("closed while minimized: saved, and the process ends");
         crate::instance::closing();
         crate::drop_target::revoke();
+        self.finish_preparing();
         self.save_now();
         self.tray = None;
         std::process::exit(0);
+    }
+
+    /// The program ends during an album's preparation: it is let end,
+    /// and the plays, ratings, loudness and playlist entries follow the
+    /// files renamed, written at once (the playlist by `save_now`).
+    fn finish_preparing(&mut self) {
+        if let Some(outcome) = self.prepare.finish()
+            && !outcome.moved.is_empty()
+        {
+            self.stats.moved(&outcome.moved, true);
+            self.player.moved(&outcome.moved, true);
+        }
     }
 
     fn save_now(&mut self) {
@@ -2265,7 +2285,8 @@ impl eframe::App for App {
                 .unwrap_or_default();
             let files = audio_in_folder(&folder);
             let known = crate::library::prepare::known(&self.library, &files);
-            self.prepare.open(&ctx, files, title, known);
+            let side = self.prepare_side();
+            self.prepare.open(&ctx, files, title, known, side);
         }
         if self.env_view_editor && self.loaded {
             self.env_view_editor = false;
@@ -2754,6 +2775,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::instance::closing();
         crate::drop_target::revoke();
+        self.finish_preparing();
         self.save_now();
     }
 }

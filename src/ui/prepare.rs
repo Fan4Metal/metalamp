@@ -14,7 +14,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 use egui::{Align, Key, Layout, RichText, Ui, vec2};
@@ -82,9 +81,11 @@ pub struct PrepareWindow {
 }
 
 struct Applying {
-    done: Arc<AtomicUsize>,
-    total: usize,
+    progress: Arc<prepare::Progress>,
+    plan: Arc<Plan>,
     answer: Receiver<Outcome>,
+    /// Waited for when the program ends (`finish`).
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// What the window did this frame, for the app.
@@ -99,7 +100,16 @@ pub struct Shown {
 impl PrepareWindow {
     /// Opens the window for the files at `paths` (an album's, or a
     /// folder's audio) and reads them; `known` what the library knows.
-    pub fn open(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, title: String, known: Known) {
+    /// `side` the largest side of the cover in the preset in use, made
+    /// ready on the reading thread.
+    pub fn open(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<PathBuf>,
+        title: String,
+        known: Known,
+        side: Option<u32>,
+    ) {
         if paths.is_empty() || self.applying.is_some() {
             return;
         }
@@ -128,7 +138,7 @@ impl PrepareWindow {
         let spawned = std::thread::Builder::new()
             .name("prepare read".into())
             .spawn(move || {
-                let _ = tx.send(prepare::read(paths));
+                let _ = tx.send(prepare::read(paths, &[side]));
                 ctx.request_repaint();
             });
         match spawned {
@@ -157,28 +167,41 @@ impl PrepareWindow {
         let Some((_, _, plan)) = self.plan.clone() else {
             return;
         };
-        let done = Arc::new(AtomicUsize::new(0));
-        let total = plan.files.len() + plan.renames();
+        let progress = Arc::new(prepare::Progress::default());
         let (tx, rx) = channel();
-        let counter = done.clone();
+        let shared = progress.clone();
+        let done = plan.clone();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("prepare".into())
             .spawn(move || {
-                let outcome = prepare::apply(&plan, &profile, how, Some(&releaser), &counter);
+                let outcome = prepare::apply(&done, &profile, how, Some(&releaser), &shared);
                 let _ = tx.send(outcome);
                 ctx.request_repaint();
             });
         match spawned {
-            Ok(_) => {
+            Ok(thread) => {
                 self.applying = Some(Applying {
-                    done,
-                    total,
+                    progress,
+                    plan,
                     answer: rx,
+                    thread: Some(thread),
                 })
             }
             Err(e) => log::error!("cannot start the preparation's thread: {e}"),
         }
+    }
+
+    /// The program ends: a preparation under way is waited for (cut
+    /// short between a file's two renames, it left a `.metalamp-tmp`
+    /// name), and what it did given back.
+    pub fn finish(&mut self) -> Option<Outcome> {
+        let mut applying = self.applying.take()?;
+        log::info!("the program ends: waiting for the album's preparation");
+        if let Some(thread) = applying.thread.take() {
+            let _ = thread.join();
+        }
+        applying.answer.try_recv().ok()
     }
 
     pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings) -> Shown {
@@ -187,8 +210,8 @@ impl PrepareWindow {
             && let Ok(mut source) = rx.try_recv()
         {
             source.known = std::mem::take(&mut self.known);
+            self.made = std::mem::take(&mut source.made);
             self.source = Some(Arc::new(source));
-            self.made.clear();
             self.reading = None;
         }
         if let Some(applying) = &self.applying {
@@ -331,10 +354,12 @@ impl PrepareWindow {
                 ui.horizontal(|ui| {
                     if let Some(applying) = &self.applying {
                         ui.spinner();
-                        let done = applying.done.load(Ordering::Relaxed).min(applying.total);
+                        let (step, done) = applying.progress.now();
+                        let total = step.of(&applying.plan);
+                        let done = done.min(total);
                         ui.label(tr!(
-                            format!("Working… {done} of {}", applying.total),
-                            format!("Выполняется… {done} из {}", applying.total)
+                            format!("{}… {done} of {total}", step.label()),
+                            format!("{}… {done} из {total}", step.label())
                         ));
                     } else if self.outcome.is_none()
                         && let Some((_, _, plan)) = &self.plan

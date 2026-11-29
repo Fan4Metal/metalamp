@@ -496,23 +496,28 @@ pub fn folder_jpg(folder: &Path) -> (PathBuf, bool) {
     }
 }
 
+/// `bytes` as `save_folder_jpg` writes them: a JPEG as it is, another
+/// picture made a JPEG (the same bytes for the same picture, so that what
+/// is there can be compared with what would be written).
+pub fn as_folder_jpg(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if let Ok(image::ImageFormat::Jpeg) = image::guess_format(bytes) {
+        return Ok(bytes.to_vec());
+    }
+    let picture = decode(bytes).ok_or_else(|| {
+        tr!(
+            "the picture cannot be read",
+            "картинку не удалось прочитать"
+        )
+        .to_owned()
+    })?;
+    jpeg(&picture, TAG_QUALITY)
+}
+
 /// Saves `bytes` (a tag's cover) as `folder`'s `folder.jpg`: a JPEG as
 /// it is, a PNG made a JPEG. Written aside and renamed, so the folder's
 /// time changes and its album's thumbnail is made again.
 pub fn save_folder_jpg(folder: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
-    let data = match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Jpeg) => bytes.to_vec(),
-        _ => {
-            let picture = decode(bytes).ok_or_else(|| {
-                tr!(
-                    "the picture cannot be read",
-                    "картинку не удалось прочитать"
-                )
-                .to_owned()
-            })?;
-            jpeg(&picture, TAG_QUALITY)?
-        }
-    };
+    let data = as_folder_jpg(bytes)?;
     let (path, _) = folder_jpg(folder);
     let tmp = path.with_extension("jpg.tmp");
     std::fs::write(&tmp, &data)

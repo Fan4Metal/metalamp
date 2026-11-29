@@ -47,6 +47,22 @@ pub struct Stats {
     file: Option<PathBuf>,
 }
 
+/// The values of the paths moved put under their new paths: all taken
+/// first, then put, so that names swapped (A to B, B to A) swap them too
+/// (one by one, A's values went over B's, and B's then were A's); true
+/// when any moved.
+pub(crate) fn move_keys<V>(map: &mut HashMap<PathBuf, V>, moved: &[(PathBuf, PathBuf)]) -> bool {
+    let taken: Vec<(&PathBuf, V)> = moved
+        .iter()
+        .filter_map(|(from, to)| Some((to, map.remove(from)?)))
+        .collect();
+    let any = !taken.is_empty();
+    for (to, value) in taken {
+        map.insert(to.clone(), value);
+    }
+    any
+}
+
 /// The longest a track must be heard for its play to count.
 const COUNT_AFTER_MS: u64 = 4 * 60 * 1000;
 
@@ -111,26 +127,22 @@ impl Stats {
 
     /// Files renamed or moved (`moved`: where they were, where they are):
     /// their numbers go with them.
-    pub fn moved(&mut self, moved: &[(PathBuf, PathBuf)]) {
-        let mut any = false;
-        for (from, to) in moved {
-            if let Some(s) = self.tracks.remove(from) {
-                self.tracks.insert(to.clone(), s);
-                any = true;
-            }
-        }
-        if any {
-            self.changed();
+    /// The paths moved; `now`: written at once (the program ends).
+    pub fn moved(&mut self, moved: &[(PathBuf, PathBuf)], now: bool) {
+        if move_keys(&mut self.tracks, moved) {
+            self.revision += 1;
+            self.save(now);
         }
     }
 
     fn changed(&mut self) {
         self.revision += 1;
-        self.save_in_background();
+        self.save(false);
     }
 
-    /// Writes the file on a thread of its own; a later write wins.
-    fn save_in_background(&self) {
+    /// Writes the file on a thread of its own (a later write wins), or
+    /// `now`.
+    fn save(&self, now: bool) {
         let Some(file) = self.file.clone() else {
             return;
         };
@@ -143,14 +155,19 @@ impl Stats {
                 .collect(),
         };
         let number = WRITES.ask();
-        std::thread::spawn(move || match serde_json::to_vec(&content) {
+        let write = move || match serde_json::to_vec(&content) {
             Ok(bytes) => {
                 if let Err(e) = WRITES.write(number, &file, &bytes) {
                     log::warn!("cannot save {}: {e}", file.display());
                 }
             }
             Err(e) => log::warn!("cannot write the statistics: {e}"),
-        });
+        };
+        if now {
+            write();
+        } else {
+            std::thread::spawn(write);
+        }
     }
 }
 
@@ -198,6 +215,17 @@ impl Listening {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_swapped_swap_their_numbers() {
+        use std::path::PathBuf;
+        let (a, b) = (PathBuf::from(r"Z:\a.mp3"), PathBuf::from(r"Z:\b.mp3"));
+        let mut map: std::collections::HashMap<PathBuf, u8> = [(a.clone(), 1), (b.clone(), 5)].into();
+        assert!(super::move_keys(&mut map, &[(a.clone(), b.clone()), (b.clone(), a.clone())]));
+        assert_eq!((map[&a], map[&b]), (5, 1));
+        assert!(!super::move_keys(&mut map, &[(PathBuf::from("none"), a.clone())]));
+        assert_eq!(map[&a], 5);
+    }
+
     use super::*;
 
     #[test]
