@@ -20,7 +20,7 @@ use egui::{Align, Key, Layout, RichText, Ui, vec2};
 
 use crate::library::edit::{self, Item, TagPart};
 use crate::library::prepare::{
-    self, CoverFrom, DiscFormat, Extras, Fill, FolderJpg, GenreChoice, Kind, Known, Made, MaskChoice,
+    self, CoverFile, CoverFrom, DiscFormat, Extras, Fill, GenreChoice, Kind, Known, Made, MaskChoice,
     Need, Numbering, Outcome, Plan, Preset, Profile, Source, TagCover, ThisAlbum, TrackFormat, Unify,
 };
 use crate::palette;
@@ -765,6 +765,13 @@ fn read_hint(plan: &Plan, f: &prepare::FilePlan, key: edit::Key) -> Option<Strin
     None
 }
 
+/// The cover's file's name, as the table says it.
+fn cover_file_name(plan: &Plan) -> String {
+    plan.cover_file_path
+        .as_deref()
+        .map_or_else(|| tr!("The cover's file", "Файл обложки").to_owned(), name_of)
+}
+
 /// Where the other files go, as the table says it.
 fn extras_where(plan: &Plan) -> String {
     match &plan.extras_to {
@@ -795,8 +802,9 @@ fn summary(plan: &Plan) -> String {
     if plan.new_folder.is_some() {
         parts.push(tr!("the folder renamed", "папка переименовывается").to_owned());
     }
-    if plan.folder_jpg.is_some() {
-        parts.push(tr!("folder.jpg written", "folder.jpg записывается").to_owned());
+    if plan.cover_file.is_some() {
+        let name = cover_file_name(plan);
+        parts.push(tr!(format!("{name} written"), format!("{name} записывается")));
     }
     if !plan.extras.is_empty() {
         parts.push(tr!(
@@ -1064,16 +1072,17 @@ fn preview(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool, kept: &mut
                         .color(palette::text()),
                 ]));
             }
-            let jpg_now = plan
-                .folder_jpg_now
+            let file_now = plan
+                .cover_file_now
                 .map(|(size, bytes)| picture(size, bytes));
-            match (&plan.folder_jpg, &jpg_now) {
+            let file_name = cover_file_name(plan);
+            match (&plan.cover_file, &file_now) {
                 (Some(bytes), now) => rows.push(change(
-                    "folder.jpg",
+                    &file_name,
                     now.as_deref().unwrap_or(""),
                     &picture(prepare::picture_size(bytes).unwrap_or_default(), bytes.len()),
                 )),
-                (None, Some(now)) => rows.push(same("folder.jpg", now)),
+                (None, Some(now)) => rows.push(same(&file_name, now)),
                 (None, None) => {}
             }
             if !plan.extras.is_empty() {
@@ -1255,8 +1264,9 @@ fn report(ui: &mut Ui, outcome: &Outcome, plan: Option<&Plan>, height: f32) {
                     format!("Папка теперь называется {}", name_of(new))
                 ));
             }
-            if outcome.folder_jpg {
-                line(ui, tr!("folder.jpg written", "folder.jpg записан").to_owned());
+            if outcome.cover_file {
+                let name = plan.map(cover_file_name).unwrap_or_default();
+                line(ui, tr!(format!("{name} written"), format!("{name} записан")));
             }
             if outcome.extras > 0 {
                 line(ui, tr!(
@@ -2036,10 +2046,48 @@ fn cover_tab(ui: &mut Ui, p: &mut Profile) {
             },
         );
     });
-    section(ui, "folder.jpg", |ui| {
-        row(ui, "folder.jpg", None, 260.0, |ui| {
-            choice(ui, "prepare_folder_jpg", &mut p.folder_jpg, &FolderJpg::ALL, |f| f.label().to_owned(), 240.0)
-        });
+    section(ui, tr!("The cover's file in the folder", "Файл обложки в папке"), |ui| {
+        row(
+            ui,
+            tr!("What it holds", "Что в нём"),
+            Some(tr!(
+                "Always a JPEG; the file of this name is no other file, whatever is chosen",
+                "Всегда JPEG; файл с этим именем не считается прочим файлом, что бы ни было выбрано"
+            )),
+            260.0,
+            |ui| choice(ui, "prepare_cover_file", &mut p.cover_file, &CoverFile::ALL, |f| f.label().to_owned(), 240.0),
+        );
+        divider(ui);
+        row(
+            ui,
+            tr!("Its name", "Имя"),
+            Some(tr!(
+                "folder.jpg for Windows' Explorer and most players, cover.jpg for others; the album's fields can make it (.jpg is added)",
+                "folder.jpg — для Проводника Windows и большинства плееров, cover.jpg — для других; имя можно собрать из полей альбома (.jpg добавляется)"
+            )),
+            300.0,
+            |ui| {
+                ui.menu_button("…", |ui| {
+                    for name in prepare::COVER_FILE_NAMES {
+                        if ui.button(name).clicked() {
+                            p.cover_file_name = name.to_owned();
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    for field in ["album", "albumartist", "artist", "year", "genre"] {
+                        let label = crate::title_format::field_label(field).unwrap_or(field);
+                        if ui.button(format!("{label}  %{field}%")).clicked() {
+                            p.cover_file_name.push_str(&format!("%{field}%"));
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(tr!("Usual names and the album's fields", "Обычные имена и поля альбома"));
+                ui.add(egui::TextEdit::singleline(&mut p.cover_file_name).desired_width(240.0));
+            },
+        );
     });
 }
 

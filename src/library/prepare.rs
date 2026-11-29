@@ -311,10 +311,12 @@ impl CoverFrom {
     }
 }
 
-/// What becomes of `folder.jpg`.
+/// What becomes of the cover's file in the folder (`folder.jpg`,
+/// `cover.jpg`…, `Profile::cover_file_name`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum FolderJpg {
+pub enum CoverFile {
+    /// Left as it is (and not taken for an other file).
     Keep,
     /// The picture the tags get.
     #[default]
@@ -323,17 +325,27 @@ pub enum FolderJpg {
     Original,
 }
 
-impl FolderJpg {
-    pub const ALL: [FolderJpg; 3] = [FolderJpg::Keep, FolderJpg::Same, FolderJpg::Original];
+impl CoverFile {
+    pub const ALL: [CoverFile; 3] = [CoverFile::Keep, CoverFile::Same, CoverFile::Original];
 
     pub fn label(self) -> &'static str {
         match self {
-            FolderJpg::Keep => tr!("Left as it is", "Не трогать"),
-            FolderJpg::Same => tr!("The picture the tags get", "Та же, что в тегах"),
-            FolderJpg::Original => tr!("The source picture as it is", "Исходная картинка"),
+            CoverFile::Keep => tr!("Left as it is", "Не трогать"),
+            CoverFile::Same => tr!("The picture the tags get", "Та же, что в тегах"),
+            CoverFile::Original => tr!("The source picture as it is", "Исходная картинка"),
         }
     }
 }
+
+/// The cover's files' names players and taggers use, offered in the
+/// preset's editor.
+pub const COVER_FILE_NAMES: [&str; 5] = [
+    "folder.jpg",
+    "cover.jpg",
+    "front.jpg",
+    "%album%.jpg",
+    "%albumartist% - %album%.jpg",
+];
 
 /// What the preparation does: a preset's settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -392,7 +404,13 @@ pub struct Profile {
     pub cover_from: CoverFrom,
     /// The largest side of the cover put into the tags.
     pub cover_side: crate::settings::CoverSide,
-    pub folder_jpg: FolderJpg,
+    /// The cover's file in the folder (`folder_jpg` before it was any
+    /// file).
+    #[serde(alias = "folder_jpg")]
+    pub cover_file: CoverFile,
+    /// Its name, by `title_format`'s templates (the album's fields); `.jpg`
+    /// added to one without `.jpg` or `.jpeg`.
+    pub cover_file_name: String,
     pub rename_files: bool,
     /// The files' names, by `title_format`'s templates (the extension
     /// follows); for an album of several artists the second.
@@ -485,7 +503,8 @@ impl Default for Profile {
             cover_kb: 1000,
             cover_from: CoverFrom::Folder,
             cover_side: crate::settings::CoverSide::Px600,
-            folder_jpg: FolderJpg::Same,
+            cover_file: CoverFile::Same,
+            cover_file_name: "folder.jpg".to_owned(),
             rename_files: true,
             file_name: "%track% - %title%".to_owned(),
             file_name_various: "%track% - %artist% - %title%".to_owned(),
@@ -519,7 +538,7 @@ pub fn first_presets() -> Vec<Preset> {
         clean: false,
         required: Vec::new(),
         tag_cover: TagCover::Keep,
-        folder_jpg: FolderJpg::Keep,
+        cover_file: CoverFile::Keep,
         extras: Extras::Keep,
         genre_split: String::new(),
         genre_count: 0,
@@ -552,8 +571,7 @@ pub struct FileRead {
 /// Where a cover the album may get is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    FolderJpg,
-    /// Another picture of the folder named as a cover.
+    /// A picture of the folder.
     Picture,
     /// A tag's: the one most files hold.
     Tag,
@@ -621,8 +639,11 @@ pub struct Source {
     pub files: Vec<FileRead>,
     /// The folder's other files (and its subfolders without audio).
     pub extras: Vec<PathBuf>,
-    pub folder_jpg: Option<(PathBuf, Arc<Vec<u8>>)>,
-    /// The covers the album may get.
+    /// The picture of the folder named as a cover (`covers::in_folder`:
+    /// folder, cover, front…).
+    pub folder_cover: Option<PathBuf>,
+    /// The covers the album may get: the folder's pictures (each, the
+    /// preset's cover file among them whatever its name), then the tags'.
     pub candidates: Vec<Candidate>,
     /// Audio files of the folders that are not the album's: the folder is
     /// not renamed then.
@@ -798,7 +819,7 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
     let parents: HashSet<String> = paths.iter().filter_map(|p| p.parent()).map(folded).collect();
     let mut extras = Vec::new();
     let mut foreign = Vec::new();
-    let mut folder_jpg = None;
+    let mut pictures = Vec::new();
     let mut look = |dir: &Path, top: bool, extras: &mut Vec<PathBuf>, foreign: &mut Vec<PathBuf>| {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return Vec::new();
@@ -818,11 +839,16 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
                 if !mine.contains(&folded(&path)) {
                     foreign.push(path);
                 }
-            } else if top && is_folder_jpg(&path) {
-                if let Ok(bytes) = std::fs::read(&path) {
-                    folder_jpg = Some((path, Arc::new(bytes)));
-                }
             } else {
+                // A picture is an other file too, unless it is the
+                // preset's cover file (`plan` knows its name).
+                if top
+                    && is_picture(&path)
+                    && entry.metadata().is_ok_and(|m| m.len() <= PICTURE_MAX)
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
+                    pictures.push((path.clone(), Arc::new(bytes)));
+                }
                 extras.push(path);
             }
         }
@@ -836,9 +862,17 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
     }
     extras.sort();
     foreign.sort();
-    let candidates = candidates(&folder, folder_jpg.as_ref(), &files);
+    pictures.sort_by(|a, b| a.0.cmp(&b.0));
+    let folder_cover = if one_place { crate::covers::in_folder(&folder) } else { None };
+    let candidates = candidates(pictures, &files);
+    // The ones likely taken made ready now: the cover named so, the tags'.
     let mut made = MadeCovers::new();
     for (i, c) in candidates.iter().enumerate() {
+        let likely = c.kind == Kind::Tag
+            || folder_cover.as_ref().is_some_and(|p| folded(p) == folded(&c.from));
+        if !likely {
+            continue;
+        }
         for &side in sides.iter().chain(&[None]) {
             made.entry((i, side)).or_insert_with(|| make_cover(&c.bytes, side));
         }
@@ -848,7 +882,7 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
         one_place,
         files,
         extras,
-        folder_jpg,
+        folder_cover,
         candidates,
         foreign,
         known: Known::default(),
@@ -882,13 +916,9 @@ fn album_folder(paths: &[PathBuf]) -> (PathBuf, bool) {
     (common, false)
 }
 
-/// The covers the album may get: `folder.jpg`, another picture of the
-/// folder named as a cover, the cover most of its tags hold.
-fn candidates(
-    folder: &Path,
-    folder_jpg: Option<&(PathBuf, Arc<Vec<u8>>)>,
-    files: &[FileRead],
-) -> Vec<Candidate> {
+/// The covers the album may get: the folder's pictures, the cover most
+/// of its tags hold.
+fn candidates(pictures: Vec<(PathBuf, Arc<Vec<u8>>)>, files: &[FileRead]) -> Vec<Candidate> {
     let mut out = Vec::new();
     let mut push = |from: PathBuf, kind: Kind, bytes: Arc<Vec<u8>>| {
         let size = picture_size(&bytes);
@@ -899,14 +929,8 @@ fn candidates(
             size,
         });
     };
-    if let Some((path, bytes)) = folder_jpg {
-        push(path.clone(), Kind::FolderJpg, bytes.clone());
-    }
-    if let Some(path) = crate::covers::in_folder(folder)
-        && !is_folder_jpg(&path)
-        && let Ok(bytes) = std::fs::read(&path)
-    {
-        push(path, Kind::Picture, Arc::new(bytes));
+    for (path, bytes) in pictures {
+        push(path, Kind::Picture, bytes);
     }
     let mut counts: Vec<(&[u8], usize, &Path)> = Vec::new();
     for f in files {
@@ -926,9 +950,25 @@ fn candidates(
     out
 }
 
-fn is_folder_jpg(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("folder.jpg"))
+/// The largest picture of the folder read (a scan beyond it is no cover).
+const PICTURE_MAX: u64 = 40 << 20;
+
+fn is_picture(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "jpg" | "jpeg" | "png"))
+}
+
+/// A field of the album for the folder's and the cover file's names.
+fn album_field(v: &[String; MAIN], field: &str) -> Option<String> {
+    let at = |k: Key| k as usize;
+    Some(match field {
+        "album" => v[at(Key::Album)].clone(),
+        "albumartist" => v[at(Key::AlbumArtist)].clone(),
+        "artist" => v[at(Key::Artist)].clone(),
+        "year" => year_only(&v[at(Key::Year)]),
+        "genre" => v[at(Key::Genre)].clone(),
+        _ => return None,
+    })
 }
 
 fn holds_audio(dir: &Path) -> bool {
@@ -1320,9 +1360,12 @@ pub struct Plan {
     pub new_folder: Option<PathBuf>,
     pub files: Vec<FilePlan>,
     /// `folder.jpg` written with these bytes.
-    pub folder_jpg: Option<Arc<Vec<u8>>>,
+    pub cover_file: Option<Arc<Vec<u8>>>,
+    /// The cover's file (`Profile::cover_file_name`), whether it is
+    /// written or not; none when its name lacks a field.
+    pub cover_file_path: Option<PathBuf>,
     /// `folder.jpg` now: its size and bytes.
-    pub folder_jpg_now: Option<((u32, u32), usize)>,
+    pub cover_file_now: Option<((u32, u32), usize)>,
     /// The cover the tags get.
     pub cover: Option<CoverPlan>,
     /// The other files deleted or moved.
@@ -1366,7 +1409,7 @@ impl Plan {
     /// Nothing to do.
     pub fn is_empty(&self) -> bool {
         self.new_folder.is_none()
-            && self.folder_jpg.is_none()
+            && self.cover_file.is_none()
             && self.extras.is_empty()
             && self.files.iter().all(|f| !f.changes())
     }
@@ -1705,29 +1748,63 @@ pub fn plan(
         }
     }
 
-    // The cover: its source, then what each tag gets.
-    let candidate = {
-        let order: [Kind; 3] = match profile.cover_from {
-            CoverFrom::Folder => [Kind::FolderJpg, Kind::Picture, Kind::Tag],
-            CoverFrom::Tags => [Kind::Tag, Kind::FolderJpg, Kind::Picture],
-        };
-        let of = |kind: Kind| {
+    // The cover's file in the folder, by the preset's name: it is no
+    // other file even when left alone.
+    let mut cover_file_lacks = Vec::new();
+    let cover_file_path = if source.one_place && n > 0 {
+        let (name, empty) =
+            crate::title_format::render_checked(&profile.cover_file_name, &|f| album_field(&values[0], f));
+        cover_file_lacks = labels_of(&empty);
+        let mut name = as_file_name(&name);
+        let lower = name.to_lowercase();
+        if !name.is_empty() && !lower.ends_with(".jpg") && !lower.ends_with(".jpeg") {
+            name.push_str(".jpg");
+        }
+        (cover_file_lacks.is_empty() && !name.is_empty()).then(|| {
+            // One there already of the name in another case keeps its case.
             source
                 .candidates
                 .iter()
-                .position(|c| c.kind == kind && c.size.is_some())
+                .find(|c| c.kind == Kind::Picture && c.from.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&name)))
+                .map_or_else(|| source.folder.join(&name), |c| c.from.clone())
+        })
+    } else {
+        None
+    };
+    let cover_file_now = cover_file_path.as_ref().and_then(|p| {
+        source
+            .candidates
+            .iter()
+            .find(|c| c.kind == Kind::Picture && folded(&c.from) == folded(p))
+    });
+
+    // The cover: its source, then what each tag gets.
+    let candidate = {
+        let at_path = |p: Option<&PathBuf>| {
+            let p = folded(p?);
+            source
+                .candidates
+                .iter()
+                .position(|c| c.kind == Kind::Picture && c.size.is_some() && folded(&c.from) == p)
+        };
+        let tags = || source.candidates.iter().position(|c| c.kind == Kind::Tag && c.size.is_some());
+        let file = || at_path(cover_file_path.as_ref());
+        let named = || at_path(source.folder_cover.as_ref());
+        let order: [&dyn Fn() -> Option<usize>; 3] = match profile.cover_from {
+            CoverFrom::Folder => [&file, &named, &tags],
+            CoverFrom::Tags => [&tags, &file, &named],
         };
         // Tags whose cover fits keep it: it is the album's then.
         let fitting_tag = (profile.tag_cover == TagCover::Fitting)
-            .then(|| of(Kind::Tag))
+            .then(tags)
             .flatten()
             .filter(|&i| {
                 let c = &source.candidates[i];
                 fits(profile, c.size, c.bytes.len())
             });
-        fitting_tag.or_else(|| order.into_iter().find_map(of))
+        fitting_tag.or_else(|| order.iter().find_map(|f| f()))
     };
-    let touches_cover = profile.tag_cover != TagCover::Keep || profile.folder_jpg != FolderJpg::Keep;
+    let touches_cover = profile.tag_cover != TagCover::Keep || profile.cover_file != CoverFile::Keep;
     let cover = candidate
         .filter(|_| touches_cover)
         .and_then(|i| {
@@ -1743,8 +1820,8 @@ pub fn plan(
     if touches_cover && cover.is_none() {
         warnings.push(
             tr!(
-                "No cover was found: not folder.jpg, nor a picture, nor a tag's.",
-                "Обложка не найдена: нет ни folder.jpg, ни картинки в папке, ни обложки в тегах."
+                "No cover was found: no picture of the folder named as one, nor a tag's.",
+                "Обложка не найдена: нет ни картинки обложки в папке, ни обложки в тегах."
             )
             .to_owned(),
         );
@@ -1976,17 +2053,8 @@ pub fn plan(
                 )
             ));
         } else {
-            let v = &values[0];
-            let (name, empty) = crate::title_format::render_checked(&profile.folder_name, &|field| {
-                Some(match field {
-                    "album" => v[at(Key::Album)].clone(),
-                    "albumartist" => v[at(Key::AlbumArtist)].clone(),
-                    "artist" => v[at(Key::Artist)].clone(),
-                    "year" => year_only(&v[at(Key::Year)]),
-                    "genre" => v[at(Key::Genre)].clone(),
-                    _ => return None,
-                })
-            });
+            let (name, empty) =
+                crate::title_format::render_checked(&profile.folder_name, &|f| album_field(&values[0], f));
             let name = named(&name, profile.underscores);
             let new = source.folder.with_file_name(&name);
             let lacking = labels_of(&empty);
@@ -2015,24 +2083,32 @@ pub fn plan(
         }
     }
 
-    let mut folder_jpg = None;
+    let mut cover_file = None;
     if let Some(c) = &cover
-        && source.one_place
+        && cover_file_path.is_some()
     {
-        let wanted = match profile.folder_jpg {
-            FolderJpg::Keep => None,
-            FolderJpg::Same => Some(c.made.jpeg.clone()),
-            FolderJpg::Original => candidate.and_then(|i| make(i, None)).map(|m| m.jpeg),
+        let wanted = match profile.cover_file {
+            CoverFile::Keep => None,
+            CoverFile::Same => Some(c.made.jpeg.clone()),
+            CoverFile::Original => candidate.and_then(|i| make(i, None)).map(|m| m.jpeg),
         };
-        if let Some(wanted) = wanted {
-            let same = source
-                .folder_jpg
-                .as_ref()
-                .is_some_and(|(_, bytes)| bytes.as_slice() == wanted.as_slice());
-            if !same {
-                folder_jpg = Some(wanted);
-            }
+        if let Some(wanted) = wanted
+            && cover_file_now.is_none_or(|now| now.bytes.as_slice() != wanted.as_slice())
+        {
+            cover_file = Some(wanted);
         }
+    }
+    if profile.cover_file != CoverFile::Keep && !cover_file_lacks.is_empty() {
+        warnings.push(tr!(
+            format!(
+                "The cover's file is not written: its name needs {}, and the tags lack it.",
+                quoted(&cover_file_lacks)
+            ),
+            format!(
+                "Файл обложки не записывается: его имени нужны поля {}, а в тегах они пустые.",
+                quoted(&cover_file_lacks)
+            )
+        ));
     }
 
     let extras_offered: Vec<PathBuf> = match profile.extras {
@@ -2048,6 +2124,10 @@ pub fn plan(
                 .collect()
         }
     };
+    let extras_offered: Vec<PathBuf> = extras_offered
+        .into_iter()
+        .filter(|p| cover_file_path.as_ref().is_none_or(|c| folded(c) != folded(p)))
+        .collect();
     let extras: Vec<PathBuf> = extras_offered
         .iter()
         .filter(|p| !this.extras_kept.iter().any(|k| folded(k) == folded(p)))
@@ -2095,15 +2175,13 @@ pub fn plan(
         folder: source.folder.clone(),
         new_folder,
         files,
-        folder_jpg,
+        cover_file,
+        cover_file_now: cover_file_now.map(|c| (c.size.unwrap_or_default(), c.bytes.len())),
+        cover_file_path,
         genre: (
             common(&original, Key::Genre).unwrap_or_default(),
             common(&values, Key::Genre).unwrap_or_default(),
         ),
-        folder_jpg_now: source
-            .folder_jpg
-            .as_ref()
-            .map(|(_, b)| (picture_size(b).unwrap_or_default(), b.len())),
         cover,
         extras,
         extras_offered,
@@ -2166,7 +2244,7 @@ pub struct Outcome {
     /// The album's files: where they were, where they are.
     pub moved: Vec<(PathBuf, PathBuf)>,
     pub folder: Option<(PathBuf, PathBuf)>,
-    pub folder_jpg: bool,
+    pub cover_file: bool,
     pub extras: usize,
     pub errors: Vec<(PathBuf, String)>,
     pub journal: Option<PathBuf>,
@@ -2176,7 +2254,7 @@ pub struct Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Tags,
-    FolderJpg,
+    CoverFile,
     Extras,
     Names,
 }
@@ -2185,7 +2263,7 @@ impl Step {
     pub fn label(self) -> &'static str {
         match self {
             Step::Tags => tr!("Tags", "Теги"),
-            Step::FolderJpg => "folder.jpg",
+            Step::CoverFile => tr!("The cover's file", "Файл обложки"),
             Step::Extras => tr!("Other files", "Прочие файлы"),
             Step::Names => tr!("Renaming", "Переименование"),
         }
@@ -2195,7 +2273,7 @@ impl Step {
     pub fn of(self, plan: &Plan) -> usize {
         match self {
             Step::Tags => plan.files.len(),
-            Step::FolderJpg => 1,
+            Step::CoverFile => 1,
             Step::Extras => plan.extras.len(),
             Step::Names => plan.renames(),
         }
@@ -2222,7 +2300,7 @@ impl Progress {
     pub fn now(&self) -> (Step, usize) {
         let step = match self.step.load(Ordering::Relaxed) {
             0 => Step::Tags,
-            1 => Step::FolderJpg,
+            1 => Step::CoverFile,
             2 => Step::Extras,
             _ => Step::Names,
         };
@@ -2291,15 +2369,14 @@ pub fn apply(
     }
 
     // The cover beside them.
-    progress.begin(Step::FolderJpg);
-    if let Some(bytes) = &plan.folder_jpg {
-        let (path, exists) = crate::covers::folder_jpg(&plan.folder);
-        if exists {
-            writable(&path);
+    progress.begin(Step::CoverFile);
+    if let (Some(bytes), Some(path)) = (&plan.cover_file, &plan.cover_file_path) {
+        if path.exists() {
+            writable(path);
         }
-        match crate::covers::save_folder_jpg(&plan.folder, bytes) {
-            Ok(_) => outcome.folder_jpg = true,
-            Err(e) => error(&mut outcome, &path, e),
+        match crate::covers::save_cover_file(path, bytes) {
+            Ok(()) => outcome.cover_file = true,
+            Err(e) => error(&mut outcome, path, e),
         }
     }
 
@@ -2896,20 +2973,21 @@ mod tests {
             files: vec![one],
             ..Default::default()
         };
-        source.candidates = candidates(&source.folder, None, &source.files);
+        source.candidates = candidates(Vec::new(), &source.files);
         let profile = Profile {
             rename_folder: false,
             ..Profile::default()
         };
         let mut make = |i: usize, side: Option<u32>| make_cover(&source.candidates[i].bytes, side);
         let first = plan(&source, &profile, &ThisAlbum::default(), &mut make);
-        let written = first.folder_jpg.clone().expect("folder.jpg");
+        let written = first.cover_file.clone().expect("folder.jpg");
+        assert_eq!(first.cover_file_path.as_deref(), Some(Path::new(r"Z:\A\folder.jpg")));
         assert_eq!(image::guess_format(&written).unwrap(), image::ImageFormat::Jpeg);
-        source.folder_jpg = Some((PathBuf::from(r"Z:\A\folder.jpg"), written));
-        source.candidates = candidates(&source.folder, source.folder_jpg.as_ref(), &source.files);
+        source.candidates = candidates(vec![(PathBuf::from(r"Z:\A\Folder.JPG"), written)], &source.files);
         let mut make = |i: usize, side: Option<u32>| make_cover(&source.candidates[i].bytes, side);
         let again = plan(&source, &profile, &ThisAlbum::default(), &mut make);
-        assert!(again.folder_jpg.is_none());
+        assert!(again.cover_file.is_none());
+        assert_eq!(again.cover_file_path.as_deref(), Some(Path::new(r"Z:\A\Folder.JPG")));
         assert!(again.files.iter().all(|f| !f.cover), "the PNG in the tag fits and stays");
     }
 
@@ -2938,6 +3016,54 @@ mod tests {
             plan.files.iter().map(|f| (field(f, Key::Disc), field(f, Key::Track))).collect();
         let want = |d: &str, t: &str| (Some(d.to_owned()), Some(t.to_owned()));
         assert_eq!(got, [want("1", "01"), want("1", "02"), want("2", "01"), want("2", "02")]);
+    }
+
+    /// The cover's file by the preset's name: `cover.jpg` is it, and no
+    /// other file; `folder.jpg` is one; a name lacking a field, none.
+    #[test]
+    fn the_cover_file_by_its_name() {
+        let picture = image::DynamicImage::new_rgb8(600, 600);
+        let mut jpeg = Vec::new();
+        picture
+            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpeg = Arc::new(jpeg);
+        let mut source = Source {
+            folder: PathBuf::from(r"Z:\A"),
+            one_place: true,
+            files: vec![file(r"Z:\A\01 - A.mp3", &[(Key::Title, "A"), (Key::Track, "01"), (Key::Album, "Al")], &[])],
+            extras: vec![PathBuf::from(r"Z:\A\Cover.jpg"), PathBuf::from(r"Z:\A\folder.jpg")],
+            // `covers::in_folder`'s choice, as `read` finds it.
+            folder_cover: Some(PathBuf::from(r"Z:\A\Cover.jpg")),
+            ..Default::default()
+        };
+        source.candidates = candidates(
+            vec![
+                (PathBuf::from(r"Z:\A\Cover.jpg"), jpeg.clone()),
+                (PathBuf::from(r"Z:\A\folder.jpg"), jpeg.clone()),
+            ],
+            &source.files,
+        );
+        let profile = |name: &str| Profile {
+            cover_file_name: name.to_owned(),
+            rename_folder: false,
+            ..Profile::default()
+        };
+        let mut make = |i: usize, side: Option<u32>| make_cover(&source.candidates[i].bytes, side);
+        let plan_of = |p: &Profile, make: &mut dyn FnMut(usize, Option<u32>) -> Option<Made>| {
+            plan(&source, p, &ThisAlbum::default(), make)
+        };
+        let cover = plan_of(&profile("cover"), &mut make);
+        assert_eq!(cover.cover_file_path.as_deref(), Some(Path::new(r"Z:\A\Cover.jpg")));
+        assert!(cover.cover_file.is_none(), "the same picture is there");
+        assert_eq!(cover.extras, [PathBuf::from(r"Z:\A\folder.jpg")]);
+        let album = plan_of(&profile("%album%.jpg"), &mut make);
+        assert_eq!(album.cover_file_path.as_deref(), Some(Path::new(r"Z:\A\Al.jpg")));
+        assert!(album.cover_file.is_some());
+        assert_eq!(album.extras.len(), 2);
+        let lacking = plan_of(&profile("%year%.jpg"), &mut make);
+        assert_eq!(lacking.cover_file_path, None);
+        assert!(lacking.warnings.iter().any(|w| w.contains("Year") || w.contains("Год")));
     }
 
     #[test]
@@ -3107,7 +3233,7 @@ mod tests {
         let source = read(paths, &[]);
         let first = plan(&source, &profile, &ThisAlbum::default(), &mut made(&source));
         println!("folder: {:?} -> {:?}", first.folder, first.new_folder);
-        println!("folder.jpg written: {}", first.folder_jpg.is_some());
+        println!("cover file written: {}", first.cover_file.is_some());
         for w in &first.warnings {
             println!("! {w}");
         }
@@ -3146,7 +3272,7 @@ mod tests {
             again.is_empty(),
             "{left:#?} folder {:?} jpg {}",
             again.new_folder,
-            again.folder_jpg.is_some()
+            again.cover_file.is_some()
         );
     }
 }

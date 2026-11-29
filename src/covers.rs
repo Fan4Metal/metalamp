@@ -517,16 +517,22 @@ pub fn as_folder_jpg(bytes: &[u8]) -> Result<Vec<u8>, String> {
 /// it is, a PNG made a JPEG. Written aside and renamed, so the folder's
 /// time changes and its album's thumbnail is made again.
 pub fn save_folder_jpg(folder: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
-    let data = as_folder_jpg(bytes)?;
     let (path, _) = folder_jpg(folder);
+    save_cover_file(&path, bytes)?;
+    Ok(path)
+}
+
+/// Saves `bytes` as the cover's file at `path` (`folder.jpg`, `cover.jpg`
+/// …), as `save_folder_jpg` does.
+pub fn save_cover_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let data = as_folder_jpg(bytes)?;
     let tmp = path.with_extension("jpg.tmp");
     std::fs::write(&tmp, &data)
-        .and_then(|()| std::fs::rename(&tmp, &path))
+        .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             e.to_string()
-        })?;
-    Ok(path)
+        })
 }
 
 pub(crate) fn color_image(picture: &image::DynamicImage) -> egui::ColorImage {
