@@ -622,6 +622,10 @@ impl Player {
         self.queue.moved(moved)
     }
 
+    pub fn finish_loudness_save(&self) {
+        self.loudness.finish_save();
+    }
+
     /// The path heard (or paused), if any.
     pub fn playing_path(&self) -> Option<&PathBuf> {
         let id = self.playing?;

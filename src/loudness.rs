@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 const FILE: &str = "loudness.json";
 const VERSION: u32 = 1;
+static WRITES: crate::kept::Kept = crate::kept::Kept::new();
 
 #[derive(Serialize, Deserialize, Default)]
 struct Index {
@@ -112,6 +113,12 @@ impl Loudness {
         }
     }
 
+    pub fn finish_save(&self) {
+        if WRITES.pending() {
+            self.save(true);
+        }
+    }
+
     fn save(&self, now: bool) {
         let Some(file) = self.file.clone() else {
             return;
@@ -124,11 +131,10 @@ impl Loudness {
                 .map(|(p, m)| (p.to_string_lossy().into_owned(), [m.lufs, m.peak]))
                 .collect(),
         };
-        static FILE: crate::kept::Kept = crate::kept::Kept::new();
-        let number = FILE.ask();
+        let number = WRITES.ask();
         let write = move || {
             if let Ok(bytes) = serde_json::to_vec(&index)
-                && let Err(e) = FILE.write(number, &file, &bytes)
+                && let Err(e) = WRITES.write(number, &file, &bytes)
             {
                 log::warn!("cannot write {}: {e}", file.display());
             }

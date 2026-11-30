@@ -140,6 +140,12 @@ impl Stats {
         self.save(false);
     }
 
+    pub fn finish_save(&self) {
+        if WRITES.pending() {
+            self.save(true);
+        }
+    }
+
     /// Writes the file on a thread of its own (a later write wins), or
     /// `now`.
     fn save(&self, now: bool) {

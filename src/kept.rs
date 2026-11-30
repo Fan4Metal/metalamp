@@ -27,6 +27,12 @@ impl Kept {
         self.asked.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// Waits for a write in progress and reports any request still unsaved.
+    pub fn pending(&self) -> bool {
+        let written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        *written < self.asked.load(Ordering::SeqCst)
+    }
+
     /// Writes `bytes` to `path` (through `path` + `.tmp`) unless a write
     /// asked for after `number` was written already; several writes of
     /// one number (a long scan saving as it goes) all go through.
@@ -50,6 +56,28 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_saves_a_request_that_has_not_reached_disk() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target")
+            .join(format!("playlist_shutdown_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("playlist.m3u8");
+        let writes = Kept::new();
+        let before = include_bytes!("../testdata/playlists/.mix.m3u8");
+        let latest = include_bytes!("../testdata/playlists/mix.m3u8");
+        assert!(!writes.pending());
+        let older = writes.ask();
+        let newer = writes.ask();
+        writes.write(older, &path, before).unwrap();
+        assert!(writes.pending());
+        writes.write(writes.ask(), &path, latest).unwrap();
+        writes.write(newer, &path, latest).unwrap();
+        assert!(!writes.pending());
+        assert_eq!(std::fs::read(&path).unwrap(), latest);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn an_older_write_never_lands_over_a_newer_one() {

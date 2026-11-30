@@ -1587,16 +1587,16 @@ impl App {
     }
 
     fn remember_playlist(&mut self, now: bool) {
+        static FILE: crate::kept::Kept = crate::kept::Kept::new();
         let state = (self.player.queue.revision, self.player.queue.current());
-        if state == self.saved_playlist {
+        let write_list = state.0 != self.saved_playlist.0 || (now && FILE.pending());
+        if !write_list && state == self.saved_playlist {
             return;
         }
-        let revision_changed = state.0 != self.saved_playlist.0;
         self.saved_playlist = state;
-        if revision_changed {
+        if write_list {
             let text = self.playlist_m3u8();
             if let Some(path) = playlist_file() {
-                static FILE: crate::kept::Kept = crate::kept::Kept::new();
                 let number = FILE.ask();
                 let write = move || {
                     if let Err(e) = FILE.write(number, &path, text.as_bytes()) {
@@ -1641,6 +1641,8 @@ impl App {
 
     fn save_now(&mut self) {
         self.remember_playlist(true);
+        self.stats.finish_save();
+        self.player.finish_loudness_save();
         self.remember_place();
         self.sync_settings();
         self.settings.keep_for_the_end();
