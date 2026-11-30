@@ -59,13 +59,10 @@ mod tests {
 
     #[test]
     fn shutdown_saves_a_request_that_has_not_reached_disk() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target")
-            .join(format!("playlist_shutdown_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("playlist.m3u8");
+        let dir = std::env::temp_dir().join(format!("metalamp_pending_{}", std::process::id()));
+        let path = dir.join("a.json");
         let writes = Kept::new();
-        let before = include_bytes!("../testdata/playlists/.mix.m3u8");
-        let latest = include_bytes!("../testdata/playlists/mix.m3u8");
+        let (before, latest) = (b"old".as_slice(), b"new".as_slice());
         assert!(!writes.pending());
         let older = writes.ask();
         let newer = writes.ask();
@@ -75,8 +72,7 @@ mod tests {
         writes.write(newer, &path, latest).unwrap();
         assert!(!writes.pending());
         assert_eq!(std::fs::read(&path).unwrap(), latest);
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_dir(dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

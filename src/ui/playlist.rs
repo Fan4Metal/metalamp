@@ -192,16 +192,18 @@ pub enum PlaylistAction {
     PlayNext(Vec<usize>),
     /// Stop after the track heard, or not.
     StopAfter,
-    /// Save the list under a name; open (and play) a saved one; delete
-    /// one; save the list to a file of one's choice.
+    /// Save the list under a name.
     SaveAs(String),
-    /// Open a saved or library playlist by its listed path.
+    /// Open (and play) a playlist, a saved one or one of the library's
+    /// folders, by its file.
     OpenFile(std::path::PathBuf),
     /// Take a playlist of the library's folders out of the section (the
     /// file stays), or put back all those taken out.
     Hide(std::path::PathBuf),
     ShowHidden,
+    /// Delete a saved playlist, by its file.
     Delete(std::path::PathBuf),
+    /// Save the list to a file of one's choice.
     Export,
     /// The lyrics' menu: the lyrics looked for again this way.
     Lyrics(crate::lyrics::How),
