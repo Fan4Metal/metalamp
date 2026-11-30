@@ -16,6 +16,7 @@ mod caption;
 mod covers;
 mod dialog;
 mod drop_target;
+mod favorites;
 mod filetypes;
 mod format;
 mod frameless;

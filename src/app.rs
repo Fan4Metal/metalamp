@@ -115,6 +115,7 @@ pub struct App {
     dialogs: crate::dialog::Dialogs,
     /// The plays and ratings, and the clock of the track heard.
     pub(crate) stats: crate::stats::Stats,
+    favorites: crate::favorites::Favorites,
     listening: crate::stats::Listening,
     /// The tag editor.
     /// Over the others and the mini player as last applied to the window
@@ -295,6 +296,7 @@ impl App {
             prepare: crate::ui::prepare::PrepareWindow::default(),
             dialogs: crate::dialog::Dialogs::default(),
             stats: crate::stats::Stats::load(),
+            favorites: crate::favorites::Favorites::load(),
             listening: crate::stats::Listening::default(),
             eq_window: crate::ui::eq_window::EqWindow::from_env(),
             scheme_window: crate::ui::scheme_window::SchemeWindow::from_env(),
@@ -339,6 +341,7 @@ impl App {
                         crate::covers::prune(Arc::clone(&scanned.library));
                     }
                     self.library_view.covers.look_again();
+                    self.favorites.follow(&self.library, &scanned.library);
                     self.library = scanned.library;
                     self.loaded = true;
                     finished = true;
@@ -515,6 +518,14 @@ impl App {
                         .set_title(tr!("The album's folder", "Папка альбома"))
                 };
                 self.ask(ctx, Ask::PrepareFolder, make, dialog::pick_folder);
+            }
+            LibraryAction::Favorite(album, starred) => {
+                if let Some(a) = self.library.albums.get(album as usize) {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    self.favorites.set(&a.key, starred, now);
+                }
             }
             LibraryAction::Rate(tracks, n) => {
                 let paths = self.paths_of(&tracks);
@@ -1356,6 +1367,7 @@ impl App {
             if !outcome.moved.is_empty() {
                 self.stats.moved(&outcome.moved, false);
                 self.player.moved(&outcome.moved, false);
+                self.favorites.moved(&outcome.moved);
             }
             if let Some((old, _)) = &outcome.folder {
                 self.library_view.covers.look_again_in(&self.library, old);
@@ -1642,6 +1654,7 @@ impl App {
     fn save_now(&mut self) {
         self.remember_playlist(true);
         self.stats.finish_save();
+        self.favorites.finish_save();
         self.player.finish_loudness_save();
         self.remember_place();
         self.sync_settings();
@@ -2567,6 +2580,7 @@ impl eframe::App for App {
                         &self.library,
                         &mut self.settings,
                         &self.stats,
+                        &self.favorites,
                         scanning,
                         playing,
                         !self.playlist_view.focused && !modal,

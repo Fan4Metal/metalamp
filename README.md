@@ -50,7 +50,7 @@ The installer and the portable archive are on the [Releases](https://github.com/
 <details>
 <summary>What the program keeps, and where</summary>
 
-The installed program keeps its settings, the library index (`library.json`), the playlist (`playlist.m3u8`), the saved playlists (`playlists`), the plays and ratings (`stats.json`), the loudness measurements (`loudness.json`), the lyrics found on LRCLIB (`lyrics`) and the cover thumbnails (`covers`) in `%APPDATA%\MetalAMP\config`.
+The installed program keeps its settings, the library index (`library.json`), the playlist (`playlist.m3u8`), the saved playlists (`playlists`), the plays and ratings (`stats.json`), the favourite albums (`favorites.json`), the loudness measurements (`loudness.json`), the lyrics found on LRCLIB (`lyrics`) and the cover thumbnails (`covers`) in `%APPDATA%\MetalAMP\config`.
 
 The portable archive holds an empty `metalamp.json`. While that file is next to `metalamp.exe` and the folder is writable, the settings are kept in it and the rest beside it. Without the file, the program keeps them in `%APPDATA%\MetalAMP\config`, as the installed program does. The About window shows where the settings are kept.
 
@@ -83,6 +83,7 @@ Albums are grouped by album artist (else artist) and album title, whatever the y
 <summary>The panes, the columns, the search, plays and ratings</summary>
 
 - **Artists**: the name, the number of albums and of tracks; **All** at the top shows the whole library.
+- **Favourites**: an album is starred by **Add to favourites** in its menu and is marked with a star on its cover; the **★ Favourites** row under **All** shows the starred albums of every artist, the latest first. The row appears while any starred album is shown (a view of the library and the search narrow it as they narrow the artists). **Remove from favourites** in the album's menu takes the star away. An album keeps its star through a new reading of the library, its tags edited and its files renamed; the list is kept in `favorites.json` next to the settings.
 - **Albums**: covers with the title and the year (or the artist), or a table with the artist, title, year, number of tracks, genre, length and size; a button on the bar shows the view in use and switches to the other one (its right button lists both and sets the covers' size; so do `Ctrl` and the wheel over the covers). By default, a cover comes from the first track with an embedded picture, with the album's folder (`folder`, `cover`, `front`, `albumart`, JPEG or PNG) as a fallback. **General → Covers → Source priority** can put the folder first; a missing or unreadable picture falls back to the other source. Thumbnails are kept in the `covers` folder.
 - **Tracks**: number, title, length, album, year, artist, genre, bit rate, rating, plays, the day of the last play and the day the track came into the library (for the tracks of an older index and of a library's first reading, the file's time); the track playing is shown in the colour of the controls (by default).
 - **Plays and ratings**: a play counts once a track has been heard for half its length or four minutes, whichever comes first (time actually heard: a seek or a pause does not count). Ratings of one to five stars are set by the right button's **Rating** menu. Plays and ratings are kept in `stats.json` next to the settings; the music's files are not written.
@@ -96,7 +97,7 @@ Albums are grouped by album artist (else artist) and album title, whatever the y
 <summary>Playing, the menus, going to an album or an artist</summary>
 
 - **Playing**: a double click or `Enter` plays: an artist plays its tracks, an album its tracks, a track the whole table from it on.
-- **Menus**: the right button opens a menu with **Play**, **Play next** (right after the track playing, also when shuffled), **Add to the playlist** and **Show in folder**, on an album also **Go to artist**, **Prepare the album…** (see [Preparing an album](#preparing-an-album)) and **Album info…** (the file info of all its tracks at once, where **Edit** edits their tags together), on a track also **Go to album**, **Go to artist**, **Rating**, **Edit tags…** and **File info…**.
+- **Menus**: the right button opens a menu with **Play**, **Play next** (right after the track playing, also when shuffled), **Add to the playlist** and **Show in folder**, on an album also **Go to artist**, **Add to favourites** (or **Remove from favourites**), **Prepare the album…** (see [Preparing an album](#preparing-an-album)) and **Album info…** (the file info of all its tracks at once, where **Edit** edits their tags together), on a track also **Go to album**, **Go to artist**, **Rating**, **Edit tags…** and **File info…**.
 - **Edit tags…** (`Ctrl+E`, also in the playlist's menu) opens the file info window with the tags of the selected files in text fields (see [File info](#file-info)).
 - **Going to an album or an artist** chooses them in the panes, scrolls them into sight and selects the track the menu was opened on; a search or a view that would hide them is cleared. The keys `G` (album) and `Shift+G` (artist) do the same for the track selected in the tracks' table or the playlist, whichever was clicked last, else for the track playing.
 
@@ -130,7 +131,7 @@ Albums are grouped by album artist (else artist) and album title, whatever the y
 - **The other files**: under the album in the table, a list of the folder's other files the preset deletes or moves; a file unticked there stays where it is this time.
 - **The album's fields**: the window shows the album, its artist and year most files will have; a value typed there goes into every file (it is shown in the accent colour, and × returns to what the preset makes). A file or the folder keeps its name when a field the template needs (outside square brackets) is empty, so that no `() Album` is made of an album without a year.
 - **Folder**: the folder's other files (scans, `.cue`, `.log`, `.nfo`, `Thumbs.db`…) kept, put into the recycle bin or moved into a subfolder; the read-only attribute taken off a file to be written (on by default).
-- **After applying**: the plays, ratings, loudness measurements and playlist entries follow the renamed files, and the library is read again. What was done is kept in a journal, `prepare\<time>.json` next to the settings.
+- **After applying**: the plays, ratings, loudness measurements and playlist entries follow the renamed files, a favourite album keeps its star, and the library is read again. What was done is kept in a journal, `prepare\<time>.json` next to the settings.
 
 ### Statistics
 

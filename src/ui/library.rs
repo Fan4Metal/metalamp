@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use egui::{Align2, FontId, Key, Modifiers, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use crate::covers::Covers;
+use crate::favorites::Favorites;
 use crate::format::{self, natural_cmp};
 use crate::keymap::{Cmd, with_key};
 use crate::library::filter::{Filter, ViewIcon};
@@ -77,6 +78,8 @@ pub enum LibraryAction {
     EditView(String),
     /// Rate tracks: 0 (none) to 5 stars.
     Rate(Vec<TrackId>, u8),
+    /// Star an album (true) or take its star away.
+    Favorite(AlbumId, bool),
     /// Open the tag editor for tracks.
     EditTags(Vec<TrackId>),
     /// Open the file info on an album's tracks, all of them at once.
@@ -125,11 +128,28 @@ pub struct View {
     pub album_row: Option<usize>,
     /// Albums in all the view's artists (the "All" row).
     pub all_albums: usize,
+    /// The starred albums the view's filter and the search leave, newest
+    /// first: the "Favourites" row under "All" while there are any.
+    pub favorites: Vec<AlbumId>,
+    /// Their tracks the filter and the search leave.
+    favorite_tracks: u32,
+    /// The "Favourites" row is chosen (`artist_row` is none then).
+    pub in_favorites: bool,
     /// Each track: left by the view's filter and the search.
     shown: Vec<bool>,
 }
 
 impl View {
+    /// The artists' table's rows before the first artist: "All", and
+    /// "Favourites" while any starred album is shown.
+    fn artists_offset(&self) -> usize {
+        1 + usize::from(!self.favorites.is_empty())
+    }
+
+    fn is_favorite(&self, album: AlbumId) -> bool {
+        self.favorites.contains(&album)
+    }
+
     /// The tracks of `album` the view's filter and the search leave, in
     /// the album's order.
     fn album_tracks(&self, library: &Library, album: AlbumId) -> Vec<TrackId> {
@@ -150,7 +170,11 @@ struct ViewKey {
     filter: Option<Filter>,
     /// `Stats::revision`: the plays and ratings the view was built on.
     stats: u64,
+    /// `Favorites::revision`: the albums starred.
+    favorites: u64,
     query: String,
+    /// The "Favourites" row chosen.
+    in_favorites: bool,
     artist: Option<String>,
     album: Option<String>,
     sorts: [Option<Sort>; 3],
@@ -162,6 +186,8 @@ pub struct LibraryView {
     /// by name, so a choice survives a new scan.
     artist: Option<String>,
     album: Option<String>,
+    /// The "Favourites" row chosen (no artist then).
+    in_favorites: bool,
     pub view: Option<View>,
     key: Option<ViewKey>,
     /// Selected rows of the tracks' table, and where a Shift range starts.
@@ -271,6 +297,7 @@ impl LibraryView {
             query: String::new(),
             artist: None,
             album: None,
+            in_favorites: false,
             view: None,
             key: None,
             selected: BTreeSet::new(),
@@ -324,6 +351,7 @@ impl LibraryView {
         }
         self.artist = Some(target.artist);
         self.album = target.album;
+        self.in_favorites = false;
         self.focus = if to_album {
             Pane::Albums
         } else {
@@ -341,7 +369,7 @@ impl LibraryView {
         };
         let Some(view) = &self.view else { return };
         if let Some(r) = view.artist_row {
-            self.scroll[0] = Some(r + 1);
+            self.scroll[0] = Some(r + view.artists_offset());
         }
         if let Some(r) = view.album_row {
             // The table has "All" first, the grid not.
@@ -433,12 +461,20 @@ impl LibraryView {
 
     /// The view for `library` as the search, the choice and the sorts are
     /// now; built again only when one of them changed.
-    fn refresh(&mut self, library: &Arc<Library>, settings: &Settings, stats: &Stats) {
+    fn refresh(
+        &mut self,
+        library: &Arc<Library>,
+        settings: &Settings,
+        stats: &Stats,
+        favorites: &Favorites,
+    ) {
         let key = ViewKey {
             library: library.generation,
             filter: settings.current_view().cloned(),
             stats: stats.revision,
+            favorites: favorites.revision,
             query: self.query.clone(),
+            in_favorites: self.in_favorites,
             artist: self.artist.clone(),
             album: self.album.clone(),
             sorts: [
@@ -454,13 +490,20 @@ impl LibraryView {
             k.library == key.library
                 && k.filter == key.filter
                 && k.query == key.query
+                && k.in_favorites == key.in_favorites
+                && k.favorites == key.favorites
                 && k.artist == key.artist
                 && k.album == key.album
         });
-        let view = build(library, stats, &key);
-        // A choice the search or a new scan took away is dropped.
+        let starred: Vec<&str> = favorites.keys().collect();
+        let view = build(library, stats, &starred, &key);
+        // A choice the search or a new scan took away is dropped (the
+        // last star taken away: "All").
         if view.artist_row.is_none() {
             self.artist = None;
+        }
+        if !view.in_favorites {
+            self.in_favorites = false;
         }
         if view.album_row.is_none() {
             self.album = None;
@@ -488,6 +531,7 @@ impl LibraryView {
         self.key = Some(ViewKey {
             artist: self.artist.clone(),
             album: self.album.clone(),
+            in_favorites: self.in_favorites,
             ..key
         });
     }
@@ -495,6 +539,15 @@ impl LibraryView {
     fn choose_artist(&mut self, library: &Library, artist: Option<ArtistId>) {
         self.artist = artist.map(|a| library.artists[a as usize].name.to_lowercase());
         self.album = None;
+        self.in_favorites = false;
+        self.reset_tracks = true;
+    }
+
+    /// The "Favourites" row: the starred albums, of every artist.
+    fn choose_favorites(&mut self) {
+        self.artist = None;
+        self.album = None;
+        self.in_favorites = true;
         self.reset_tracks = true;
     }
 
@@ -564,8 +617,9 @@ fn unix_now() -> u64 {
 }
 
 /// Builds the view: the tracks the view's filter and the search leave,
-/// the artists and albums that have any of them, each sorted.
-fn build(library: &Library, stats: &Stats, key: &ViewKey) -> View {
+/// the artists and albums that have any of them, each sorted; `starred`:
+/// the favourite albums' keys, newest first.
+fn build(library: &Library, stats: &Stats, starred: &[&str], key: &ViewKey) -> View {
     let start = Instant::now();
     let words = crate::library::query_words(&key.query);
     let filter = key.filter.as_ref().map(|f| f.compile(unix_now()));
@@ -617,7 +671,26 @@ fn build(library: &Library, stats: &Stats, key: &ViewKey) -> View {
             if sort.descending { o.reverse() } else { o }
         });
     }
-    let artist_row = key.artist.as_ref().and_then(|name| {
+    // The starred albums shown, newest first (an album gone from the
+    // library is not).
+    let favorites: Vec<AlbumId> = if starred.is_empty() {
+        Vec::new()
+    } else {
+        let by_key: HashMap<&str, AlbumId> = library
+            .albums
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.key.as_str(), i as AlbumId))
+            .collect();
+        starred
+            .iter()
+            .filter_map(|k| by_key.get(k).copied())
+            .filter(|&a| in_album[a as usize] > 0)
+            .collect()
+    };
+    let favorite_tracks = favorites.iter().map(|&a| in_album[a as usize]).sum();
+    let in_favorites = key.in_favorites && !favorites.is_empty();
+    let artist_row = key.artist.as_ref().filter(|_| !in_favorites).and_then(|name| {
         artists
             .iter()
             .position(|a| library.artists[a.id as usize].name.to_lowercase() == *name)
@@ -631,6 +704,7 @@ fn build(library: &Library, stats: &Stats, key: &ViewKey) -> View {
             .copied()
             .filter(|&a| in_album[a as usize] > 0)
             .collect(),
+        None if in_favorites => favorites.clone(),
         None => {
             // The artists' order, each one's albums by year.
             let mut all = Vec::with_capacity(all_albums);
@@ -727,6 +801,9 @@ fn build(library: &Library, stats: &Stats, key: &ViewKey) -> View {
         artist_row,
         album_row,
         all_albums,
+        favorites,
+        favorite_tracks,
+        in_favorites,
         shown,
     }
 }
@@ -744,6 +821,11 @@ fn unknown_album() -> &'static str {
     tr!("Unknown album", "Неизвестный альбом")
 }
 
+/// The artists' row of the starred albums.
+fn favorites_label() -> &'static str {
+    tr!("Favourites", "Избранное")
+}
+
 /// The whole library pane: the bar with the search, then the three panes.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -752,13 +834,14 @@ pub fn show(
     library: &Arc<Library>,
     settings: &mut Settings,
     stats: &Stats,
+    favorites: &Favorites,
     scanning: bool,
     playing: Option<TrackId>,
     keys: bool,
 ) -> (Vec<LibraryAction>, bool) {
     let mut actions = Vec::new();
     let mut changed = false;
-    lv.refresh(library, settings, stats);
+    lv.refresh(library, settings, stats, favorites);
     lv.finish_going(settings);
     if std::mem::take(&mut lv.play_shown)
         && let Some(view) = &lv.view
@@ -1432,8 +1515,14 @@ fn artists_pane(
     let mut w = widths(settings, "artists", &[150.0, 55.0, 55.0]);
     let mut sort = settings.sorts.get("artists").copied();
     let mut arranged = arrangement(settings, "artists");
-    let rows = view.artists.len() + 1;
-    let current = view.artist_row.map_or(0, |r| r + 1);
+    // "All", "Favourites" while any starred album is shown, the artists.
+    let offset = view.artists_offset();
+    let rows = view.artists.len() + offset;
+    let current = match view.artist_row {
+        Some(r) => r + offset,
+        None if view.in_favorites => 1,
+        None => 0,
+    };
     let mut ui = pane_ui(ui, rect, "artists");
     let total_tracks: u32 = view.artists.iter().map(|a| a.tracks).sum();
     let resp = Table {
@@ -1466,7 +1555,14 @@ fn artists_pane(
                     _ => total_tracks.to_string(),
                 };
             }
-            let a = &view.artists[row - 1];
+            if row < offset {
+                return match col {
+                    0 => format!("★ {}", favorites_label()),
+                    1 => view.favorites.len().to_string(),
+                    _ => view.favorite_tracks.to_string(),
+                };
+            }
+            let a = &view.artists[row - offset];
             match col {
                 0 => shown_name(&library.artists[a.id as usize].name, unknown_artist()),
                 1 => a.albums.to_string(),
@@ -1506,19 +1602,20 @@ fn artists_pane(
             })
             .collect();
         if let Some(i) = type_ahead(&names, &lv.typed.text) {
-            choose = Some(i + 1);
-            lv.scroll[0] = Some(i + 1);
+            choose = Some(i + offset);
+            lv.scroll[0] = Some(i + offset);
             lv.focus = Pane::Artists;
         }
     }
-    let id_of = |row: usize| (row > 0).then(|| view.artists[row - 1].id);
     let enter = keys_free && lv.focus == Pane::Artists && ui.input(|i| i.key_pressed(Key::Enter));
     // The tracks of the artist chosen are known once the view is built
     // for it, in the next frame.
     let play = resp.double_clicked.is_some() || enter;
-    if let Some(row) = choose {
-        let id = id_of(row);
-        lv.choose_artist(library, id);
+    match choose {
+        Some(0) => lv.choose_artist(library, None),
+        Some(row) if row < offset => lv.choose_favorites(),
+        Some(row) => lv.choose_artist(library, Some(view.artists[row - offset].id)),
+        None => {}
     }
     if play {
         lv.play_shown = true;
@@ -1623,7 +1720,7 @@ fn albums_table(
             resp.area.as_ref(),
             resp.secondary.is_some(),
             "albums",
-            album_extras(menu_album),
+            album_extras(view, menu_album),
         ),
         &settings.library_folders,
         actions,
@@ -1711,17 +1808,33 @@ fn album_menu(
                 actions.push(LibraryAction::Prepare(album));
             }
         }
+        Some(c @ (MenuChoice::Star | MenuChoice::Unstar)) => {
+            if let Some(album) = album {
+                actions.push(LibraryAction::Favorite(album, c == MenuChoice::Star));
+            }
+        }
         _ => {}
     }
 }
 
-/// An album's menu goes to its artist, prepares it and shows its tracks'
-/// info; the menu of every album shown, none of them.
-fn album_extras(album: Option<AlbumId>) -> &'static [MenuChoice] {
-    if album.is_some() {
-        &[MenuChoice::GoToArtist, MenuChoice::Prepare, MenuChoice::Info]
-    } else {
-        &[]
+/// An album's menu goes to its artist, stars it or takes its star away,
+/// prepares it and shows its tracks' info; the menu of every album shown,
+/// none of them.
+fn album_extras(view: &View, album: Option<AlbumId>) -> &'static [MenuChoice] {
+    match album {
+        Some(a) if view.is_favorite(a) => &[
+            MenuChoice::GoToArtist,
+            MenuChoice::Unstar,
+            MenuChoice::Prepare,
+            MenuChoice::Info,
+        ],
+        Some(_) => &[
+            MenuChoice::GoToArtist,
+            MenuChoice::Star,
+            MenuChoice::Prepare,
+            MenuChoice::Info,
+        ],
+        None => &[],
     }
 }
 
@@ -2029,6 +2142,9 @@ fn albums_grid(
                         egui::StrokeKind::Outside,
                     );
                 }
+                if view.is_favorite(album_id) {
+                    favorite_badge(&painter, cover);
+                }
                 let text_w = cell.width() - 8.0;
                 let title = shown_name(&album.title, unknown_album());
                 let second = if view.artist_row.is_some() {
@@ -2105,7 +2221,7 @@ fn albums_grid(
             Some(&out.inner),
             secondary,
             "albums_grid",
-            album_extras(menu_album),
+            album_extras(view, menu_album),
         ),
         &settings.library_folders,
         actions,
@@ -2127,6 +2243,22 @@ fn albums_grid(
         let id = choice.map(|i| view.albums[i]);
         lv.choose_album(library, id);
     }
+}
+
+/// A starred album's mark on its cover: a star in the accent on a dark
+/// disc in the top right corner, seen on light and dark covers alike.
+fn favorite_badge(painter: &egui::Painter, cover: Rect) {
+    let r = 11.0;
+    let c = pos2(cover.right() - r - 4.0, cover.top() + r + 4.0);
+    painter.circle_filled(c, r, egui::Color32::from_black_alpha(170));
+    icons::paint(
+        painter,
+        Icon::StarFilled,
+        c,
+        15.0,
+        palette::accent(),
+        egui::Color32::TRANSPARENT,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2361,6 +2493,9 @@ enum MenuChoice {
     EditTags,
     /// An album's preparation.
     Prepare,
+    /// An album starred, or its star taken away.
+    Star,
+    Unstar,
 }
 
 /// A pane's context menu, opened where the right button was let go on a
@@ -2420,6 +2555,17 @@ fn context_menu(
             for (c, label) in go {
                 if extras.contains(&c) {
                     item(ui, c, &label);
+                }
+            }
+            for (c, label) in [
+                (MenuChoice::Star, tr!("Add to favourites", "Добавить в избранное")),
+                (
+                    MenuChoice::Unstar,
+                    tr!("Remove from favourites", "Убрать из избранного"),
+                ),
+            ] {
+                if extras.contains(&c) {
+                    item(ui, c, label);
                 }
             }
             if extras.contains(&MenuChoice::Rating) {
@@ -2586,7 +2732,9 @@ mod tests {
             library: 0,
             filter: None,
             stats: 0,
+            favorites: 0,
             query: query.into(),
+            in_favorites: false,
             artist: artist.map(Into::into),
             album: album.map(Into::into),
             sorts: [None; 3],
@@ -2611,6 +2759,7 @@ mod tests {
         let v = build(
             &lib,
             &Stats::default(),
+            &[],
             &key("", Some(&target.artist), target.album.as_deref()),
         );
         assert!(v.artist_row.is_some() && v.album_row.is_some());
@@ -2684,11 +2833,11 @@ mod tests {
     #[test]
     fn all_then_artist_then_album() {
         let lib = lib();
-        let v = build(&lib, &Stats::default(), &key("", None, None));
+        let v = build(&lib, &Stats::default(), &[], &key("", None, None));
         assert_eq!(v.artists.len(), 2);
         assert_eq!(v.albums.len(), 3);
         assert_eq!(v.tracks.len(), 4);
-        let v = build(&lib, &Stats::default(), &key("", Some("ария"), None));
+        let v = build(&lib, &Stats::default(), &[], &key("", Some("ария"), None));
         assert_eq!(v.artist_row, Some(1));
         // By year: Герой асфальта (1987) before Химера (2001).
         assert_eq!(lib.albums[v.albums[0] as usize].title, "Герой асфальта");
@@ -2697,6 +2846,7 @@ mod tests {
         let v = build(
             &lib,
             &Stats::default(),
+            &[],
             &key("", Some("ария"), Some(&album)),
         );
         assert_eq!(v.tracks.len(), 2);
@@ -2706,15 +2856,15 @@ mod tests {
     fn search_narrows_every_pane() {
         let lib = lib();
         // Every word somewhere in the track: the artist and the album.
-        let v = build(&lib, &Stats::default(), &key("ария химера", None, None));
+        let v = build(&lib, &Stats::default(), &[], &key("ария химера", None, None));
         assert_eq!(v.artists.len(), 1);
         assert_eq!(v.artists[0].tracks, 2);
         assert_eq!(v.albums.len(), 1);
         assert_eq!(v.tracks.len(), 2);
-        let v = build(&lib, &Stats::default(), &key("1987", None, None));
+        let v = build(&lib, &Stats::default(), &[], &key("1987", None, None));
         assert_eq!(v.tracks.len(), 1);
         // A choice the search leaves out is no choice.
-        let v = build(&lib, &Stats::default(), &key("gold", Some("ария"), None));
+        let v = build(&lib, &Stats::default(), &[], &key("gold", Some("ария"), None));
         assert_eq!(v.artist_row, None);
         assert_eq!(v.tracks.len(), 1);
     }
@@ -2727,12 +2877,52 @@ mod tests {
             column: 2,
             descending: true,
         });
-        let v = build(&lib, &Stats::default(), &k);
+        let v = build(&lib, &Stats::default(), &[], &k);
         let years: Vec<u16> = v
             .albums
             .iter()
             .map(|&a| lib.albums[a as usize].year)
             .collect();
         assert_eq!(years, [2001, 1992, 1987]);
+    }
+
+    #[test]
+    fn favorites_newest_first_and_only_while_shown() {
+        let lib = lib();
+        let key_of = |title: &str| {
+            lib.albums
+                .iter()
+                .find(|a| a.title == title)
+                .unwrap()
+                .key
+                .clone()
+        };
+        let (gold, hero) = (key_of("Gold"), key_of("Герой асфальта"));
+        // An album gone from the library is not shown.
+        let starred = [gold.as_str(), "gone\u{1}gone", hero.as_str()];
+        let mut k = key("", None, None);
+        k.in_favorites = true;
+        let v = build(&lib, &Stats::default(), &starred, &k);
+        assert!(v.in_favorites);
+        assert_eq!(v.artists_offset(), 2);
+        let titles: Vec<&str> = v
+            .albums
+            .iter()
+            .map(|&a| lib.albums[a as usize].title.as_str())
+            .collect();
+        assert_eq!(titles, ["Gold", "Герой асфальта"]);
+        assert_eq!((v.favorite_tracks, v.tracks.len()), (2, 2));
+        // The search narrows them; one that leaves none hides the row and
+        // gives up the choice.
+        k.query = "ария".into();
+        let v = build(&lib, &Stats::default(), &starred, &k);
+        assert_eq!(v.albums.len(), 1);
+        k.query = "химера".into();
+        let v = build(&lib, &Stats::default(), &starred, &k);
+        assert!(!v.in_favorites && v.favorites.is_empty());
+        assert_eq!((v.artists_offset(), v.albums.len()), (1, 1));
+        // Nothing starred: no row.
+        let v = build(&lib, &Stats::default(), &[], &key("", None, None));
+        assert_eq!(v.artists_offset(), 1);
     }
 }
