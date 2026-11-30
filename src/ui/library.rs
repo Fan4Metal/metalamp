@@ -720,7 +720,23 @@ fn build(library: &Library, stats: &Stats, starred: &[&str], key: &ViewKey) -> V
         }
     };
     if let Some(sort) = key.sorts[1] {
+        // By the star: the favourites first, newest first, then the rest in
+        // the library's order (the artists', each one's albums by year).
+        let (starred_at, place): (HashMap<AlbumId, usize>, HashMap<AlbumId, usize>) =
+            if sort.column == STAR_COLUMN {
+                (
+                    favorites.iter().enumerate().map(|(i, &a)| (a, i)).collect(),
+                    albums.iter().enumerate().map(|(i, &a)| (a, i)).collect(),
+                )
+            } else {
+                Default::default()
+            };
+        let rank = |album: AlbumId| starred_at.get(&album).copied().unwrap_or(usize::MAX);
         albums.sort_by(|&x, &y| {
+            if sort.column == STAR_COLUMN {
+                let o = rank(x).cmp(&rank(y)).then_with(|| place[&x].cmp(&place[&y]));
+                return if sort.descending { o.reverse() } else { o };
+            }
             let (a, b) = (&library.albums[x as usize], &library.albums[y as usize]);
             let o = match sort.column {
                 1 => natural_cmp(&a.title, &b.title),
@@ -1634,16 +1650,22 @@ fn artists_pane(
     }
 }
 
-/// The table `name`'s columns as the settings arrange them.
+/// The table `name`'s columns as the settings arrange them; the albums'
+/// star first unless placed elsewhere.
 fn arrangement(settings: &Settings, name: &str) -> table::Arrangement {
-    settings.arrangements.get(name).cloned().unwrap_or_default()
+    let mut a = settings.arrangements.get(name).cloned().unwrap_or_default();
+    if name == "albums" {
+        a.lead = vec![STAR_COLUMN];
+    }
+    a
 }
 
 /// Keeps a table's arrangement of its `n` columns; none when as they were.
-fn store_arrangement(settings: &mut Settings, name: &str, a: table::Arrangement, n: usize) {
+fn store_arrangement(settings: &mut Settings, name: &str, mut a: table::Arrangement, n: usize) {
     if a.is_default(n) {
         settings.arrangements.remove(name);
     } else {
+        a.lead.clear();
         settings.arrangements.insert(name.into(), a);
     }
 }
@@ -1655,7 +1677,9 @@ fn store_sort(settings: &mut Settings, name: &str, sort: Option<Sort>) {
     };
 }
 
-fn album_columns() -> [Column; 7] {
+/// The albums' columns; the star (a favourite) is listed last, after the
+/// widths and sorts saved by place, and shown first (`arrangement`).
+fn album_columns() -> [Column; 8] {
     [
         Column::left(tr!("Artist", "Исполнитель")),
         Column::left(tr!("Album", "Альбом")),
@@ -1664,10 +1688,14 @@ fn album_columns() -> [Column; 7] {
         Column::left(tr!("Genre", "Жанр")),
         Column::right(tr!("Length", "Длительность")),
         Column::right(tr!("Size", "Размер")),
+        Column::center("★"),
     ]
 }
 
-const ALBUM_WIDTHS: [f32; 7] = [150.0, 200.0, 50.0, 50.0, 100.0, 80.0, 80.0];
+/// The albums' column of the favourites' star.
+const STAR_COLUMN: usize = 7;
+
+const ALBUM_WIDTHS: [f32; 8] = [150.0, 200.0, 50.0, 50.0, 100.0, 80.0, 80.0, 38.0];
 
 #[allow(clippy::too_many_arguments)]
 fn albums_table(
@@ -1930,7 +1958,9 @@ fn album_cell(library: &Library, view: &View, row: usize, col: usize) -> String 
         3 => a.tracks.len().to_string(),
         4 => a.genre.clone(),
         5 => format::time(a.length_ms),
-        _ => format::size(a.size),
+        6 => format::size(a.size),
+        _ if view.is_favorite(view.albums[row - 1]) => "★".to_owned(),
+        _ => String::new(),
     }
 }
 
@@ -2924,5 +2954,25 @@ mod tests {
         // Nothing starred: no row.
         let v = build(&lib, &Stats::default(), &[], &key("", None, None));
         assert_eq!(v.artists_offset(), 1);
+        // Sorted by the star: the favourites first, newest first, then the
+        // rest; the other way, the reverse.
+        let mut k = key("", None, None);
+        k.sorts[1] = Some(Sort {
+            column: STAR_COLUMN,
+            descending: false,
+        });
+        let titles = |k: &ViewKey| -> Vec<String> {
+            build(&lib, &Stats::default(), &starred, k)
+                .albums
+                .iter()
+                .map(|&a| lib.albums[a as usize].title.clone())
+                .collect()
+        };
+        assert_eq!(titles(&k), ["Gold", "Герой асфальта", "Химера"]);
+        k.sorts[1] = Some(Sort {
+            column: STAR_COLUMN,
+            descending: true,
+        });
+        assert_eq!(titles(&k), ["Химера", "Герой асфальта", "Gold"]);
     }
 }

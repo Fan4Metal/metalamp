@@ -24,6 +24,8 @@ pub const MIN_WIDTH: f32 = 30.0;
 pub enum Align {
     Left,
     Right,
+    /// A narrow column of marks (the albums' star).
+    Center,
 }
 
 pub struct Column {
@@ -45,6 +47,13 @@ impl Column {
             align: Align::Right,
         }
     }
+
+    pub fn center(title: impl Into<String>) -> Column {
+        Column {
+            title: title.into(),
+            align: Align::Center,
+        }
+    }
 }
 
 /// How the rows are sorted: a column and the direction.
@@ -56,20 +65,38 @@ pub struct Sort {
 
 /// Which columns a table shows and in what order, by their places in its
 /// list of columns (which the cells, the widths and the sort go by). A
-/// column the order lacks (one added later) follows in its place.
+/// column the order lacks (one added later) follows in its place, or
+/// comes first if it is one of `lead`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Arrangement {
     pub order: Vec<usize>,
     pub hidden: Vec<usize>,
+    /// Columns placed first by default though listed after the others (the
+    /// albums' star, added after the widths and sorts saved by place); not
+    /// kept: the table's owner sets it each time.
+    #[serde(skip)]
+    pub lead: Vec<usize>,
 }
 
 impl Arrangement {
     /// Every column of `n`, in the order shown.
     fn all(&self, n: usize) -> Vec<usize> {
+        let mut ordered = Vec::with_capacity(n);
+        for c in self.order.iter().copied() {
+            if c < n && !ordered.contains(&c) {
+                ordered.push(c);
+            }
+        }
         let mut out = Vec::with_capacity(n);
-        for c in self.order.iter().copied().chain(0..n) {
-            if c < n && !out.contains(&c) {
+        for c in self.lead.iter().copied() {
+            if c < n && !ordered.contains(&c) && !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out.extend(ordered);
+        for c in 0..n {
+            if !out.contains(&c) {
                 out.push(c);
             }
         }
@@ -118,9 +145,21 @@ impl Arrangement {
         }
     }
 
-    /// Every one of `n` columns shown in its own place.
+    /// Every one of `n` columns shown in its own place (`lead` first).
     pub fn is_default(&self, n: usize) -> bool {
-        self.hidden.iter().all(|&c| c >= n) && self.all(n).into_iter().eq(0..n)
+        let own = Arrangement {
+            lead: self.lead.clone(),
+            ..Arrangement::default()
+        };
+        self.hidden.iter().all(|&c| c >= n) && self.all(n) == own.all(n)
+    }
+
+    /// The arrangement as it was, `lead` kept.
+    fn as_it_was(&self) -> Arrangement {
+        Arrangement {
+            lead: self.lead.clone(),
+            ..Arrangement::default()
+        }
     }
 }
 
@@ -291,6 +330,7 @@ impl Table<'_> {
                     let x = match col.align {
                         Align::Right => clip.right() - galley.size().x,
                         Align::Left => clip.left(),
+                        Align::Center => clip.center().x - galley.size().x / 2.0,
                     };
                     let pos = pos2(x, clip.center().y - galley.size().y / 2.0);
                     painter
@@ -551,7 +591,7 @@ fn columns_menu(
                 )
                 .clicked()
             {
-                *arrangement = Arrangement::default();
+                *arrangement = arrangement.as_it_was();
                 out.arranged = true;
                 ui.close();
             }
@@ -633,6 +673,7 @@ fn cell_text(
     let x = match align {
         Align::Right => clip.right() - galley.size().x,
         Align::Left => clip.left(),
+        Align::Center => clip.center().x - galley.size().x / 2.0,
     };
     let pos = pos2(x, clip.center().y - galley.size().y / 2.0);
     painter.with_clip_rect(clip).galley(pos, galley, color);
@@ -746,13 +787,36 @@ mod tests {
         let b = Arrangement {
             order: vec![2, 9, 2, 0],
             hidden: vec![0, 1, 2, 3],
+            lead: Vec::new(),
         };
         assert_eq!(b.shown(4), [2, 0, 1, 3]);
         let c = Arrangement {
             order: vec![0, 1],
             hidden: vec![7],
+            lead: Vec::new(),
         };
         assert!(c.is_default(3));
+    }
+
+    #[test]
+    fn a_leading_column_comes_first_until_placed() {
+        // Added last, shown first: as they were, and before an order saved
+        // without it.
+        let mut a = Arrangement {
+            lead: vec![3],
+            ..Arrangement::default()
+        };
+        assert_eq!(a.shown(4), [3, 0, 1, 2]);
+        assert!(a.is_default(4));
+        a.order = vec![1, 0, 2];
+        assert_eq!(a.shown(4), [3, 1, 0, 2]);
+        assert!(!a.is_default(4));
+        // Once moved, it keeps the place given.
+        assert!(a.move_to(4, 3, 4));
+        assert_eq!(a.shown(4), [1, 0, 2, 3]);
+        let reset = a.as_it_was();
+        assert_eq!(reset.shown(4), [3, 0, 1, 2]);
+        assert!(reset.is_default(4));
     }
 
     #[test]
