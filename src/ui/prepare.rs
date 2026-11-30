@@ -285,7 +285,9 @@ impl PrepareWindow {
             )
             .show(ctx, |ui| {
                 round_widgets(ui);
-                let size = super::modal_size(ctx, SIZE, 12.0);
+                // 12 points around the frame, whose own margin is 18: with 12
+                // in all, the frame ran past a small program window's sides.
+                let size = super::modal_size(ctx, SIZE, 12.0 + 18.0);
                 ui.set_width(size.x);
                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 ui.horizontal(|ui| {
@@ -448,6 +450,7 @@ impl PrepareWindow {
         if close && !busy {
             self.open = false;
             self.editor.open = false;
+            self.editor.name = None;
             self.source = None;
             self.plan = None;
             self.made.clear();
@@ -750,7 +753,12 @@ fn mask_status(plan: &Plan, folder: bool) -> (String, egui::Color32) {
     let used: Vec<String> = plan
         .file_masks
         .iter()
-        .map(|(m, n)| tr!(format!("{} ({n} files)", quoted(m)), format!("{} — файлов: {n}", quoted(m))))
+        .map(|(m, n)| {
+            tr!(
+                format!("{} ({n} {})", quoted(m), files_word(*n)),
+                format!("{} — файлов: {n}", quoted(m))
+            )
+        })
         .collect();
     let filled = plan.files.iter().filter(|f| !f.from_name.is_empty()).count();
     let mut text = used.join(", ");
@@ -822,9 +830,14 @@ fn summary(plan: &Plan) -> String {
         )
         .to_owned();
     }
+    let total = plan.files.len();
     let mut parts = vec![tr!(
-        format!("tags written: {} of {} files", plan.writes(), plan.files.len()),
-        format!("теги записываются: {} из {} файлов", plan.writes(), plan.files.len())
+        format!("tags written: {} of {total} {}", plan.writes(), files_word(total)),
+        format!(
+            "теги записываются: {} из {total} {}",
+            plan.writes(),
+            crate::i18n::ru_plural(total as u64, "файла", "файлов", "файлов")
+        )
     )];
     if plan.renames() > 0 {
         parts.push(tr!(
@@ -846,6 +859,11 @@ fn summary(plan: &Plan) -> String {
         ));
     }
     parts.join(" · ")
+}
+
+/// "file" or "files" after a number, in English.
+fn files_word(n: usize) -> &'static str {
+    if n == 1 { "file" } else { "files" }
 }
 
 fn name_of(path: &Path) -> String {
@@ -1114,7 +1132,7 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                 ui,
                 tr!("Album", "Альбом"),
                 RichText::new(tr!(
-                    format!("{} files", plan.files.len()),
+                    format!("{} {}", plan.files.len(), files_word(plan.files.len())),
                     format!("файлов: {}", plan.files.len())
                 ))
                 .color(palette::text_weak()),
@@ -1252,7 +1270,11 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
             if hidden > 0 {
                 ui.label(
                     RichText::new(tr!(
-                        format!("{hidden} more files stay as they are."),
+                        if hidden == 1 {
+                            "1 more file stays as it is.".to_owned()
+                        } else {
+                            format!("{hidden} more files stay as they are.")
+                        },
                         format!("Ещё файлов без изменений: {hidden}.")
                     ))
                     .color(palette::text_weak()),
@@ -1321,14 +1343,19 @@ fn report(ui: &mut Ui, outcome: &Outcome, plan: Option<&Plan>, height: f32) {
                     if outcome.written == 0 {
                         tr!("not changed", "не менялись").to_owned()
                     } else {
+                        // "в 3 файлах", but "в 3 из 16 файлов": the word goes
+                        // with the last number.
                         let n = outcome.written;
+                        let of = of(n);
+                        let last = if of.is_empty() { n } else { files };
+                        let word = if of.is_empty() {
+                            crate::i18n::ru_plural(n as u64, "файле", "файлах", "файлах")
+                        } else {
+                            crate::i18n::ru_plural(files as u64, "файла", "файлов", "файлов")
+                        };
                         tr!(
-                            format!("written to {n}{} files", of(n)),
-                            format!(
-                                "записаны в {n}{} {}",
-                                of(n),
-                                crate::i18n::ru_plural(n as u64, "файле", "файлах", "файлах")
-                            )
+                            format!("written to {n}{of} {}", files_word(last)),
+                            format!("записаны в {n}{of} {word}")
                         )
                     },
                     None,
@@ -2083,6 +2110,8 @@ impl Tab {
 pub struct PresetEditor {
     pub open: bool,
     tab: Tab,
+    /// The name field: the preset's name it was made of, and the text.
+    name: Option<(String, String)>,
 }
 
 impl PresetEditor {
@@ -2133,18 +2162,36 @@ impl PresetEditor {
                         else {
                             return;
                         };
-                        // The name.
+                        // The name: the text typed is kept while no preset can
+                        // take it (empty, or another's), so a name can be
+                        // erased and typed anew; made of the field each frame,
+                        // it came back at once.
                         ui.horizontal(|ui| {
                             ui.label(tr!("Name", "Название"));
-                            let mut name = settings.prepare_presets[i].name.clone();
-                            if ui
-                                .add(egui::TextEdit::singleline(&mut name).desired_width(260.0))
-                                .changed()
-                                && !name.trim().is_empty()
-                                && !settings.prepare_presets.iter().any(|p| p.name == name)
-                            {
-                                settings.prepare_presets[i].name = name.clone();
-                                settings.prepare_preset = name;
+                            let current = settings.prepare_presets[i].name.clone();
+                            if self.name.as_ref().is_none_or(|(of, _)| *of != current) {
+                                self.name = Some((current.clone(), current.clone()));
+                            }
+                            let Some((of, text)) = &mut self.name else {
+                                return;
+                            };
+                            let field = ui.add(egui::TextEdit::singleline(text).desired_width(260.0));
+                            let wanted = text.trim().to_owned();
+                            let taken = wanted != current && settings.prepare_presets.iter().any(|p| p.name == wanted);
+                            if field.changed() && !wanted.is_empty() && !taken && wanted != current {
+                                settings.prepare_presets[i].name = wanted.clone();
+                                settings.prepare_preset = wanted.clone();
+                                *of = wanted.clone();
+                            }
+                            let why = if wanted.is_empty() {
+                                Some(tr!("the name is empty", "название пустое"))
+                            } else if taken {
+                                Some(tr!("another preset has this name", "такое название уже есть"))
+                            } else {
+                                None
+                            };
+                            if let Some(why) = why {
+                                ui.label(RichText::new(why).size(12.5).color(palette::error()));
                             }
                         });
                         ui.add_space(6.0);
@@ -2190,6 +2237,7 @@ impl PresetEditor {
         }
         if close {
             self.open = false;
+            self.name = None;
         }
         (settings.prepare_presets.clone(), settings.prepare_preset.clone()) != before
     }
@@ -2205,16 +2253,19 @@ impl PresetEditor {
                 ui.set_width(ui.available_width());
                 ui.set_min_height(200.0);
                 let mut chosen = None;
-                for preset in &settings.prepare_presets {
-                    let on = preset.name == settings.prepare_preset;
-                    let resp = ui.add_sized(
-                        vec2(ui.available_width(), 24.0),
-                        egui::Button::selectable(on, &preset.name),
-                    );
-                    if resp.clicked() {
-                        chosen = Some(preset.name.clone());
+                // Justified, the names start at the left as a list's do
+                // (`add_sized` centred them).
+                ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                    for preset in &settings.prepare_presets {
+                        let on = preset.name == settings.prepare_preset;
+                        let item = egui::Button::selectable(on, &preset.name)
+                            .truncate()
+                            .min_size(vec2(0.0, 24.0));
+                        if ui.add(item).on_hover_text(&preset.name).clicked() {
+                            chosen = Some(preset.name.clone());
+                        }
                     }
-                }
+                });
                 if let Some(name) = chosen {
                     settings.prepare_preset = name;
                 }
@@ -2499,7 +2550,9 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
     });
 }
 
-/// Masks, one a line: edited as text, kept as a list.
+/// Masks, one a line: edited as text, kept as a list. The lines are kept
+/// as typed, an empty one too (the plan leaves those out): split by
+/// `lines`, an Enter at the end was lost and no mask could be added.
 fn masks_field(ui: &mut Ui, id: &str, masks: &mut Vec<String>) {
     let mut text = masks.join("\n");
     ui.horizontal_top(|ui| {
@@ -2512,7 +2565,7 @@ fn masks_field(ui: &mut Ui, id: &str, masks: &mut Vec<String>) {
         );
         let added = mask_fields_menu(ui, &mut text);
         if field.changed() || added {
-            *masks = text.lines().map(str::to_owned).collect();
+            *masks = text.split('\n').map(|l| l.trim_end_matches('\r').to_owned()).collect();
         }
     });
 }
@@ -2732,9 +2785,13 @@ fn cover_tab(ui: &mut Ui, p: &mut Profile) {
                     ui.add(egui::DragValue::new(&mut p.cover_kb).range(10..=20_000).speed(10));
                     ui.label("≤");
                     ui.label(tr!("px,", "пикс.,"));
-                    ui.add(egui::DragValue::new(&mut p.cover_max).range(100..=8192).speed(10));
+                    // Each side's range ends at the other's value: crossed,
+                    // no cover would fit and every one would be replaced.
+                    let max_from = p.cover_min.max(100);
+                    ui.add(egui::DragValue::new(&mut p.cover_max).range(max_from..=8192).speed(10));
                     ui.label("–");
-                    ui.add(egui::DragValue::new(&mut p.cover_min).range(50..=8192).speed(10));
+                    let min_to = p.cover_max.max(50);
+                    ui.add(egui::DragValue::new(&mut p.cover_min).range(50..=min_to).speed(10));
                 },
             );
         }
@@ -2843,7 +2900,12 @@ fn cover_tab(ui: &mut Ui, p: &mut Profile) {
 fn template(ui: &mut Ui, label: &str, text: &mut String, example: Option<String>) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.add_sized(vec2(150.0, 20.0), egui::Label::new(RichText::new(label).color(palette::text_weak())));
+        // At the left of its column, as the rows' names above (`add_sized`
+        // centred it).
+        ui.allocate_ui_with_layout(vec2(150.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_width(150.0);
+            ui.add(egui::Label::new(RichText::new(label).color(palette::text_weak())).truncate());
+        });
         ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 40.0));
         ui.menu_button("+", |ui| {
             for field in ["track", "title", "artist", "album", "albumartist", "year", "disc", "genre"] {
@@ -2917,72 +2979,73 @@ fn replacements(ui: &mut Ui, table: &mut Vec<prepare::Replacement>) {
         // Folded by default (the user's wish: nine rows took the tab);
         // its heading says how many and of what.
         let what: Vec<&str> = table.iter().map(|r| r.from.as_str()).filter(|f| !f.is_empty()).collect();
+        let what = if what.is_empty() { String::new() } else { format!(" ({})", what.join(" ")) };
         let title = tr!(
-            format!("Replacements: {} ({})", table.len(), what.join(" ")),
-            format!("Замен: {} ({})", table.len(), what.join(" "))
+            format!("Replacements: {}{what}", table.len()),
+            format!("Замен: {}{what}", table.len())
         );
         ui.add_space(4.0);
         egui::CollapsingHeader::new(RichText::new(title).color(palette::text()))
             .id_salt("prepare_replacements")
             .default_open(false)
             .show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(tr!(
-                    "In order, in the files', the folder's and the cover's file's names; an empty replacement drops it. A letter Windows refuses (\\ / : * ? \" < > |) left after them is dropped.",
-                    "По порядку, в именах файлов, папки и файла обложки; пустая замена удаляет символ. Недопустимый в Windows символ (\\ / : * ? \" < > |), оставшийся после замен, удаляется."
-                ))
-                .size(12.5)
-                .color(palette::text_weak()),
-            );
-            ui.add_space(4.0);
-            let mut remove = None;
-            for (i, r) in table.iter_mut().enumerate() {
-                divider(ui);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut r.from)
-                            .desired_width(70.0)
-                            .hint_text(tr!("what", "что")),
-                    );
-                    ui.label(RichText::new("»").color(palette::text_weak()));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut r.to)
-                            .desired_width(160.0)
-                            .hint_text(tr!("(dropped)", "(удаляется)")),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .small_button("×")
-                            .on_hover_text(tr!("Remove the row", "Удалить строку"))
-                            .clicked()
-                        {
-                            remove = Some(i);
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-            }
-            if let Some(i) = remove {
-                table.remove(i);
-            }
-            divider(ui);
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.button(tr!("Add", "Добавить")).clicked() {
-                    table.push(prepare::Replacement::default());
-                }
-                if ui
-                    .button(tr!("Default", "По умолчанию"))
-                    .on_hover_text(tr!(
-                        "A colon dropped; / \\ | a hyphen; \" an apostrophe; ? * < > dropped",
-                        "Двоеточие удаляется; / \\ | — дефис; \" — апостроф; ? * < > удаляются"
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr!(
+                        "In order, in the files', the folder's and the cover's file's names; an empty replacement drops it. A letter Windows refuses (\\ / : * ? \" < > |) left after them is dropped.",
+                        "По порядку, в именах файлов, папки и файла обложки; пустая замена удаляет символ. Недопустимый в Windows символ (\\ / : * ? \" < > |), оставшийся после замен, удаляется."
                     ))
-                    .clicked()
-                {
-                    *table = prepare::default_replacements();
+                    .size(12.5)
+                    .color(palette::text_weak()),
+                );
+                ui.add_space(4.0);
+                let mut remove = None;
+                for (i, r) in table.iter_mut().enumerate() {
+                    divider(ui);
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut r.from)
+                                .desired_width(70.0)
+                                .hint_text(tr!("what", "что")),
+                        );
+                        ui.label(RichText::new("»").color(palette::text_weak()));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut r.to)
+                                .desired_width(160.0)
+                                .hint_text(tr!("(dropped)", "(удаляется)")),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .small_button("×")
+                                .on_hover_text(tr!("Remove the row", "Удалить строку"))
+                                .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
                 }
+                if let Some(i) = remove {
+                    table.remove(i);
+                }
+                divider(ui);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(tr!("Add", "Добавить")).clicked() {
+                        table.push(prepare::Replacement::default());
+                    }
+                    if ui
+                        .button(tr!("Default", "По умолчанию"))
+                        .on_hover_text(tr!(
+                            "A colon dropped; / \\ | a hyphen; \" an apostrophe; ? * < > dropped",
+                            "Двоеточие удаляется; / \\ | — дефис; \" — апостроф; ? * < > удаляются"
+                        ))
+                        .clicked()
+                    {
+                        *table = prepare::default_replacements();
+                    }
             });
             ui.add_space(6.0);
             });
