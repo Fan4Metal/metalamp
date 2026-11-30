@@ -3,19 +3,17 @@
 //! bends along a wave running right and turns about its length, showing
 //! its face, then its edge, then its back (darker), its face catching a
 //! sheen as silk does. Its band's level comes in on the left and flows
-//! right along it (as the strata's), widening it, swinging it further
-//! and lighting it. A beat sends a sharp bend running from the left
-//! along all three, the bass's most. On a dark theme their light adds
-//! up where they cross. Paused, all stands; stopped, they fade away.
+//! right along it, catching the light. A broad average of those levels
+//! opens up the folds; a beat sends a bend along all three. At crossings
+//! the nearer fabric shades the one behind it.
+//! Paused, all stands; stopped, they fade away.
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-use egui::epaint::PathStroke;
-use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
+use egui::{Color32, Mesh, Painter, Rect, pos2};
 
-use super::beat::{Beat, glow};
-use super::visual::smoothed;
+use super::beat::Beat;
 use crate::palette;
 use crate::settings::Visual;
 
@@ -30,46 +28,45 @@ const POWER: f32 = 1.2;
 const COLUMN_S: f32 = 0.02;
 const PITCH: f32 = 3.0;
 const STEP: f32 = 3.0;
-/// Each ribbon, the bass first: its wave's length (display widths) and
-/// speed (widths a second), its turn's length and speed (turns a
-/// second), its swing at full level (a share of the height), and how
-/// much a beat's bend moves it.
+/// Wave and turn lengths are in display widths; their rates are in cycles
+/// per second. Long folds can therefore turn at the original musical pace.
+/// The ribbons are ordered from bass to treble.
 const RIBBONS: [Ribbon; 3] = [
     Ribbon {
-        wave: 1.3,
-        speed: 0.12,
-        turn: 0.9,
+        wave: 1.45,
+        wave_hz: 0.12,
+        turn: 1.30,
         turn_hz: 0.25,
-        swing: 0.3,
+        swing: 0.31,
         bend: 1.0,
     },
     Ribbon {
-        wave: 0.75,
-        speed: 0.2,
-        turn: 0.55,
-        turn_hz: 0.4,
-        swing: 0.24,
+        wave: 1.12,
+        wave_hz: 0.20,
+        turn: 1.05,
+        turn_hz: 0.40,
+        swing: 0.29,
         bend: 0.65,
     },
     Ribbon {
-        wave: 0.45,
-        speed: 0.32,
-        turn: 0.35,
-        turn_hz: 0.6,
-        swing: 0.18,
+        wave: 0.86,
+        wave_hz: 0.32,
+        turn: 0.82,
+        turn_hz: 0.60,
+        swing: 0.25,
         bend: 0.4,
     },
 ];
 /// A ribbon's half width: `THIN` of the height, and `WIDE` more at full
 /// level; it swings `CALM` of its swing at no level.
-const THIN: f32 = 0.025;
-const WIDE: f32 = 0.085;
+const THIN: f32 = 0.057;
+const WIDE: f32 = 0.062;
 const CALM: f32 = 0.35;
 /// A beat's bend: `BEND` of the height at full strength, `BEND_WIDTH` of
 /// the width wide, running `BEND_SPEED` widths a second, gone past
 /// `BEND_END`.
-const BEND: f32 = 0.28;
-const BEND_WIDTH: f32 = 0.07;
+const BEND: f32 = 0.24;
+const BEND_WIDTH: f32 = 0.10;
 const BEND_SPEED: f32 = 1.1;
 const BEND_END: f32 = 1.3;
 /// The ribbons come in over `APPEAR_S` and fade over `FADE_S` once
@@ -79,7 +76,7 @@ const FADE_S: f32 = 1.0;
 
 struct Ribbon {
     wave: f32,
-    speed: f32,
+    wave_hz: f32,
     turn: f32,
     turn_hz: f32,
     swing: f32,
@@ -183,10 +180,11 @@ impl Ribbons {
     fn rise(&self, r: usize, u: f32, level: f32) -> f32 {
         let ribbon = &RIBBONS[r];
         let phase = r as f32 * 2.1;
-        let wave = 0.7 * (TAU * (u / ribbon.wave - ribbon.speed * self.time) + phase).sin()
-            + 0.3
-                * (TAU * (u * 2.3 / ribbon.wave + ribbon.speed * 1.7 * self.time) + phase * 1.6)
-                    .sin();
+        let across = u / ribbon.wave;
+        let cycles = ribbon.wave_hz * self.time;
+        let forward = (TAU * (across - cycles) + phase).sin();
+        let returning = (TAU * (2.3 * across + 1.7 * cycles) + phase * 1.6).sin();
+        let wave = 0.7 * forward + 0.3 * returning;
         let bends: f32 = self
             .bends
             .iter()
@@ -205,104 +203,80 @@ impl Ribbons {
         (TAU * (u / ribbon.turn - ribbon.turn_hz * self.time) + r as f32).cos()
     }
 
-    /// The ribbons, the treble at the back: each a strip of its edges and
-    /// its middle (lit as a rounded sheen), its edges as thin lines.
+    /// Draw the fabric back to front. Geometry follows broad changes in the
+    /// band; the local level can brighten the silk without pinching its outline.
     pub fn paint(&self, painter: &Painter, rect: Rect) {
         if self.presence <= 0.0 || self.columns.is_empty() || rect.width() < 16.0 {
             return;
         }
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let colours = palette::visual_for(Visual::Ribbons);
-        let dark = colours.is_dark();
+        let ground = palette::list_bg();
         let (w, h) = (rect.width(), rect.height());
-        let middle = rect.center().y;
-        let kick = self.beat.kick;
-        let count = (w / STEP) as usize + 1;
+        let segments = (w / STEP).ceil() as usize;
         for r in (0..3).rev() {
             let place = r as f32 / 2.0;
-            let levels: Vec<f32> = smoothed(&self.columns.iter().map(|c| c[r]).collect::<Vec<_>>());
-            // The level at `x` points from the left: the columns flow
-            // right, a share of a column past their places.
-            let level_at = |x: f32| {
-                let i = (x / PITCH - self.due).max(0.0);
-                let k = (i as usize).min(levels.len() - 1);
-                let next = (k + 1).min(levels.len() - 1);
-                levels[k] + (levels[next] - levels[k]) * (i - k as f32).min(1.0)
-            };
-            let samples: Vec<(Pos2, f32, f32)> = (0..count)
-                .map(|i| {
-                    let x = (i as f32 * STEP).min(w);
-                    let u = x / w;
-                    let level = level_at(x);
-                    let y = middle - self.rise(r, u, level) * h;
-                    (pos2(rect.left() + x, y), level, self.facing(r, u))
-                })
-                .collect();
+            let mut folds: Vec<f32> = self.columns.iter().map(|column| column[r]).collect();
+            // Filter in both directions so a fold stays centred on the notes
+            // that raised it. Its span scales down in the compact player.
+            let span = (w * 0.045).clamp(9.0, 48.0);
+            let follow = 1.0 - (-PITCH / span).exp();
+            let mut level = folds[0];
+            for value in &mut folds {
+                level += (*value - level) * follow;
+                *value = level;
+            }
+            for value in folds.iter_mut().rev() {
+                level += (*value - level) * follow;
+                *value = level;
+            }
+
             let mut mesh = Mesh::default();
-            let mut tops = Vec::with_capacity(count);
-            let mut bottoms = Vec::with_capacity(count);
-            let mut shades = Vec::with_capacity(count);
-            for (i, &(p, level, facing)) in samples.iter().enumerate() {
-                // The normal from the neighbours' slope.
-                let before = samples[i.saturating_sub(1)].0;
-                let after = samples[(i + 1).min(count - 1)].0;
-                let along = (after - before).normalized();
-                let normal = if along == Vec2::ZERO {
-                    vec2(0.0, -1.0)
-                } else {
-                    vec2(along.y, -along.x)
-                };
-                let half = h * (THIN + WIDE * level) * facing;
-                let (top, bottom) = (p + normal * half, p - normal * half);
-                let face = facing.abs();
-                let mut shade = (0.3 + 0.7 * face) * if facing < 0.0 { 0.55 } else { 1.0 };
-                shade = (shade + kick * 0.3 * RIBBONS[r].bend).min(1.2) * self.presence;
-                let colour = colours.at(0.4 + 0.6 * level, place).lerp_to_gamma(
-                    colours.peak(place),
-                    if facing > 0.0 {
-                        face.powi(8) * 0.45
-                    } else {
-                        0.0
-                    },
-                );
-                let paint = |light: f32| {
-                    if dark {
-                        glow(colour, 0.55 * light, true)
-                    } else {
-                        colour.gamma_multiply((0.7 * light).min(1.0))
-                    }
-                };
-                mesh.colored_vertex(top, paint(shade * 0.55));
-                mesh.colored_vertex(p, paint(shade));
-                mesh.colored_vertex(bottom, paint(shade * 0.55));
+            for i in 0..=segments {
+                let u = i as f32 / segments as f32;
+                let x = rect.left() + u * w;
+                let at = (u * w / PITCH - self.due).clamp(0.0, (folds.len() - 1) as f32);
+                let a = at as usize;
+                let b = (a + 1).min(folds.len() - 1);
+                let blend = at - a as f32;
+                let fold = folds[a] + blend * (folds[b] - folds[a]);
+                let local = self.columns[a][r] + blend * (self.columns[b][r] - self.columns[a][r]);
+
+                let facing = self.facing(r, u);
+                let face = 0.5 + 0.5 * facing;
+                let centre = rect.center().y + h * (0.085 * (1.0 - r as f32) - self.rise(r, u, fold));
+                // The edge-on fold still has the thickness of a thread.
+                let half = (h * (THIN + WIDE * fold) * facing).hypot(0.65);
+                let top = centre - half;
+                let bottom = centre + half;
+                let silk = colours.at(0.48 + 0.52 * local, place);
+                let base = ground.lerp_to_gamma(silk, 0.30 + 0.42 * face);
+                let lit = silk.lerp_to_gamma(colours.peak(place), 0.12 + 0.42 * local);
+                let sheen = base.lerp_to_gamma(lit, 0.30 + 0.56 * face);
+                let edge = base.lerp_to_gamma(lit, 0.24 + 0.22 * face);
+                // An off-centre highlight rolls across the face. Feather just
+                // the silhouette so the folded edge reads at small heights.
+                let ridge = centre - 0.43 * half * facing;
+                let sections = [
+                    (top - 0.65, Color32::TRANSPARENT),
+                    (top, edge),
+                    (ridge, sheen),
+                    (bottom, base),
+                    (bottom + 0.65, Color32::TRANSPARENT),
+                ];
+                let start = mesh.vertices.len() as u32;
+                let stride = sections.len() as u32;
+                for (y, colour) in sections {
+                    mesh.colored_vertex(pos2(x, y), colour.gamma_multiply(self.presence));
+                }
                 if i > 0 {
-                    let k = 3 * i as u32;
-                    for (a, b) in [(k - 3, k), (k - 2, k + 1)] {
-                        mesh.add_triangle(a, a + 1, b);
-                        mesh.add_triangle(a + 1, b + 1, b);
+                    for j in start..start + stride - 1 {
+                        mesh.add_triangle(j - stride, j, j + 1);
+                        mesh.add_triangle(j - stride, j + 1, j + 1 - stride);
                     }
                 }
-                tops.push(top);
-                bottoms.push(bottom);
-                shades.push(paint(shade.min(1.0) * 1.3));
             }
             painter.add(mesh);
-            // The edges, coloured along as the strip is.
-            let (x0, x1) = (rect.left(), rect.left() + (count - 1) as f32 * STEP);
-            let along = std::sync::Arc::new(shades);
-            for edge in [tops, bottoms] {
-                let along = along.clone();
-                let colour_at = move |p: Pos2| -> Color32 {
-                    let t = ((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0)
-                        * (along.len() - 1) as f32;
-                    let k = (t as usize).min(along.len().saturating_sub(2));
-                    along[k].lerp_to_gamma(along[(k + 1).min(along.len() - 1)], t - k as f32)
-                };
-                painter.add(Shape::line(
-                    edge,
-                    PathStroke::new_uv(0.9, move |_, p| colour_at(p)),
-                ));
-            }
         }
     }
 }
