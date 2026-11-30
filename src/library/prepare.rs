@@ -981,10 +981,14 @@ fn album_folder(paths: &[PathBuf]) -> (PathBuf, bool) {
     if parents.iter().all(|p| folded(p) == folded(first)) {
         return (first.to_path_buf(), true);
     }
-    // The discs' folders: their common parent.
+    // The discs' folders: their common parent. Only folders named as discs
+    // are: two editions of an album side by side (`Album [MP3]`, `Album
+    // [FLAC]`) made the artist's folder the album's, its other files
+    // offered for the bin and the folder itself renamed.
     let grand: Vec<&Path> = parents.iter().filter_map(|p| p.parent()).collect();
     if let Some(g) = grand.first()
         && grand.iter().all(|p| folded(p) == folded(g))
+        && parents.iter().all(|p| named_as_disc(p))
     {
         return (g.to_path_buf(), true);
     }
@@ -1092,6 +1096,21 @@ fn title_from_name(path: &Path) -> String {
     rest.trim_start_matches([' ', '-', '.', '_'])
         .trim()
         .to_owned()
+}
+
+/// A folder named as a disc: `CD2`, `Disc 2`, `disk_1`, `Диск 1`, `CD1 -
+/// Live`; a word for a disc, then a number.
+fn named_as_disc(dir: &Path) -> bool {
+    let Some(name) = dir.file_name() else {
+        return false;
+    };
+    let name = name.to_string_lossy().trim().to_lowercase();
+    ["cd", "disc", "disk", "диск"].iter().any(|word| {
+        name.strip_prefix(word).is_some_and(|rest| {
+            rest.trim_start_matches([' ', '_', '-', '.'])
+                .starts_with(|c: char| c.is_ascii_digit())
+        })
+    })
 }
 
 /// The digits in a disc's folder's name (`CD2`, `Disc 2`).
@@ -2814,6 +2833,20 @@ mod tests {
         assert_eq!(title_from_name(Path::new("Song.mp3")), "Song");
         assert_eq!(year_only("2011-05-01"), "2011");
         assert_eq!(disc_of_folder(Path::new(r"D:\A\CD2\01.mp3")), Some(2));
+    }
+
+    #[test]
+    fn only_discs_folders_make_their_parent_the_albums() {
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let discs = paths(&[r"D:\Artist\Album\CD1\01.mp3", r"D:\Artist\Album\Disc 2\01.mp3"]);
+        assert_eq!(album_folder(&discs), (PathBuf::from(r"D:\Artist\Album"), true));
+        let named = paths(&[r"D:\A\Album\Диск 1\01.mp3", r"D:\A\Album\disk_2 - Live\01.mp3"]);
+        assert_eq!(album_folder(&named), (PathBuf::from(r"D:\A\Album"), true));
+        // Two editions side by side: not the artist's folder.
+        let editions = paths(&[r"D:\Artist\Album [MP3]\01.mp3", r"D:\Artist\Album [FLAC]\01.flac"]);
+        assert_eq!(album_folder(&editions), (PathBuf::from(r"D:\Artist"), false));
+        assert!(!named_as_disc(Path::new(r"D:\Artist\Discography")));
+        assert!(!named_as_disc(Path::new(r"D:\Artist\CDs")));
     }
 
     fn no_cover(_: usize, _: Option<u32>) -> Option<Made> {
