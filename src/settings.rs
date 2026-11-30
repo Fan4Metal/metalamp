@@ -177,6 +177,7 @@ pub struct Settings {
     /// The album's preparation's presets (`library::prepare`; none: a
     /// first run's, `first_presets`, made when the window opens) and the
     /// name of the one in use.
+    #[serde(deserialize_with = "crate::library::prepare::presets_one_by_one")]
     pub prepare_presets: Vec<crate::library::prepare::Preset>,
     pub prepare_preset: String,
     /// The ID3v2 version an MP3's (or a WAV's) tag is written in.
@@ -1328,6 +1329,20 @@ mod tests {
             read(r#"{"playlist_cover":true,"playlist_under_shown":false,"playlist_under":"lyrics"}"#),
             (false, UnderShows::Lyrics)
         );
+    }
+
+    /// A preparation preset that cannot be read (a newer build's value) is
+    /// left out alone: the others are kept.
+    #[test]
+    fn a_preset_unread_leaves_the_others() {
+        let presets = serde_json::to_value(crate::library::prepare::first_presets()).unwrap();
+        let mut list = presets.as_array().unwrap().clone();
+        assert!(list.len() >= 2);
+        list[1]["profile"]["extras"] = serde_json::json!("a_newer_one");
+        let json = serde_json::json!({ "prepare_presets": list, "volume": 0.5 });
+        let s = Settings::from_json(json.to_string().as_bytes()).unwrap();
+        assert_eq!(s.prepare_presets.len(), list.len() - 1);
+        assert_eq!(s.prepare_presets[0].name, list[0]["name"]);
     }
 
     /// An older version's own colour of the visualization is the scheme,

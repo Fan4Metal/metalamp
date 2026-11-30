@@ -564,6 +564,24 @@ pub struct Preset {
     pub profile: Profile,
 }
 
+/// The settings' presets read one by one: one that cannot be read (a
+/// value of a newer build, a size out of range) is left out alone. Read
+/// whole, one such value made `Settings::from_json` take the default, no
+/// presets, and the window then saved the first run's over them all.
+pub fn presets_one_by_one<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Preset>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|value| match serde_json::from_value::<Preset>(value) {
+            Ok(preset) => Some(preset),
+            Err(e) => {
+                log::warn!("settings: a preparation preset cannot be read, left out: {e}");
+                None
+            }
+        })
+        .collect())
+}
+
 /// The presets a first run gets: the album as its first owner keeps them,
 /// and one that only renames.
 pub fn first_presets() -> Vec<Preset> {
