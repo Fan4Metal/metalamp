@@ -11,6 +11,7 @@
 //! tracks): the panes then only paint the rows in sight.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1483,8 +1484,16 @@ fn artists_pane(
         Some(MenuChoice::Enqueue) => actions.push(LibraryAction::Enqueue(view.tracks.clone())),
         Some(MenuChoice::PlayNext) => actions.push(LibraryAction::PlayNext(view.tracks.clone())),
         Some(MenuChoice::ShowInFolder) => {
-            if let Some(&t) = view.tracks.first() {
-                show_folder_of(library, t);
+            // The artist's own folder, shown in its parent; it showed the
+            // first album's first track.
+            let paths = view.tracks.iter().map(|&t| library.tracks[t as usize].path.as_path());
+            match artist_folder(paths, &settings.library_folders) {
+                Some(folder) => crate::win::show_in_folder(&folder),
+                None => {
+                    if let Some(&t) = view.tracks.first() {
+                        show_folder_of(library, t);
+                    }
+                }
             }
         }
         _ => {}
@@ -1746,6 +1755,25 @@ fn album_tracks(library: &Library, view: &View, album: Option<AlbumId>) -> Vec<T
 
 fn show_folder_of(library: &Library, track: TrackId) {
     crate::win::show_in_folder(&library.tracks[track as usize].path);
+}
+
+/// The folder all of an artist's files are under (`D:\Music\Battle Beast`
+/// for its albums' folders); none when that is a library folder or above
+/// one, or a drive: the files lie in several places (or "All" is chosen).
+fn artist_folder<'a>(mut paths: impl Iterator<Item = &'a Path>, roots: &[PathBuf]) -> Option<PathBuf> {
+    let mut common = paths.next()?.parent()?.to_path_buf();
+    for path in paths {
+        let dir = path.parent()?;
+        while !dir.starts_with(&common) {
+            common = common.parent()?.to_path_buf();
+        }
+    }
+    let folded = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    let at_or_above_a_root = roots.iter().any(|r| {
+        let (r, c) = (folded(r), folded(&common));
+        r == c || r.starts_with(&format!("{c}\\"))
+    });
+    (common.parent().is_some() && !at_or_above_a_root).then_some(common)
 }
 
 /// Play `album`, or every album shown.
@@ -2401,14 +2429,15 @@ fn context_menu(
                 });
             }
             ui.separator();
-            item(
-                ui,
-                MenuChoice::ShowInFolder,
-                &with_key(
-                    tr!("Show in folder", "Показать в папке"),
-                    Cmd::ShowInFolder,
-                ),
-            );
+            // An artist's is its folder, not what the key shows (the track
+            // selected or playing): no key beside it.
+            let show = tr!("Show in folder", "Показать в папке");
+            let show = if id == "artists" {
+                show.to_owned()
+            } else {
+                with_key(show, Cmd::ShowInFolder)
+            };
+            item(ui, MenuChoice::ShowInFolder, &show);
             if extras.contains(&MenuChoice::EditTags) {
                 item(ui, MenuChoice::EditTags, &edit_tags_label());
             }
@@ -2473,7 +2502,27 @@ fn play_selection(view: &View, selected: &BTreeSet<usize>) -> LibraryAction {
 mod tests {
     use super::*;
     use crate::library::Track;
-    use std::path::PathBuf;
+
+    #[test]
+    fn an_artists_folder_holds_all_their_files() {
+        let roots = [PathBuf::from(r"D:\Music")];
+        let folder = |paths: &[&str]| artist_folder(paths.iter().map(Path::new), &roots);
+        // Two albums: the artist's folder.
+        assert_eq!(
+            folder(&[r"D:\Music\Battle Beast\(2011) Steel\01 - A.mp3", r"D:\Music\Battle Beast\(2013) Battle Beast\01 - B.mp3"]),
+            Some(PathBuf::from(r"D:\Music\Battle Beast"))
+        );
+        // One album: its folder.
+        assert_eq!(
+            folder(&[r"D:\Music\Amaranthe\(2011) Amaranthe\01 - A.mp3", r"D:\Music\Amaranthe\(2011) Amaranthe\02 - B.mp3"]),
+            Some(PathBuf::from(r"D:\Music\Amaranthe\(2011) Amaranthe"))
+        );
+        // In several places, the library's folder (in any case) or a drive: none.
+        assert_eq!(folder(&[r"D:\Music\A\x.mp3", r"D:\Music\B\y.mp3"]), None);
+        assert_eq!(artist_folder([Path::new(r"D:\music\x.mp3")].into_iter(), &roots), None);
+        assert_eq!(folder(&[r"D:\Music\A\x.mp3", r"E:\Other\y.mp3"]), None);
+        assert_eq!(folder(&[]), None);
+    }
 
     #[test]
     fn typed_letters_go_to_the_first_name_and_then_on() {
