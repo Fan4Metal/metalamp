@@ -119,16 +119,42 @@ pub fn shell_open(target: impl AsRef<OsStr>) -> bool {
     result as isize > 32
 }
 
+/// Whether `path` is on a local fixed drive, the only kind with a recycle
+/// bin: network shares (mapped or not) and removable drives have none.
+fn on_fixed_drive(path: &std::path::Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
+    // `DRIVE_FIXED` (in a feature not otherwise needed).
+    const FIXED: u32 = 3;
+    let name = wide(path);
+    let mut root = vec![0u16; 1024];
+    let found = unsafe { GetVolumePathNameW(name.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
+    found != 0 && unsafe { GetDriveTypeW(root.as_ptr()) } == FIXED
+}
+
 /// Files and folders put into the recycle bin (`SHFileOperationW` with
 /// `FOF_ALLOWUNDO`), without asking and without the shell's progress or
-/// error windows.
+/// error windows. On a drive without a recycle bin the shell deletes for
+/// good without asking: such files are refused, none deleted. A file too
+/// large for the bin makes the shell ask first (`FOF_WANTNUKEWARNING`).
 pub fn recycle(paths: &[std::path::PathBuf]) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::{
-        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
-        SHFileOperationW,
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+        FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW,
     };
     if paths.is_empty() {
         return Ok(());
+    }
+    if let Some(path) = paths.iter().find(|p| !on_fixed_drive(p)) {
+        return Err(tr!(
+            format!(
+                "{} is on a drive without a recycle bin (a network or removable one): nothing was deleted",
+                path.display()
+            ),
+            format!(
+                "{} лежит на диске без корзины (сетевом или съёмном): ничего не удалено",
+                path.display()
+            )
+        ));
     }
     // The paths one after another, each ending with a NUL, and one more.
     let mut from: Vec<u16> = Vec::new();
@@ -141,7 +167,8 @@ pub fn recycle(paths: &[std::path::PathBuf]) -> Result<(), String> {
         wFunc: FO_DELETE,
         pFrom: from.as_ptr(),
         pTo: std::ptr::null(),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING)
+            as u16,
         fAnyOperationsAborted: 0,
         hNameMappings: std::ptr::null_mut(),
         lpszProgressTitle: std::ptr::null(),
@@ -1241,6 +1268,17 @@ pub fn local_date(unix_secs: u64) -> (u16, u16, u16) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_temporary_folder_is_on_a_fixed_drive_and_a_share_is_not() {
+        assert!(super::on_fixed_drive(&std::env::temp_dir()));
+        // The administrative share of the system drive, through the
+        // network redirector: no recycle bin there.
+        let share = std::path::PathBuf::from(r"\\localhost\C$\Windows");
+        if share.exists() {
+            assert!(!super::on_fixed_drive(&share));
+        }
+    }
+
     #[test]
     fn the_mini_player_is_drawn_to_the_edges() {
         use super::snapped_to_edges;
