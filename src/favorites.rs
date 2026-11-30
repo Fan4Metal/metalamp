@@ -34,6 +34,11 @@ pub struct Favorite {
 struct File {
     version: u32,
     albums: Vec<Favorite>,
+    /// `Favorites::moved`, kept until a library follows them: closed
+    /// before the scan after a preparation, a starred album renamed lost
+    /// its star at the next start.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    moved: Vec<(PathBuf, PathBuf)>,
 }
 
 #[derive(Default)]
@@ -54,16 +59,17 @@ impl Favorites {
     /// cannot be read, is an empty start.
     pub fn load() -> Favorites {
         let file = crate::settings::data_dir().map(|d| d.join(FILE));
-        let mut albums: Vec<Favorite> = file
+        let (mut albums, moved) = file
             .as_ref()
             .and_then(|f| std::fs::read(f).ok())
             .and_then(|bytes| serde_json::from_slice::<File>(&bytes).ok())
             .filter(|f| f.version == VERSION)
-            .map(|f| f.albums)
+            .map(|f| (f.albums, f.moved))
             .unwrap_or_default();
         albums.sort_by_key(|f| std::cmp::Reverse(f.added));
         Favorites {
             albums,
+            moved,
             file,
             ..Favorites::default()
         }
@@ -98,10 +104,11 @@ impl Favorites {
     }
 
     /// Files renamed or moved: kept until the next library, whose albums
-    /// `follow` finds through them.
+    /// `follow` finds through them, in the file too.
     pub fn moved(&mut self, moved: &[(PathBuf, PathBuf)]) {
-        if !self.albums.is_empty() {
+        if !self.albums.is_empty() && !moved.is_empty() {
             self.moved.extend_from_slice(moved);
+            self.save(false);
         }
     }
 
@@ -112,6 +119,17 @@ impl Favorites {
     /// whose tracks are gone is kept as it was.
     pub fn follow(&mut self, old: &Library, new: &Library) -> bool {
         let moved = std::mem::take(&mut self.moved);
+        let any = self.follow_through(old, new, &moved);
+        if any {
+            self.changed(false);
+        } else if !moved.is_empty() {
+            // The renames followed: out of the file.
+            self.save(false);
+        }
+        any
+    }
+
+    fn follow_through(&mut self, old: &Library, new: &Library, moved: &[(PathBuf, PathBuf)]) -> bool {
         if self.albums.is_empty() || old.albums.is_empty() {
             return false;
         }
@@ -154,7 +172,6 @@ impl Favorites {
             // Two starred albums made one: the earlier star goes.
             let mut seen = std::collections::HashSet::new();
             self.albums.retain(|f| seen.insert(f.key.clone()));
-            self.changed(false);
         }
         any
     }
@@ -179,6 +196,7 @@ impl Favorites {
         let content = File {
             version: VERSION,
             albums: self.albums.clone(),
+            moved: self.moved.clone(),
         };
         let number = WRITES.ask();
         let write = move || match serde_json::to_vec(&content) {
@@ -257,6 +275,23 @@ mod tests {
         assert_eq!(f.albums[1].added, 5);
         // Nothing renamed the next time: nothing to follow.
         assert!(!f.follow(&new, &new));
+    }
+
+    #[test]
+    fn renames_not_followed_yet_are_kept_in_the_file() {
+        let file = File {
+            version: VERSION,
+            albums: vec![Favorite { key: "a".into(), added: 1 }],
+            moved: vec![(r"D:\M\1.mp3".into(), r"D:\M\01 - x.mp3".into())],
+        };
+        let bytes = serde_json::to_vec(&file).unwrap();
+        let read: File = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(read.moved, file.moved);
+        // A file of before, or with nothing pending, has none.
+        let before: File = serde_json::from_slice(br#"{"version":1,"albums":[]}"#).unwrap();
+        assert!(before.moved.is_empty());
+        let none = File { moved: Vec::new(), ..file };
+        assert!(!String::from_utf8(serde_json::to_vec(&none).unwrap()).unwrap().contains("moved"));
     }
 
     #[test]
