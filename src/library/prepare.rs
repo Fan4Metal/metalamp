@@ -2545,7 +2545,9 @@ pub fn apply(
         outcome.errors.push((path.to_path_buf(), e));
     };
 
-    // The tags.
+    // The tags. A file whose tag was not written keeps its name: the new
+    // one is made of the values not written.
+    let mut unwritten: HashSet<PathBuf> = HashSet::new();
     for f in &plan.files {
         if f.writes() {
             // The read-only attribute taken off for good (`edit::write`
@@ -2567,8 +2569,14 @@ pub fn apply(
             }
             match crate::guard::catch(&f.path, || edit::write(&f.path, &changes, how)) {
                 Some(Ok(())) => outcome.written += 1,
-                Some(Err(e)) => error(&mut outcome, &f.path, e),
-                None => error(&mut outcome, &f.path, "panic".into()),
+                Some(Err(e)) => {
+                    error(&mut outcome, &f.path, e);
+                    unwritten.insert(f.path.clone());
+                }
+                None => {
+                    error(&mut outcome, &f.path, "panic".into());
+                    unwritten.insert(f.path.clone());
+                }
             }
         }
         progress.one();
@@ -2577,10 +2585,22 @@ pub fn apply(
     // The cover beside them.
     progress.begin(Step::CoverFile);
     if let (Some(bytes), Some(path)) = (&plan.cover_file, &plan.cover_file_path) {
-        let _ = edit::take_off_read_only(path);
-        match crate::covers::save_cover_file(path, bytes) {
-            Ok(()) => outcome.cover_file = true,
-            Err(e) => error(&mut outcome, path, e),
+        // As the tracks: a read-only file kept when the preset says so.
+        let read_only = std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly());
+        if read_only && !profile.clear_read_only {
+            error(
+                &mut outcome,
+                path,
+                tr!("read-only: kept as it was", "только для чтения: оставлен как был").to_owned(),
+            );
+        } else {
+            if read_only {
+                let _ = edit::take_off_read_only(path);
+            }
+            match crate::covers::save_cover_file(path, bytes) {
+                Ok(()) => outcome.cover_file = true,
+                Err(e) => error(&mut outcome, path, e),
+            }
         }
     }
 
@@ -2627,6 +2647,18 @@ pub fn apply(
     let mut aside = Vec::new();
     for f in &plan.files {
         let Some(to) = &f.rename else { continue };
+        if unwritten.contains(&f.path) {
+            error(
+                &mut outcome,
+                &f.path,
+                tr!(
+                    "not renamed: its tag was not written",
+                    "не переименован: его тег не записан"
+                )
+                .to_owned(),
+            );
+            continue;
+        }
         let tmp = aside_name(&f.path);
         // Windows' rename writes over the name: one there is a file a run
         // cut short left (a track under its temporary name).
@@ -3629,6 +3661,53 @@ mod tests {
         assert_eq!(left.unwrap(), b"left");
         assert!(b_kept);
         assert_eq!(outcome.errors.len(), 1, "{:?}", outcome.errors);
+    }
+
+    /// A file whose tag could not be written keeps its name, and a
+    /// read-only cover's file is kept when the preset keeps the attribute.
+    #[test]
+    fn a_tag_unwritten_keeps_the_name_and_a_read_only_cover_stays() {
+        let dir = std::env::temp_dir().join(format!("metalamp_unwritten_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // No MP3 inside: its tag cannot be written.
+        let a = dir.join("a.mp3");
+        std::fs::write(&a, b"not an mp3").unwrap();
+        let cover = dir.join("folder.jpg");
+        std::fs::write(&cover, b"old").unwrap();
+        let mut p = std::fs::metadata(&cover).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&cover, p).unwrap();
+        let plan = Plan {
+            folder: dir.clone(),
+            files: vec![FilePlan {
+                path: a.clone(),
+                fields: vec![(Key::Title, String::new(), "A".into())],
+                rename: Some(dir.join("01 - A.mp3")),
+                ..FilePlan::default()
+            }],
+            cover_file: Some(Arc::new(b"new".to_vec())),
+            cover_file_path: Some(cover.clone()),
+            ..Plan::default()
+        };
+        let profile = Profile {
+            clear_read_only: false,
+            ..Profile::default()
+        };
+        let outcome = apply(&plan, &profile, WriteTags::default(), None, &Progress::default());
+        let kept = a.exists();
+        let cover_bytes = std::fs::read(&cover).unwrap();
+        let mut p = std::fs::metadata(&cover).unwrap().permissions();
+        let read_only = p.readonly();
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(&cover, p).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(kept && outcome.moved.is_empty());
+        assert_eq!(cover_bytes, b"old");
+        assert!(read_only && !outcome.cover_file);
+        // The tag, the name kept, the cover.
+        assert_eq!(outcome.errors.len(), 3, "{:?}", outcome.errors);
     }
 
     /// Preparing an album with "Take off read-only" on writes a read-only

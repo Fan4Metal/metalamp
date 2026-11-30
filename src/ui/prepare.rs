@@ -163,11 +163,13 @@ impl PrepareWindow {
 
     /// Apply was clicked: the plan to be done, for the app to see whether
     /// the player must let go of the files first; asked once.
-    pub fn take_start(&mut self) -> Option<Arc<Plan>> {
+    /// The plan Apply was clicked on, with the profile it was made by:
+    /// done by that one, not by the settings' of the moment.
+    pub fn take_start(&mut self) -> Option<(Profile, Arc<Plan>)> {
         if !std::mem::take(&mut self.start_asked) {
             return None;
         }
-        self.plan.as_ref().map(|(_, _, plan)| plan.clone())
+        self.plan.as_ref().map(|(profile, _, plan)| (profile.clone(), plan.clone()))
     }
 
     /// Does the plan on a thread.

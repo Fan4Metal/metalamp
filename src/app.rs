@@ -1336,7 +1336,7 @@ impl App {
     /// in: the plays, ratings, loudness and playlist moved to the new
     /// paths, the folders read again.
     fn show_prepare(&mut self, ctx: &egui::Context) {
-        if let Some(plan) = self.prepare.take_start() {
+        if let Some((profile, plan)) = self.prepare.take_start() {
             let renamed: std::collections::HashSet<String> = plan
                 .files
                 .iter()
@@ -1355,7 +1355,6 @@ impl App {
                 id3v1: self.settings.id3v1,
                 ape: self.settings.ape,
             };
-            let profile = crate::ui::prepare::profile_in_use(&self.settings);
             self.prepare
                 .start(ctx, profile, how, self.player.releaser());
         }
