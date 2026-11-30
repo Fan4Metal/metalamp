@@ -4946,7 +4946,6 @@ mod tests {
         frame(vec![key(Key::ArrowDown, true), key(Key::ArrowDown, false)]);
         frame(vec![key(Key::Enter, true), key(Key::Enter, false)]);
         frame(vec![]);
-        drop(frame);
         assert_eq!(field.value, "Rock");
         assert!(field.touched);
 
@@ -4972,7 +4971,6 @@ mod tests {
         frame(vec![click(true)]);
         frame(vec![click(false)]);
         frame(vec![]);
-        drop(frame);
         assert_eq!(field.value, "Rock");
     }
 }
