@@ -20,7 +20,8 @@ pub struct Heard {
 
 pub struct Tap {
     buf: Vec<f32>,
-    /// Half the left less the right, by the same index (0 for mono).
+    /// The left less the right over the channels' count (half of it for
+    /// stereo), by the same index (0 for mono).
     side: Vec<f32>,
     /// The frame index (the device's count) past the last sample pushed.
     end: u64,
@@ -57,8 +58,11 @@ impl Tap {
         let mut frames = 0;
         for frame in samples.chunks_exact(channels) {
             let mono = frame.iter().sum::<f32>() / channels as f32;
+            // Over the channels' count, as the mix is, so that the mix
+            // and the side make the left and the right of a stereo file and
+            // keep to one scale with more channels.
             let side = if channels >= 2 {
-                (frame[0] - frame[1]) / 2.0
+                (frame[0] - frame[1]) / channels as f32
             } else {
                 0.0
             };
@@ -167,6 +171,14 @@ mod tests {
         tap.set_heard(3, 44100);
         tap.latest_stereo(1, &mut mid, &mut side);
         assert_eq!((mid[0], side[0]), (0.3, 0.0));
+        // Six channels, the front left and right alike: no side, and a
+        // hard-left sound comes out of the mix and the side as the left.
+        tap.push(&[0.6, 0.6, 0.6, 0.0, 0.0, 0.0], 6, 3);
+        tap.push(&[0.6, 0.0, 0.0, 0.0, 0.0, 0.0], 6, 4);
+        tap.set_heard(5, 44100);
+        tap.latest_stereo(2, &mut mid, &mut side);
+        assert_eq!(side[0], 0.0);
+        assert!((mid[1] - side[1]).abs() < 1e-6 && side[1] > 0.0);
     }
 
     #[test]
