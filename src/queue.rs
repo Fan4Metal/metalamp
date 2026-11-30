@@ -413,6 +413,11 @@ impl Queue {
         let mut out = String::from("#EXTM3U\r\n");
         for e in &self.entries {
             if let Some((secs, title)) = describe(&e.path) {
+                let title = if title.contains(['\r', '\n']) {
+                    title.replace("\r\n", " ").replace(['\r', '\n'], " ")
+                } else {
+                    title
+                };
                 out += &format!("#EXTINF:{secs},{title}\r\n");
             }
             out += &format!("{}\r\n", e.path.display());
@@ -470,6 +475,13 @@ fn file_url_path(rest: &str) -> Option<PathBuf> {
         }
     }
     let text = String::from_utf8_lossy(&bytes).replace('/', "\\");
+    // A local drive can also have an explicit localhost authority.
+    if let Some((host, local)) = text.split_once('\\')
+        && host.eq_ignore_ascii_case("localhost")
+        && matches!(local.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+    {
+        return Some(PathBuf::from(local));
+    }
     let path = match text.strip_prefix('\\') {
         // file:///D:/x: a drive.
         Some(local) => PathBuf::from(local),
@@ -672,6 +684,29 @@ mod tests {
         if unsafe { windows_sys::Win32::Globalization::GetACP() } == 1251 {
             assert_eq!(m3u_text(b"\xc0\xf0\xe8\xff.mp3"), "Ария.mp3");
         }
+    }
+
+    #[test]
+    fn multiline_tags_do_not_add_playlist_entries() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/playlists");
+        let entries = m3u_paths(include_str!("../testdata/playlists/mix.m3u8"), &folder);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|path| path.is_file()));
+        let mut q = Queue::default();
+        q.replace(entries.clone());
+        let text = q.m3u8(&|_| Some((20, "Artist\r\nLive\nSecond take\rMix".into())));
+        assert_eq!(text.lines().count(), 5);
+        assert_eq!(text.lines().nth(1), Some("#EXTINF:20,Artist Live Second take Mix"));
+        assert_eq!(m3u_paths(&text, &folder), entries);
+    }
+
+    #[test]
+    fn localhost_file_addresses_are_local_drive_paths() {
+        let entries = m3u_paths(
+            include_str!("../testdata/playlists/localhost.m3u"),
+            Path::new(r"C:\Lists"),
+        );
+        assert_eq!(entries, paths(&[r"D:\Music\sample tone.wav", r"\\localhost\share\sample tone.wav"]));
     }
 
     #[test]
