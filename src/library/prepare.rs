@@ -861,6 +861,9 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
     });
     let (folder, one_place) = album_folder(&paths);
     let mine: HashSet<String> = paths.iter().map(|p| folded(p)).collect();
+    // The tracks' own lyrics (`lyrics.rs`): no other files, they follow
+    // their tracks' names.
+    let lyrics: HashSet<String> = paths.iter().map(|p| folded(&p.with_extension("lrc"))).collect();
     let parents: HashSet<String> = paths.iter().filter_map(|p| p.parent()).map(folded).collect();
     let mut extras = Vec::new();
     let mut foreign = Vec::new();
@@ -872,6 +875,15 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
         let mut discs = Vec::new();
         for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
+            // Left by a preparation cut short (a track or the folder under
+            // its temporary name): kept, as audio not of the album.
+            if entry.file_name().to_string_lossy().to_lowercase().ends_with(ASIDE) {
+                foreign.push(path);
+                continue;
+            }
+            if lyrics.contains(&folded(&path)) {
+                continue;
+            }
             if path.is_dir() {
                 if top && parents.contains(&folded(&path)) {
                     discs.push(path);
@@ -2414,6 +2426,9 @@ pub struct Outcome {
     pub written: usize,
     /// The album's files: where they were, where they are.
     pub moved: Vec<(PathBuf, PathBuf)>,
+    /// The tracks' `.lrc` files renamed with them: where they were, where
+    /// they are.
+    pub lyrics: Vec<(PathBuf, PathBuf)>,
     pub folder: Option<(PathBuf, PathBuf)>,
     pub cover_file: bool,
     pub extras: usize,
@@ -2594,10 +2609,13 @@ pub fn apply(
     let mut aside = Vec::new();
     for f in &plan.files {
         let Some(to) = &f.rename else { continue };
-        let tmp = f.path.with_file_name(format!(
-            "{}.metalamp-tmp",
-            f.path.file_name().unwrap_or_default().to_string_lossy()
-        ));
+        let tmp = aside_name(&f.path);
+        // Windows' rename writes over the name: one there is a file a run
+        // cut short left (a track under its temporary name).
+        if tmp.exists() {
+            error(&mut outcome, &f.path, in_the_way(&tmp));
+            continue;
+        }
         match rename(&f.path, &tmp) {
             Ok(()) => aside.push((f.path.clone(), tmp, to.clone())),
             Err(e) => error(&mut outcome, &f.path, in_use(e)),
@@ -2631,20 +2649,50 @@ pub fn apply(
         }
         progress.one();
     }
+    // The tracks' lyrics files follow them (`lyrics.rs` reads the `.lrc`
+    // of the track's name), aside first as they were.
+    let mut lyrics_aside = Vec::new();
+    for (from, to) in &moved {
+        let lrc = from.with_extension("lrc");
+        if !lrc.is_file() {
+            continue;
+        }
+        let tmp = aside_name(&lrc);
+        if tmp.exists() {
+            error(&mut outcome, &lrc, in_the_way(&tmp));
+            continue;
+        }
+        match rename(&lrc, &tmp) {
+            Ok(()) => lyrics_aside.push((lrc, tmp, to.with_extension("lrc"))),
+            Err(e) => error(&mut outcome, &lrc, in_use(e)),
+        }
+    }
+    let mut lyrics = Vec::new();
+    for (from, tmp, to) in lyrics_aside {
+        if to.exists() {
+            back(&mut outcome, &tmp, &from, taken_name());
+            continue;
+        }
+        match rename(&tmp, &to) {
+            Ok(()) => lyrics.push((from, to)),
+            Err(e) => back(&mut outcome, &tmp, &from, in_use(e)),
+        }
+    }
 
     // The folder's.
     let mut folder = None;
     if let Some(new) = &plan.new_folder {
         let renamed = if folded(new) == folded(&plan.folder) {
-            let tmp = plan.folder.with_file_name(format!(
-                "{}.metalamp-tmp",
-                plan.folder.file_name().unwrap_or_default().to_string_lossy()
-            ));
-            rename(&plan.folder, &tmp).and_then(|()| {
-                rename(&tmp, new).inspect_err(|_| {
-                    let _ = rename(&tmp, &plan.folder);
+            let tmp = aside_name(&plan.folder);
+            if tmp.exists() {
+                Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, in_the_way(&tmp)))
+            } else {
+                rename(&plan.folder, &tmp).and_then(|()| {
+                    rename(&tmp, new).inspect_err(|_| {
+                        let _ = rename(&tmp, &plan.folder);
+                    })
                 })
-            })
+            }
         } else if new.exists() {
             Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, taken_name()))
         } else {
@@ -2664,17 +2712,20 @@ pub fn apply(
     }
     drop(held);
 
+    let in_folder = |path: PathBuf| match &folder {
+        Some((old, new)) => match path.strip_prefix(old) {
+            Ok(rest) => new.join(rest),
+            Err(_) => path,
+        },
+        None => path,
+    };
     for f in &plan.files {
-        let mut to = moved.get(&f.path).cloned().unwrap_or_else(|| f.path.clone());
-        if let Some((old, new)) = &folder
-            && let Ok(rest) = to.strip_prefix(old)
-        {
-            to = new.join(rest);
-        }
+        let to = in_folder(moved.get(&f.path).cloned().unwrap_or_else(|| f.path.clone()));
         if to != f.path {
             outcome.moved.push((f.path.clone(), to));
         }
     }
+    outcome.lyrics = lyrics.into_iter().map(|(from, to)| (from, in_folder(to))).collect();
     outcome.folder = folder;
     if let Some(path) = &journal_path
         && write_journal(path, plan, &outcome, true)
@@ -2705,6 +2756,30 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 fn name_of_path(path: &Path) -> String {
     path.file_name()
         .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The temporary name a file or a folder is renamed aside to.
+fn aside_name(path: &Path) -> PathBuf {
+    path.with_file_name(format!(
+        "{}{ASIDE}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+/// The ending of `aside_name`.
+const ASIDE: &str = ".metalamp-tmp";
+
+fn in_the_way(tmp: &Path) -> String {
+    tr!(
+        format!(
+            "{} is in the way, left by a preparation cut short: kept as it was",
+            name_of_path(tmp)
+        ),
+        format!(
+            "мешает {}, оставшийся от прерванной подготовки: оставлено как было",
+            name_of_path(tmp)
+        )
+    )
 }
 
 fn taken_name() -> String {
@@ -2770,6 +2845,7 @@ fn write_journal(path: &Path, plan: &Plan, outcome: &Outcome, finished: bool) ->
         "to_folder": plan.new_folder,
         "new_folder": outcome.folder.as_ref().map(|(_, new)| new),
         "files": files,
+        "lyrics": outcome.lyrics,
         "extras": plan.extras,
         "errors": outcome.errors.iter().map(|(p, e)| serde_json::json!([p, e])).collect::<Vec<_>>(),
     });
@@ -3482,6 +3558,59 @@ mod tests {
         assert!(!tmp_left.iter().any(|n| n.to_lowercase().ends_with(".metalamp-tmp")), "{tmp_left:?}");
         assert_eq!(outcome.errors.len(), 1);
         assert!(outcome.moved.is_empty());
+    }
+
+    /// A track's `.lrc` is no other file and follows the track's new name;
+    /// a file under a temporary name, left by a run cut short, is no other
+    /// file either and is never written over.
+    #[test]
+    fn lyrics_follow_their_track_and_a_left_aside_file_is_kept() {
+        let dir = std::env::temp_dir().join(format!("metalamp_lyrics_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("01 a.mp3"), dir.join("02 b.mp3"));
+        for (path, bytes) in [
+            (&a, &b"a"[..]),
+            (&b, b"b"),
+            (&dir.join("01 a.lrc"), b"[00:01.00]a"),
+            (&dir.join("02 b.mp3.metalamp-tmp"), b"left"),
+            (&dir.join("a.cue"), b"cue"),
+        ] {
+            std::fs::write(path, bytes).unwrap();
+        }
+        let source = read(vec![a.clone(), b.clone()], &[]);
+        let names = |list: &[PathBuf]| -> Vec<String> {
+            list.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        };
+        let (extras, foreign) = (names(&source.extras), names(&source.foreign));
+        let plan = Plan {
+            folder: dir.clone(),
+            files: vec![
+                FilePlan {
+                    path: a.clone(),
+                    rename: Some(dir.join("01 - A.mp3")),
+                    ..FilePlan::default()
+                },
+                FilePlan {
+                    path: b.clone(),
+                    rename: Some(dir.join("02 - B.mp3")),
+                    ..FilePlan::default()
+                },
+            ],
+            ..Plan::default()
+        };
+        let outcome = apply(&plan, &Profile::default(), WriteTags::default(), None, &Progress::default());
+        let lrc = std::fs::read(dir.join("01 - A.lrc"));
+        let left = std::fs::read(dir.join("02 b.mp3.metalamp-tmp"));
+        let b_kept = b.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(extras, ["a.cue"]);
+        assert_eq!(foreign, ["02 b.mp3.metalamp-tmp"]);
+        assert_eq!(lrc.unwrap(), b"[00:01.00]a");
+        assert_eq!(outcome.lyrics.len(), 1);
+        assert_eq!(left.unwrap(), b"left");
+        assert!(b_kept);
+        assert_eq!(outcome.errors.len(), 1, "{:?}", outcome.errors);
     }
 
     /// Preparing an album with "Take off read-only" on writes a read-only
