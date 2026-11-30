@@ -41,7 +41,7 @@ use crate::audio::vis::Heard;
 use crate::palette;
 use crate::settings::Visual;
 use crate::ui::aurora::{self, Aurora};
-use crate::ui::beat::Beat;
+use crate::ui::beat::{Beat, level_at};
 use crate::ui::cloth::{self, Cloth};
 use crate::ui::fire::{self, Fire};
 use crate::ui::goniometer::Goniometer;
@@ -628,6 +628,7 @@ impl Visualizer {
             .enumerate()
             .map(|(i, line)| ((n - 1 - i) as f32 + moved, line))
             .chain(live.map(|line| (moved - 1.0, line)));
+        let mut previous: Option<&Vec<f32>> = None;
         for (age, line) in all {
             let depth = (age / (lines - 1).max(1) as f32).clamp(0.0, 1.0);
             let base = rect.bottom() - 1.0 - spacing * age;
@@ -661,12 +662,23 @@ impl Visualizer {
             painter.add(mesh);
             let fade = (1.0 - RIDGE_FAINTER * depth) * leaving;
             let left = cx - width / 2.0;
+            // The attack belongs to this pair of rows, so its highlight
+            // recedes with the peak when newer audio enters the history.
+            let attacks: Vec<f32> = previous.into_iter().flat_map(|older| {
+                line.iter().zip(older).map(|(now, then)| {
+                    ((now - then - 0.035) * 7.0).clamp(0.0, 1.0)
+                })
+            }).collect();
+            previous = Some(line);
             painter.add(Shape::line(
                 shown,
                 PathStroke::new_uv(1.2, move |_, p| {
                     let level = ((base - p.y) / tall.max(1.0)).clamp(0.0, 1.0).sqrt();
                     let place = ((p.x - left) / width).clamp(0.0, 1.0);
-                    colours.at(level.max(0.3), place).gamma_multiply(fade)
+                    let accent = level_at(&attacks, place) * (1.0 - 0.55 * depth);
+                    colours.at(level.max(0.3), place)
+                        .lerp_to_gamma(colours.peak(place), accent)
+                        .gamma_multiply(fade)
                 }),
             ));
         }

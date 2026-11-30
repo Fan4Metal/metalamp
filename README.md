@@ -243,7 +243,7 @@ The display right of the player shows the sound heard. A click on it goes on to 
 <summary>The visualizations and their colours</summary>
 
 - **Spectrum analyzer** with peaks that hold and fall: as bars, as LED segments, as a smooth curve, or mirrored about the middle line.
-- **Ridges**: the spectra of the last moments as lines one behind the other, as on the cover of "Unknown Pleasures".
+- **Ridges**. Recent spectra form a landscape like the cover of "Unknown Pleasures". A sharp rise lights the crest in its frequency band and the highlight recedes with the ridge.
 - **Strata**: a string per frequency band, the bass in front, held at a nut on the left and fanning out to the right; the loudness runs along them as vibrating swells, and the beats pluck them.
 - **Spectrogram**: the spectrum's history flowing left out of the spectrum heard now, drawn as bars with their peaks on the right; the columns heard on a beat are brighter.
 - **Synthwave**: a flight over a grid towards a striped sun, between mountains raised by the spectrum.
