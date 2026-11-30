@@ -1456,6 +1456,11 @@ pub struct Plan {
     /// `cover` was chosen for this album instead (`ThisAlbum::cover`).
     pub cover_auto: Option<PathBuf>,
     pub cover_chosen: bool,
+    /// Why the album's cover, as the tags get it, does not fit the preset
+    /// ("Replace those that do not fit"): there was nothing better, and
+    /// the tags were left with it unsaid (a 298×300 cover, the minimum
+    /// 500). None when it fits or the preset has no limits.
+    pub cover_unfit: Option<String>,
     /// The other files deleted or moved.
     pub extras: Vec<PathBuf>,
     /// Those the preset deals with, before the ones left this time.
@@ -1519,6 +1524,25 @@ fn fits(profile: &Profile, size: Option<(u32, u32)>, bytes: usize) -> bool {
             && w.max(h) <= profile.cover_max
             && bytes as u64 <= u64::from(profile.cover_kb) * 1024
     })
+}
+
+/// Why a cover does not `fits` the profile, in words; none when it does.
+/// "пикселей" in words: "пикс.:" before the colon of the table's line.
+fn unfit(profile: &Profile, (w, h): (u32, u32), bytes: usize) -> Option<String> {
+    let pixels = |n: u32| crate::i18n::ru_plural(u64::from(n), "пикселя", "пикселей", "пикселей");
+    if w.min(h) < profile.cover_min {
+        let min = profile.cover_min;
+        return Some(tr!(format!("smaller than {min} px"), format!("меньше {min} {}", pixels(min))));
+    }
+    if w.max(h) > profile.cover_max {
+        let max = profile.cover_max;
+        return Some(tr!(format!("larger than {max} px"), format!("больше {max} {}", pixels(max))));
+    }
+    if bytes as u64 > u64::from(profile.cover_kb) * 1024 {
+        let kb = profile.cover_kb;
+        return Some(tr!(format!("over {kb} KB"), format!("больше {kb} КБ")));
+    }
+    None
 }
 
 /// What `profile` would do to the album `source` read; `make` makes the
@@ -1918,6 +1942,10 @@ pub fn plan(
                 made,
             })
         });
+    let cover_unfit = cover
+        .as_ref()
+        .filter(|_| profile.tag_cover == TagCover::Fitting)
+        .and_then(|c| unfit(profile, c.made.size, c.made.data.len()));
     if touches_cover && cover.is_none() {
         warnings.push(
             tr!(
@@ -2306,6 +2334,7 @@ pub fn plan(
         cover,
         cover_auto,
         cover_chosen: chosen.is_some(),
+        cover_unfit,
         extras,
         extras_offered,
         extras_to: (profile.extras == Extras::Folder).then(|| as_file_name(&profile.extras_folder, &profile.replacements)),
@@ -3222,6 +3251,51 @@ mod tests {
 
     /// A picture chosen for the album: over the preset's order and the
     /// tags' cover that fits, into every tag and the cover's file.
+    /// A cover smaller than the preset's least, with nothing better about,
+    /// is said; a fitting one, or a preset without limits, says nothing.
+    #[test]
+    fn a_cover_that_does_not_fit_is_said() {
+        let jpeg_of = |w: u32, h: u32| {
+            let mut bytes = Vec::new();
+            image::DynamicImage::new_rgb8(w, h)
+                .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
+                .unwrap();
+            bytes
+        };
+        let source_of = |bytes: Vec<u8>| {
+            let mut one = file(r"Z:\A\01 - A.mp3", &[(Key::Title, "A"), (Key::Track, "01")], &[]);
+            if let Ok(tag) = &mut one.tag {
+                tag.cover = Some(bytes.clone());
+            }
+            let mut source = Source {
+                folder: PathBuf::from(r"Z:\A"),
+                one_place: true,
+                files: vec![one],
+                ..Default::default()
+            };
+            source.candidates = candidates(vec![(PathBuf::from(r"Z:\A\folder.jpg"), Arc::new(bytes))], &source.files);
+            source
+        };
+        let profile = Profile {
+            rename_files: false,
+            rename_folder: false,
+            ..Profile::default()
+        };
+        let unfit_of = |source: &Source, profile: &Profile| {
+            let mut make = |i: usize, side: Option<u32>| make_cover(&source.candidates[i].bytes, side);
+            plan(source, profile, &ThisAlbum::default(), &mut make).cover_unfit
+        };
+        let small = source_of(jpeg_of(298, 300));
+        let said = unfit_of(&small, &profile);
+        assert!(said.as_deref().is_some_and(|s| s.contains("500")), "{said:?}");
+        assert_eq!(unfit_of(&source_of(jpeg_of(600, 600)), &profile), None);
+        let missing = Profile {
+            tag_cover: TagCover::Missing,
+            ..profile.clone()
+        };
+        assert_eq!(unfit_of(&small, &missing), None);
+    }
+
     #[test]
     fn a_cover_chosen() {
         let jpeg_of = |side: u32| {

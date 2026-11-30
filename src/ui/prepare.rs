@@ -1124,10 +1124,6 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                 )),
                 None => rows.push(same(tr!("Folder", "Папка"), &folder)),
             }
-            if !plan.extras.is_empty() {
-                let names: Vec<String> = plan.extras.iter().map(|p| name_of(p)).collect();
-                rows.push(change(tr!("Other files", "Прочие файлы"), &names.join(", "), &extras_where(plan)));
-            }
             group(
                 ui,
                 tr!("Album", "Альбом"),
@@ -1138,6 +1134,7 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                 .color(palette::text_weak()),
                 rows,
                 |ui, w| {
+                    extras_row(ui, w, plan, kept);
                     cover_rows(
                         ui,
                         w,
@@ -1150,51 +1147,6 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                     )
                 },
             );
-
-            // The other files, each left where it is when unticked.
-            if !plan.extras_offered.is_empty() {
-                let title = tr!(
-                    format!(
-                        "Other files {}: {} of {}",
-                        extras_where(plan),
-                        plan.extras.len(),
-                        plan.extras_offered.len()
-                    ),
-                    format!(
-                        "Прочие файлы {}: {} из {}",
-                        extras_where(plan),
-                        plan.extras.len(),
-                        plan.extras_offered.len()
-                    )
-                );
-                egui::CollapsingHeader::new(RichText::new(title).color(palette::text()))
-                    .id_salt("prepare_extras")
-                    .show(ui, |ui| {
-                        for path in &plan.extras_offered {
-                            let mut on = !kept.contains(path);
-                            let name = if path.is_dir() {
-                                format!("{}\\", name_of(path))
-                            } else {
-                                name_of(path)
-                            };
-                            if ui
-                                .checkbox(&mut on, name)
-                                .on_hover_text(tr!(
-                                    "Unticked: left where it is this time",
-                                    "Без отметки — остаётся на месте в этот раз"
-                                ))
-                                .changed()
-                            {
-                                if on {
-                                    kept.retain(|k| k != path);
-                                } else {
-                                    kept.push(path.clone());
-                                }
-                            }
-                        }
-                    });
-                ui.add_space(4.0);
-            }
 
             // The files.
             let mut hidden = 0;
@@ -1281,6 +1233,83 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                 );
             }
         });
+}
+
+/// The other files' row of the album's group: their names, which unfold
+/// into a tick each (unticked, it is left where it is this time), and
+/// where they go. They were a row of the table and, under the group, a
+/// list of the same files to tick: twice.
+fn extras_row(ui: &mut Ui, w: [f32; 3], plan: &Plan, kept: &mut Vec<PathBuf>) {
+    if plan.extras_offered.is_empty() {
+        return;
+    }
+    let shown = |path: &PathBuf| {
+        if path.is_dir() {
+            format!("{}\\", name_of(path))
+        } else {
+            name_of(path)
+        }
+    };
+    let names: Vec<String> = plan.extras_offered.iter().map(shown).collect();
+    let (going, total) = (plan.extras.len(), plan.extras_offered.len());
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.allocate_ui_with_layout(vec2(w[0], 18.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_width(w[0]);
+            ui.add(
+                egui::Label::new(RichText::new(tr!("Other files", "Прочие файлы")).color(palette::text_weak()))
+                    .truncate(),
+            );
+        });
+        ui.allocate_ui_with_layout(vec2(w[1], 18.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(w[1]);
+            egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                egui::Id::new("prepare_extras"),
+                false,
+            )
+            .show_header(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(names.join(", ")).color(palette::text())).truncate())
+                    .on_hover_text(tr!(
+                        "Unfolded, each can be left where it is this time",
+                        "Разверните, чтобы оставить какие-то на месте в этот раз"
+                    ));
+            })
+            .body(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (path, name) in plan.extras_offered.iter().zip(&names) {
+                    let mut on = !kept.contains(path);
+                    if ui
+                        .checkbox(&mut on, RichText::new(name).color(palette::text()))
+                        .on_hover_text(tr!(
+                            "Unticked: left where it is this time",
+                            "Без отметки — остаётся на месте в этот раз"
+                        ))
+                        .changed()
+                    {
+                        if on {
+                            kept.retain(|k| k != path);
+                        } else {
+                            kept.push(path.clone());
+                        }
+                    }
+                }
+            });
+        });
+        ui.allocate_ui_with_layout(vec2(w[2], 18.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_width(w[2]);
+            let to = extras_where(plan);
+            let text = if going == 0 {
+                RichText::new(tr!("all stay where they are", "все остаются на месте")).color(palette::text_weak())
+            } else if going == total {
+                RichText::new(to).color(palette::accent())
+            } else {
+                RichText::new(tr!(format!("{to}: {going} of {total}"), format!("{to}: {going} из {total}")))
+                    .color(palette::accent())
+            };
+            ui.add(egui::Label::new(text).truncate());
+        });
+    });
 }
 
 /// What was done: a heading with a mark, a card of what each step did,
@@ -1797,7 +1826,18 @@ fn cover_rows(
                         format!("в теги ({n} из {total}): {made}")
                     ))
                 };
-                (thumbs.of_bytes(&ctx, &c.made.data), vec![plain(from), tags])
+                let mut lines = vec![plain(from), tags];
+                // Smaller (or larger) than the preset wants, with nothing
+                // better about: the tags were left with it unsaid.
+                if let Some(why) = &plan.cover_unfit {
+                    let text = if plan.cover_chosen {
+                        tr!(format!("not as the preset wants: {why}"), format!("не по пресету: {why}"))
+                    } else {
+                        tr!(format!("{why}: none better found"), format!("{why}: лучше не найдено"))
+                    };
+                    lines.push(RichText::new(text).color(palette::error()));
+                }
+                (thumbs.of_bytes(&ctx, &c.made.data), lines)
             }
             None => (Pic::None, vec![weak("—".to_owned())]),
         };
