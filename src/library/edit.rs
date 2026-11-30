@@ -355,10 +355,16 @@ impl TagPart {
             TagPart::People => tr!("Conductor, lyricist, remixer, producer…", "Дирижёр, автор текста, ремиксер, продюсер…"),
             TagPart::Release => tr!("Publisher, label, copyright, ISRC, catalogue number, release dates…", "Издатель, лейбл, копирайт, ISRC, каталожный номер, даты выпуска…"),
             TagPart::Music => tr!("BPM, key, mood, language, grouping…", "BPM, тональность, настроение, язык, группа…"),
-            TagPart::Encoder => tr!("Encoded by, encoder and its settings (TENC, TSSE)", "Кем закодировано, кодировщик и его настройки (TENC, TSSE)"),
+            TagPart::Encoder => tr!(
+                "Encoded by, encoder and its settings (TENC, TSSE), iTunes's gapless data (iTunSMPB, iTunPGAP)",
+                "Кем закодировано, кодировщик и его настройки (TENC, TSSE), данные iTunes для воспроизведения без пауз (iTunSMPB, iTunPGAP)"
+            ),
             TagPart::Links => tr!("URLs (W*** frames)", "Адреса URL (кадры W***)"),
             TagPart::Sorting => tr!("Sort orders of the titles and names", "Порядок сортировки названий и имён"),
-            TagPart::Other => tr!("Private frames, rippers' and players' own fields", "Служебные кадры, поля рипперов и плееров"),
+            TagPart::Other => tr!(
+                "Private frames, rippers' and players' own fields (iTunes's CD identifiers, iTunes_CDDB_IDs)",
+                "Служебные кадры, поля рипперов и плееров (идентификаторы диска iTunes, iTunes_CDDB_IDs)"
+            ),
         }
     }
 }
@@ -410,7 +416,10 @@ impl TagPart {
     pub fn more(self) -> Option<&'static str> {
         Some(match self {
             TagPart::Lyrics => tr!("synchronised lyrics (SYLT)", "синхронизированный текст (SYLT)"),
-            TagPart::ReplayGain => tr!("volume adjustment (RVA2)", "регулировка громкости (RVA2)"),
+            TagPart::ReplayGain => tr!(
+                "volume adjustment (RVA2), iTunes's Sound Check (iTunNORM)",
+                "регулировка громкости (RVA2), Sound Check iTunes (iTunNORM)"
+            ),
             TagPart::MusicBrainz => tr!("AcoustID, the file's identifier (UFID)", "AcoustID, идентификатор файла (UFID)"),
             TagPart::Rating => tr!("play counter (PCNT)", "счётчик воспроизведений (PCNT)"),
             TagPart::Links => tr!("one's own links (WXXX)", "свои ссылки (WXXX)"),
@@ -478,7 +487,13 @@ fn part_of_frame(frame: &Frame) -> Option<TagPart> {
     let id = frame.id_str();
     match id {
         "APIC" | "TLEN" | "TYER" | "TDAT" | "TIME" => return None,
-        "COMM" => return Some(TagPart::Comment),
+        "COMM" => {
+            let own = match frame {
+                Frame::Comment(f) => itunes_part(&f.description),
+                _ => None,
+            };
+            return Some(own.unwrap_or(TagPart::Comment));
+        }
         "USLT" | "SYLT" => return Some(TagPart::Lyrics),
         "POPM" | "PCNT" => return Some(TagPart::Rating),
         "UFID" => return Some(TagPart::MusicBrainz),
@@ -487,6 +502,9 @@ fn part_of_frame(frame: &Frame) -> Option<TagPart> {
         _ => {}
     }
     if let Frame::UserText(f) = frame {
+        if let Some(part) = itunes_part(&f.description) {
+            return Some(part);
+        }
         let description = f.description.to_uppercase();
         if description.starts_with("REPLAYGAIN") {
             return Some(TagPart::ReplayGain);
@@ -502,6 +520,22 @@ fn part_of_frame(frame: &Frame) -> Option<TagPart> {
     match ItemKey::from_key(TagType::Id3v2, id) {
         Some(key) => part_of_key(key),
         None => Some(TagPart::Other),
+    }
+}
+
+/// The part of iTunes's own data, which it writes as comments (COMM) with
+/// a description of its own, other programs sometimes as user text
+/// (TXXX): Sound Check's loudness is the ReplayGain's kind, the gapless
+/// figures the encoder's, the CD's identifiers a ripper's. As comments
+/// they were removed or kept with the user's own comment, shown as
+/// comments of figures.
+fn itunes_part(description: &str) -> Option<TagPart> {
+    let d = description.to_ascii_lowercase();
+    match d.as_str() {
+        "itunnorm" => Some(TagPart::ReplayGain),
+        "itunsmpb" | "itunpgap" => Some(TagPart::Encoder),
+        _ if d.starts_with("itunes_cddb") => Some(TagPart::Other),
+        _ => None,
     }
 }
 
@@ -531,6 +565,13 @@ fn frame_item(frame: &Frame, part: TagPart) -> Item {
         Frame::UserUrl(f) => (
             format!("WXXX:{}", f.description),
             None,
+            f.content.to_string(),
+        ),
+        // A comment with a description (iTunes's `iTunNORM`, a tagger's
+        // own) named by it too: several comments are told apart.
+        Frame::Comment(f) if !f.description.trim().is_empty() => (
+            format!("COMM:{}", f.description.trim()),
+            ItemKey::from_key(TagType::Id3v2, "COMM"),
             f.content.to_string(),
         ),
         _ => {
@@ -1874,6 +1915,43 @@ mod tests {
             bytes.extend_from_slice(&[0; 413]);
         }
         bytes
+    }
+
+    /// iTunes's comments are parts of their own, named by their
+    /// descriptions; a plain comment stays a comment.
+    #[test]
+    fn itunes_comments_are_parts_of_their_own() {
+        let comm = |description: &str, text: &str| {
+            [&[0u8][..], b"eng", description.as_bytes(), b"\0", text.as_bytes()].concat()
+        };
+        let bytes = mp3_with(&[
+            (b"COMM", comm("", "Hello")),
+            (b"COMM", comm("iTunNORM", "00001B92 00001BBE")),
+            (b"COMM", comm("iTunSMPB", "00000000 00000210")),
+            (b"COMM", comm("iTunPGAP", "0")),
+            (b"COMM", comm("iTunes_CDDB_IDs", "11++")),
+        ]);
+        let dir = std::env::temp_dir().join(format!("metalamp_itunes_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("itunes.mp3");
+        std::fs::write(&file, &bytes).unwrap();
+        let inspected = inspect(&file);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let parts: Vec<(String, TagPart)> = inspected
+            .unwrap()
+            .parts
+            .into_iter()
+            .map(|i| (i.code, i.part))
+            .collect();
+        for (code, part) in [
+            ("COMM", TagPart::Comment),
+            ("COMM:iTunNORM", TagPart::ReplayGain),
+            ("COMM:iTunSMPB", TagPart::Encoder),
+            ("COMM:iTunPGAP", TagPart::Encoder),
+            ("COMM:iTunes_CDDB_IDs", TagPart::Other),
+        ] {
+            assert!(parts.contains(&(code.to_owned(), part)), "{code}: {parts:?}");
+        }
     }
 
     /// An MP3 whose comments MusicMatch wrote (no language, `\0\0\0`; the

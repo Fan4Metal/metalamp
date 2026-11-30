@@ -945,6 +945,11 @@ fn removed_row(item: &Item) -> Row {
 /// text frame by its description.
 fn item_name(item: &Item) -> String {
     match (item.key, item.code.split_once(':')) {
+        // A comment by its description too (iTunes's `iTunSMPB`…): several
+        // were all "Comment", with figures for values.
+        (Some(key), Some(("COMM", description))) => {
+            format!("{} · {description}", super::info::field_name(key))
+        }
         (Some(key), _) => super::info::field_name(key),
         (None, Some(("TXXX" | "WXXX", description))) => description.to_owned(),
         (None, _) if item.part == TagPart::Pictures => tr!(
