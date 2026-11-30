@@ -3,7 +3,7 @@
 //! deletes one). Written as `playlist.m3u8` is (`Queue::m3u8`), read with
 //! `queue::m3u_paths`, so they open in other players too.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const FOLDER: &str = "playlists";
 const EXTENSION: &str = "m3u8";
@@ -53,25 +53,30 @@ fn file_name(name: &str) -> String {
     }
 }
 
-/// The names of the saved playlists, in natural order.
-pub fn list() -> Vec<String> {
-    let Some(dir) = folder() else {
-        return Vec::new();
-    };
+/// Display names and their actual files, in natural order.
+pub fn list() -> Vec<(String, PathBuf)> {
+    folder().map_or_else(Vec::new, |dir| list_in(&dir))
+}
+
+fn list_in(dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut names: Vec<String> = read
+    let mut entries: Vec<_> = read
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
             p.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+                && p.is_file()
         })
-        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .filter_map(|p| {
+            let name = p.file_stem()?.to_string_lossy().into_owned();
+            Some((name, p))
+        })
         .collect();
-    names.sort_by(|a, b| crate::format::natural_cmp(a, b));
-    names
+    entries.sort_by(|a, b| crate::format::natural_cmp(&a.0, &b.0));
+    entries
 }
 
 /// Saves `text` (an M3U8 list) under `name`, over one of that name.
@@ -85,23 +90,15 @@ pub fn save(name: &str, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
-/// The file of the playlist `name`.
-pub fn path(name: &str) -> Option<PathBuf> {
-    folder().map(|dir| dir.join(file_name(name)))
-}
-
-/// The tracks of the playlist `name`.
-pub fn load(name: &str) -> Option<Vec<PathBuf>> {
-    tracks_in(&path(name)?)
-}
-
-/// The tracks of the M3U or M3U8 file at `path` (a saved playlist or one
+/// The playable tracks of the M3U or M3U8 file at `path` (a saved playlist or one
 /// in the library's folders), relative paths from its folder.
-pub fn tracks_in(path: &std::path::Path) -> Option<Vec<PathBuf>> {
+pub fn tracks_in(path: &Path) -> Option<Vec<PathBuf>> {
     let bytes = std::fs::read(path).ok()?;
     let text = crate::queue::m3u_text(&bytes);
     let dir = path.parent()?;
-    Some(crate::queue::m3u_paths(&text, dir))
+    let mut paths = crate::queue::m3u_paths(&text, dir);
+    paths.retain(|p| crate::filetypes::is_audio(p));
+    Some(paths)
 }
 
 /// When the file at `path` was last written.
@@ -109,15 +106,21 @@ pub fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-pub fn delete(name: &str) {
-    if let Some(dir) = folder() {
-        let _ = std::fs::remove_file(dir.join(file_name(name)));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_files_keep_their_paths_and_count_only_audio() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/playlists");
+        let files = list_in(&dir);
+        let sample = dir.join("sample tone.wav");
+        for (name, count) in [(".mix", 1), ("mix", 2)] {
+            let (_, path) = files.iter().find(|(stem, _)| stem == name).unwrap();
+            assert_eq!(path, &dir.join(format!("{name}.m3u8")));
+            assert_eq!(tracks_in(path).unwrap(), vec![sample.clone(); count]);
+        }
+    }
 
     #[test]
     fn names_become_file_names() {

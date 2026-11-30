@@ -1010,28 +1010,20 @@ impl App {
                     }
                     self.playlist_view.list_playlists_again();
                 }
-                crate::ui::playlist::PlaylistAction::Open(name) => {
-                    if let Some(paths) = crate::playlists::load(&name) {
-                        let paths = paths
-                            .into_iter()
-                            .map(|p| self.library.path_as_known(p))
-                            .collect();
-                        self.player.play_paths(paths, 0);
-                    }
-                }
                 crate::ui::playlist::PlaylistAction::OpenFile(path) => {
                     // Only what plays, as a playlist opened from Explorer.
                     if let Some(paths) = crate::playlists::tracks_in(&path) {
                         let paths = paths
                             .into_iter()
-                            .filter(|p| crate::filetypes::is_audio(p))
                             .map(|p| self.library.path_as_known(p))
                             .collect();
                         self.player.play_paths(paths, 0);
                     }
                 }
-                crate::ui::playlist::PlaylistAction::Delete(name) => {
-                    crate::playlists::delete(&name);
+                crate::ui::playlist::PlaylistAction::Delete(path) => {
+                    if let Err(e) = std::fs::remove_file(&path) {
+                        log::warn!("cannot delete playlist {}: {e}", path.display());
+                    }
                     self.playlist_view.list_playlists_again();
                 }
                 crate::ui::playlist::PlaylistAction::Hide(path) => {
@@ -2851,15 +2843,8 @@ fn expand_playlists(files: Vec<PathBuf>) -> Vec<PathBuf> {
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         if ext == "m3u8" || ext == "m3u" {
-            if let Ok(bytes) = std::fs::read(&f) {
-                let text = crate::queue::m3u_text(&bytes);
-                let folder = f.parent().map(PathBuf::from).unwrap_or_default();
-                // Only what plays: not a playlist in a playlist, nor a folder.
-                out.extend(
-                    crate::queue::m3u_paths(&text, &folder)
-                        .into_iter()
-                        .filter(|p| crate::filetypes::is_audio(p)),
-                );
+            if let Some(paths) = crate::playlists::tracks_in(&f) {
+                out.extend(paths);
             }
         } else if crate::filetypes::is_audio(&f) {
             out.push(f);

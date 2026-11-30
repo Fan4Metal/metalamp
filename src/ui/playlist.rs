@@ -195,14 +195,13 @@ pub enum PlaylistAction {
     /// Save the list under a name; open (and play) a saved one; delete
     /// one; save the list to a file of one's choice.
     SaveAs(String),
-    Open(String),
-    /// Open (and play) a playlist of the library's folders, by its file.
+    /// Open a saved or library playlist by its listed path.
     OpenFile(std::path::PathBuf),
     /// Take a playlist of the library's folders out of the section (the
     /// file stays), or put back all those taken out.
     Hide(std::path::PathBuf),
     ShowHidden,
-    Delete(String),
+    Delete(std::path::PathBuf),
     Export,
     /// The lyrics' menu: the lyrics looked for again this way.
     Lyrics(crate::lyrics::How),
@@ -360,13 +359,12 @@ pub fn show(
     } = under;
     let mut actions = Vec::new();
     if pv.saved_at.is_none_or(|at| at.elapsed() >= SAVED_FOR) {
-        let own = crate::playlists::list().into_iter().filter_map(|name| {
-            let path = crate::playlists::path(&name)?;
-            Some(Listed {
+        let own = crate::playlists::list().into_iter().map(|(name, path)| {
+            Listed {
                 name,
                 path,
                 own: true,
-            })
+            }
         });
         let found = library
             .playlists
@@ -1308,7 +1306,7 @@ fn playlist_rows(ui: &mut Ui, pv: &PlaylistView, actions: &mut Vec<PlaylistActio
                     };
                     if delete.on_hover_text(tip).clicked() {
                         actions.push(if listed.own {
-                            PlaylistAction::Delete(name.clone())
+                            PlaylistAction::Delete(listed.path.clone())
                         } else {
                             PlaylistAction::Hide(listed.path.clone())
                         });
@@ -1332,11 +1330,7 @@ fn playlist_rows(ui: &mut Ui, pv: &PlaylistView, actions: &mut Vec<PlaylistActio
                     )
                 };
                 if resp.on_hover_text(tip).clicked() {
-                    actions.push(if listed.own {
-                        PlaylistAction::Open(name.clone())
-                    } else {
-                        PlaylistAction::OpenFile(listed.path.clone())
-                    });
+                    actions.push(PlaylistAction::OpenFile(listed.path.clone()));
                     opened = true;
                 }
             }
