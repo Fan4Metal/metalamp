@@ -1334,6 +1334,14 @@ fn year_only(year: &str) -> String {
 /// `text` as a file's or folder's name: the letters Windows refuses made
 /// others (`:` a dash), spaces run together, dots and spaces at the end
 /// dropped; a device's name (CON, NUL…) followed by "_".
+/// A path's length as Windows counts it, in UTF-16 units: `OsStr::len` is
+/// the bytes of its WTF-8 form, so a Cyrillic letter counted twice and a
+/// path of 130 letters was said to be past 259.
+fn path_length(path: &Path) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().count()
+}
+
 pub fn as_file_name(text: &str, replacements: &[Replacement]) -> String {
     let mut text = text.to_owned();
     for r in replacements.iter().filter(|r| !r.from.is_empty()) {
@@ -2101,8 +2109,8 @@ pub fn plan(
     }
     if clashes > 0 {
         warnings.push(tr!(
-            format!("{clashes} files would get a name another file has: they keep theirs."),
-            format!("{clashes} файл(ов) получили бы имя, которое уже занято: их имена не меняются.")
+            format!("Files that would get a name another file has: {clashes}; they keep theirs."),
+            format!("Файлов, которым досталось бы уже занятое имя: {clashes}; их имена не меняются.")
         ));
     }
     let unnamed = files.iter().filter(|f| !f.unnamed.is_empty()).count();
@@ -2115,11 +2123,11 @@ pub fn plan(
         }
         warnings.push(tr!(
             format!(
-                "{unnamed} files keep their names: the template needs {}, and they lack it.",
+                "Files that keep their names: {unnamed}; the template needs {}, and they lack it.",
                 quoted(&lacking)
             ),
             format!(
-                "{unnamed} файл(ов) не переименовываются: шаблону нужны поля {}, а они пустые.",
+                "Файлов, которые не переименовываются: {unnamed}; шаблону нужны поля {}, а они пустые.",
                 quoted(&lacking)
             )
         ));
@@ -2211,6 +2219,20 @@ pub fn plan(
     let extras_offered: Vec<PathBuf> = match profile.extras {
         Extras::Keep => Vec::new(),
         Extras::Delete => source.extras.clone(),
+        // No name left for the subfolder: it would be the album's folder,
+        // and every file an error ("its new name is another file's").
+        Extras::Folder if as_file_name(&profile.extras_folder, &profile.replacements).is_empty() => {
+            if !source.extras.is_empty() {
+                warnings.push(
+                    tr!(
+                        "The other files stay where they are: the subfolder has no name.",
+                        "Прочие файлы остаются на месте: у подпапки нет имени."
+                    )
+                    .to_owned(),
+                );
+            }
+            Vec::new()
+        }
         Extras::Folder => {
             let into = folded(&source.folder.join(as_file_name(&profile.extras_folder, &profile.replacements)));
             source
@@ -2234,16 +2256,16 @@ pub fn plan(
     let skipped = files.iter().filter(|f| f.skip.is_some()).count();
     if skipped > 0 {
         warnings.push(tr!(
-            format!("{skipped} files' tags are not written (the reason is by each)."),
-            format!("Теги {skipped} файл(ов) не записываются (причина указана у файла).")
+            format!("Files whose tags are not written: {skipped} (the reason is by each)."),
+            format!("Файлов, теги которых не записываются: {skipped} (причина указана у файла).")
         ));
     }
     for need in &profile.required {
         let lacking = files.iter().filter(|f| f.missing.contains(need)).count();
         if lacking > 0 {
             warnings.push(tr!(
-                format!("No {} in {lacking} files.", need.label().to_lowercase()),
-                format!("Нет поля «{}» в {lacking} файл(ах).", need.label())
+                format!("Files without the {}: {lacking}.", need.label().to_lowercase()),
+                format!("Файлов без поля «{}»: {lacking}.", need.label())
             ));
         }
     }
@@ -2258,13 +2280,16 @@ pub fn plan(
                 None => path.clone(),
             }
         })
-        .map(|p| p.as_os_str().len())
+        .map(|p| path_length(&p))
         .max()
         .unwrap_or(0);
     if longest > 259 {
         warnings.push(tr!(
             format!("A path would be {longest} characters long, more than Windows' 259."),
-            format!("Путь получился бы длиной {longest} символов, больше 259 по правилам Windows.")
+            format!(
+                "Путь получился бы длиной {longest} {}, больше 259 по правилам Windows.",
+                crate::i18n::ru_plural(longest as u64, "символ", "символа", "символов")
+            )
         ));
     }
 
@@ -3273,6 +3298,35 @@ mod tests {
     }
 
     #[test]
+    fn a_subfolder_without_a_name_moves_nothing() {
+        let source = Source {
+            folder: PathBuf::from(r"Z:\A"),
+            one_place: true,
+            files: vec![file(r"Z:\A\01 - A.mp3", &[(Key::Title, "A"), (Key::Track, "01")], &[])],
+            extras: vec![PathBuf::from(r"Z:\A\a.cue")],
+            ..Default::default()
+        };
+        // Empty, or nothing but letters the names lose.
+        for name in ["", " ", "?*"] {
+            let profile = Profile {
+                extras: Extras::Folder,
+                extras_folder: name.to_owned(),
+                ..Profile::default()
+            };
+            let plan = plan(&source, &profile, &ThisAlbum::default(), &mut no_cover);
+            assert!(plan.extras.is_empty(), "{name:?}");
+            assert!(!plan.warnings.is_empty(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_measured_as_windows_counts_it() {
+        let path = PathBuf::from(r"D:\Музыка\Ария");
+        assert_eq!(path_length(&path), 14);
+        assert!(path.as_os_str().len() > 14);
+    }
+
+    #[test]
     fn a_name_kept_is_not_taken() {
         // a to "01 - B" (b's name), b to "01 - C" (c's), c staying: b keeps
         // its name, so a must keep its own too.
@@ -3316,7 +3370,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(left_a.unwrap(), b"a");
         assert_eq!(left_b.unwrap(), b"b");
-        assert_eq!(tmp_left.len(), 2, "{tmp_left:?}");
+        // No name of ours left; not a count of the folder's files: once it
+        // held an antivirus's copy for a moment, "A.MP3.METALAMP-TMP.tmp".
+        assert!(!tmp_left.iter().any(|n| n.to_lowercase().ends_with(".metalamp-tmp")), "{tmp_left:?}");
         assert_eq!(outcome.errors.len(), 1);
         assert!(outcome.moved.is_empty());
     }
