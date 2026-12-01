@@ -436,7 +436,7 @@ On the **Keyboard shortcuts** page of the settings window each action of the pla
 
 ## Update check and privacy
 
-The update check is optional and off by default. With **Check at start-up** enabled on the Updates page of the settings window, the program asks the GitHub Releases API (`api.github.com`) for the latest release at most once a day; **Check now** in the same window asks at once. The request carries nothing but the program version in its `User-Agent` header, and nothing is downloaded or installed: when a newer release exists, a button with its version appears in the title row and opens the release page in the browser. Otherwise the program does not access the network.
+The update check is optional. The installer offers it as a task, selected for a first installation; the portable copy has it off by default; **Check at start-up** on the Updates page of the settings window turns it on or off at any time. When it is on, the program asks the GitHub Releases API (`api.github.com`) for the latest release at most once a day; **Check now** in the same window asks at once. The request carries nothing but the program version in its `User-Agent` header, and nothing is downloaded at this stage. When a newer release exists, a button with its version appears in the title row; its menu opens the release page in the browser and, in an installed copy, installs the update (also offered on the Updates page): the installer is downloaded from the release into the temporary folder, its size and SHA-256 are checked against the release, then the program closes, the installer runs with its progress window only, keeping the choices of the previous installation, and the program starts again. A portable copy offers the release page only. Otherwise the program does not access the network.
 
 ## Building
 
@@ -469,7 +469,7 @@ python tools/make_release.py --install    # then a silent installation over the 
 <details>
 <summary>The release procedure</summary>
 
-The script writes the files to `dist` and takes the version from `Cargo.toml`. The installer script is `tools/setup.iss`; `metalamp.exe --export-icon <file.ico>` writes the installer icon, and `metalamp.exe --register` / `--unregister` register the file types for the current user (the installer runs them).
+The script writes the files to `dist` and takes the version from `Cargo.toml`. The installer script is `tools/setup.iss`; `metalamp.exe --export-icon <file.ico>` writes the installer icon, and `metalamp.exe --register` / `--unregister` register the file types for the current user, `--updates on` / `--updates off` turn the update check at start-up on or off (the installer runs them).
 
 Releases on GitHub are built by the **Release** workflow (`.github/workflows/release.yml`). After the version in `Cargo.toml` is updated and committed, pushing a matching tag publishes a release with the installer and the portable archive:
 

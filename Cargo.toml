@@ -45,7 +45,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",            # GetUserDefaultUILanguage (i18n), WideCharToMultiByte (ID3v1)
-    "Win32_Networking_WinHttp",       # the update check
+    "Win32_Networking_WinHttp",       # the update check and its download
+    "Win32_Security_Cryptography",    # BCrypt SHA-256: the downloaded installer checked
     "Win32_System_Console",           # AttachConsole for the command line modes
     "Win32_Graphics_Gdi",             # WNDCLASSW (one instance)
     "Win32_Security",                 # CreateMutexW's attributes (one instance)

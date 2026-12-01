@@ -1625,6 +1625,22 @@ impl App {
         self.place_changed.get_or_insert_with(Instant::now);
     }
 
+    /// The update's installer, downloaded and checked: started, and the
+    /// program ends for it as `close_now` ends it (also from the tray); the
+    /// installer starts it again (`/relaunch=1`, tools/setup.iss).
+    fn install_update(&mut self) {
+        match self.updates.launch_installer() {
+            Ok(()) => self.close_now(),
+            Err(e) => {
+                log::warn!("{e}");
+                win::error_box(
+                    crate::APP_NAME,
+                    &tr!(format!("The update could not be installed.\n\n{e}"), format!("Не удалось установить обновление.\n\n{e}")),
+                );
+            }
+        }
+    }
+
     /// Closed while minimized or hidden: eframe acts on a close only in a
     /// frame it paints, so what `on_exit` does is done here and the
     /// process ends.
@@ -2083,7 +2099,6 @@ impl App {
     fn title_row(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let icon = crate::ui::app_icon(&ctx, 18.0, &mut self.title_icon);
-        let update = self.updates.newer().map(str::to_owned);
         let maximized = frameless::is_maximized(&ctx);
         let title = self.window_title();
         let can_maximize = self.settings.shape() != Shape::Player;
@@ -2103,7 +2118,7 @@ impl App {
             maximized,
             can_maximize,
             &icon,
-            update.as_deref(),
+            &mut self.updates,
             ticks,
         );
         match shown {
@@ -2190,6 +2205,9 @@ impl eframe::App for App {
             self.settings.keep_for_the_end();
         }
         self.updates.poll();
+        if self.updates.take_install_request() {
+            self.install_update();
+        }
         self.follow_id3v1_code_page(ctx);
         self.poll_scan();
         self.follow_folders(ctx);

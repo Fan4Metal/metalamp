@@ -174,36 +174,76 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Respon
     response
 }
 
-/// A newer release: its version with a download arrow in the link colour;
-/// a click opens its release page. Shown in the title row, before the
-/// window's buttons, only while `Updates::newer` is `Some`.
-pub fn update_button(ui: &mut Ui, tag: &str) -> Response {
-    let version = crate::update::version_of(tag);
+/// A newer release: its version with a download arrow in the link colour,
+/// and the share received while its installer downloads. A click opens its
+/// menu: install it (the installed copy only; `Updates::can_install`), stop
+/// the download, open the release page. Shown only while `Updates::newer`
+/// is `Some`.
+pub fn update_button(ui: &mut Ui, updates: &mut crate::update::Updates) {
+    let Some(tag) = updates.newer().map(str::to_owned) else { return };
+    let version = crate::update::version_of(&tag).to_owned();
+    let progress = updates.progress();
+    let text = match progress {
+        Some(p) => format!("{version} · {:.0}%", p * 100.0),
+        None => version.clone(),
+    };
     let id = ui.id().with("update_icon");
-    let resp = egui::Button::new((
-        egui::Atom::custom(id, egui::Vec2::splat(icons::SIZE)),
-        version,
-    ))
-    .atom_ui(ui);
-    let response = resp.response.clone().on_hover_text(tr!(
-        format!("Version {version} is available: open its release page"),
-        format!("Доступна версия {version}: открыть страницу выпуска")
-    ));
+    let resp = egui::Button::new((egui::Atom::custom(id, egui::Vec2::splat(icons::SIZE)), text)).atom_ui(ui);
+    let tip = if progress.is_some() {
+        tr!(format!("Downloading version {version}"), format!("Загружается версия {version}"))
+    } else if updates.can_install() {
+        tr!(format!("Version {version} is available: install it or open its release page"), format!("Доступна версия {version}: установить или открыть страницу выпуска"))
+    } else {
+        tr!(format!("Version {version} is available: open its release page"), format!("Доступна версия {version}: открыть страницу выпуска"))
+    };
+    let response = resp.response.clone().on_hover_text(tip);
     if let Some(rect) = resp.rect(id) {
-        let (link, fill) = (
-            ui.visuals().hyperlink_color,
-            ui.style().interact(&response).weak_bg_fill,
-        );
-        icons::paint(
-            ui.painter(),
-            Icon::Download,
-            rect.center(),
-            icons::SIZE,
-            link,
-            fill,
-        );
+        let (link, fill) = (ui.visuals().hyperlink_color, ui.style().interact(&response).weak_bg_fill);
+        icons::paint(ui.painter(), Icon::Download, rect.center(), icons::SIZE, link, fill);
     }
-    response
+    egui::Popup::menu(&response).show(|ui| {
+        update_actions(ui, updates, &version);
+        if ui.button(tr!("Open the release page", "Открыть страницу выпуска")).clicked() {
+            let url = crate::update::release_url(&tag);
+            if !crate::win::shell_open(&url) {
+                log::warn!("could not open {url}");
+            }
+        }
+    });
+}
+
+/// Installing the newer release `version`, for the update button's menu
+/// and About: install, the download's progress and its cancel, a failed
+/// download and its retry. Nothing unless `Updates::can_install`.
+pub fn update_actions(ui: &mut Ui, updates: &mut crate::update::Updates, version: &str) {
+    if !updates.can_install() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    if let Some(p) = updates.progress() {
+        ui.add(egui::ProgressBar::new(p).desired_width(220.0).show_percentage());
+        if ui.button(tr!("Cancel the download", "Отменить загрузку")).clicked() {
+            updates.cancel_download();
+        }
+        return;
+    }
+    let label = if updates.ready() {
+        tr!(format!("Install version {version} now"), format!("Установить версию {version} сейчас"))
+    } else if updates.download_error().is_some() {
+        tr!(format!("Try installing version {version} again"), format!("Повторить установку версии {version}"))
+    } else {
+        tr!(format!("Install version {version}"), format!("Установить версию {version}"))
+    };
+    let install = ui.button(label).on_hover_text(tr!(
+        "Downloads the installer, closes MetalAMP, installs the update and starts MetalAMP again",
+        "Скачивает установщик, закрывает MetalAMP, устанавливает обновление и снова запускает MetalAMP"
+    ));
+    if install.clicked() {
+        updates.start_download(&ctx);
+    }
+    if let Some(e) = updates.download_error() {
+        ui.colored_label(ui.visuals().error_fg_color, tr!("The download failed", "Не удалось загрузить")).on_hover_text(e);
+    }
 }
 
 /// The size of a modal of `wanted` points, cut to the window less

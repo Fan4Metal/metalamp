@@ -113,6 +113,23 @@ fn main() -> eframe::Result {
                 }
                 return Ok(());
             }
+            Some("--updates") => {
+                // The installer's task: the update check at start-up on or
+                // off, as the settings' checkbox sets it (tools/setup.iss).
+                let on = match args.next().as_ref().and_then(|a| a.to_str()) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => {
+                        win::attach_parent_console();
+                        eprintln!("--updates needs on or off");
+                        std::process::exit(2);
+                    }
+                };
+                let mut stored = settings::Settings::load();
+                stored.check_updates = on;
+                stored.save();
+                return Ok(());
+            }
             // COM starts the player so for Explorer's files, which come
             // through the drop target (`drop_target`) once it is up.
             Some("-Embedding" | "/Embedding") => drop_target::started_by_com(),
@@ -128,6 +145,9 @@ fn main() -> eframe::Result {
                 println!("metalamp --version | --help | --export-icon FILE.ico");
                 println!(
                     "metalamp --register | --unregister   (the file types, for the installer)"
+                );
+                println!(
+                    "metalamp --updates on|off   (the update check at start-up, for the installer)"
                 );
                 println!(
                     "metalamp --bench scan FOLDER... | --bench gapless FILE... | --bench loudness FILE..."

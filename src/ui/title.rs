@@ -49,16 +49,16 @@ pub struct Ticks {
     pub tray_only: bool,
 }
 
-/// `update` is the tag of a newer release, shown as a button left of
-/// the window's own; without `can_maximize` (the player alone) maximise is
-/// greyed and a double click does nothing.
+/// A newer release in `updates` is shown as a button left of the
+/// window's own, with its menu; without `can_maximize` (the player alone)
+/// maximise is greyed and a double click does nothing.
 pub fn row(
     ui: &mut Ui,
     title: &str,
     maximized: bool,
     can_maximize: bool,
     icon: &TextureHandle,
-    update: Option<&str>,
+    updates: &mut crate::update::Updates,
     ticks: Ticks,
 ) -> Option<TitleCmd> {
     let rect = ui.max_rect();
@@ -204,7 +204,7 @@ pub fn row(
     }
 
     // The update button, if any, before the window's own.
-    if let Some(tag) = update {
+    if updates.newer().is_some() {
         let r = Rect::from_min_max(
             pos2(right - 200.0, rect.top()),
             pos2(right - 6.0, rect.bottom()),
@@ -214,9 +214,7 @@ pub fn row(
                 .max_rect(r)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
-        if super::update_button(&mut child, tag).clicked() {
-            crate::win::shell_open(crate::update::release_url(tag));
-        }
+        super::update_button(&mut child, updates);
         right = child.min_rect().left() - 8.0;
     }
 
