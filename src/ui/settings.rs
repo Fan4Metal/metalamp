@@ -3761,8 +3761,8 @@ fn updates_page(ui: &mut Ui, updates: &mut Updates) {
         |ui| {
             ui.add_space(8.0);
             ui.label(RichText::new(tr!(
-                "Only api.github.com is asked, with the program's version in the request; nothing is downloaded or installed. A newer version shows a button in the title row that opens its release page.",
-                "Запрос уходит только к api.github.com и содержит лишь версию программы; ничего не скачивается и не устанавливается. О новой версии сообщает кнопка в строке заголовка, открывающая страницу выпуска."
+                "Only api.github.com is asked, with the program's version in the request; nothing is downloaded until an update is installed. A newer version shows a button in the title row; its menu installs it or opens its release page.",
+                "Запрос уходит только к api.github.com и содержит лишь версию программы; ничего не скачивается, пока не выбрана установка обновления. О новой версии сообщает кнопка в строке заголовка; её меню устанавливает её или открывает страницу выпуска."
             )).color(palette::text_weak()));
             ui.add_space(8.0);
         },
