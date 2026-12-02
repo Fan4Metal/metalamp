@@ -91,6 +91,9 @@ pub struct NowPlaying<'a> {
     pub channels: u8,
     pub position_ms: u64,
     pub duration_ms: u64,
+    /// A click or a drag on the seek bar seeks (not in what the external
+    /// input plays: its program is controlled in its own window).
+    pub seekable: bool,
     /// The time shown counts down to the end.
     pub remaining: bool,
     pub volume: u8,
@@ -1052,7 +1055,7 @@ pub(super) fn seek_bar(
     );
     let target = resp
         .interact_pointer_pos()
-        .filter(|_| duration > 0)
+        .filter(|_| duration > 0 && now.seekable)
         .map(|p| {
             let share = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
             (share as f64 * duration as f64) as u64
@@ -1075,7 +1078,7 @@ pub(super) fn seek_bar(
         2.0,
         palette::accent(),
     );
-    if duration > 0 && (resp.hovered() || resp.dragged()) {
+    if duration > 0 && now.seekable && (resp.hovered() || resp.dragged()) {
         painter.circle_filled(pos2(x_at, line_r.center().y), 6.0, palette::text_bright());
     }
     if (resp.drag_stopped() || (resp.clicked() && !resp.dragged()))
@@ -1083,7 +1086,7 @@ pub(super) fn seek_bar(
     {
         cmds.push(BarCmd::Seek(ms));
     }
-    if let Some(p) = resp.hover_pos().filter(|_| duration > 0) {
+    if let Some(p) = resp.hover_pos().filter(|_| duration > 0 && now.seekable) {
         let share = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
         resp.on_hover_text_at_pointer(format::time((share as f64 * duration as f64) as u64));
     }

@@ -923,6 +923,7 @@ impl App {
             channels,
             position_ms: self.player.position_ms(),
             duration_ms: self.player.duration_ms(),
+            seekable: self.player.live.is_none(),
             remaining: self.settings.time_remaining,
             volume: self.player.volume,
             mute: self.player.mute,

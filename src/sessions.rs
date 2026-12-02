@@ -56,6 +56,33 @@ pub struct Playing {
     /// Changes with what is shown (the title, the cover), so a texture is
     /// made once for each.
     pub revision: u64,
+    /// Where in the track it is and how long it is, when the program
+    /// tells.
+    pub timeline: Option<Timeline>,
+}
+
+/// A track's place as its program told it: programs tell it when it
+/// changes (a new track, a seek, a pause; Yandex Music's was 20 s old
+/// while it played), and the time since is added while it plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Timeline {
+    pub position_ms: u64,
+    pub length_ms: u64,
+    /// When the position was told.
+    pub told: Instant,
+    pub playing: bool,
+}
+
+impl Timeline {
+    /// The position now.
+    pub fn now_ms(&self) -> u64 {
+        let gone = if self.playing {
+            self.told.elapsed().as_millis() as u64
+        } else {
+            0
+        };
+        (self.position_ms + gone).min(self.length_ms)
+    }
 }
 
 /// Reads the sessions while it lives.
@@ -83,6 +110,15 @@ impl Watcher {
             shared,
             _stop: stop,
         }
+    }
+
+    /// Where in its track it is, if the program tells.
+    pub fn timeline(&self) -> Option<Timeline> {
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
+            .timeline
     }
 
     /// What plays now, if a program tells.
@@ -119,7 +155,11 @@ fn run(
         let found = manager
             .as_ref()
             .and_then(|m| look.choose(m, input).ok().flatten())
-            .and_then(|(session, app)| read(&session).ok().map(|r| (app, r)));
+            .and_then(|(session, app)| read(&session).ok().map(|r| (session, app, r)));
+        let (session, found) = match found {
+            Some((session, app, r)) => (Some(session), Some((app, r))),
+            None => (None, None),
+        };
         match found {
             Some((app, (title, artist, album, thumbnail))) if !title.trim().is_empty() => {
                 let key = (app.clone(), title.clone(), artist.clone(), album.clone());
@@ -131,6 +171,14 @@ fn run(
                     .is_none_or(|p| p.cover.is_none());
                 if new {
                     cover_tries = 0;
+                }
+                let timeline = session.as_ref().and_then(timeline_of);
+                if !new
+                    && let Some(p) = shared.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                    && p.timeline != timeline
+                {
+                    p.timeline = timeline;
+                    ctx.request_repaint();
                 }
                 if new || (missing && cover_tries < COVER_TRIES) {
                     cover_tries += 1;
@@ -147,6 +195,7 @@ fn run(
                             album,
                             cover,
                             revision,
+                            timeline,
                         });
                         ctx.request_repaint();
                     }
@@ -181,6 +230,41 @@ fn read(
         p.Thumbnail().ok(),
     ))
 }
+
+/// Where in its track `session` is, when it tells (a length).
+fn timeline_of(session: &Session) -> Option<Timeline> {
+    let t = session.GetTimelineProperties().ok()?;
+    let start = t.StartTime().ok()?.Duration;
+    let end = t.EndTime().ok()?.Duration;
+    let position = t.Position().ok()?.Duration;
+    if end <= start {
+        return None;
+    }
+    let ms = |d: i64| (d.max(0) / 10_000) as u64;
+    // Told at a time of Windows' (100 ns since 1601, UTC): how long ago.
+    let ago = t.LastUpdatedTime().ok().map_or(0, |d| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |n| (n.as_nanos() / 100) as i64 + UNIX_IN_WINDOWS);
+        now.saturating_sub(d.UniversalTime).max(0)
+    });
+    let told = Instant::now()
+        .checked_sub(Duration::from_nanos(ago as u64 * 100))
+        .unwrap_or_else(Instant::now);
+    let playing = session
+        .GetPlaybackInfo()
+        .and_then(|i| i.PlaybackStatus())
+        .is_ok_and(|s| s == Status::Playing);
+    Some(Timeline {
+        position_ms: ms(position - start),
+        length_ms: ms(end - start),
+        told,
+        playing,
+    })
+}
+
+/// 1970-01-01 in Windows' time: 100 ns since 1601.
+const UNIX_IN_WINDOWS: i64 = 116_444_736_000_000_000;
 
 /// The cover a session gives, decoded (a JPEG or PNG; a program's bytes,
 /// under `guard::catch` as a file's).
@@ -363,6 +447,31 @@ mod tests {
         assert!(is_own("C:\\Program Files\\MetalAMP\\metalamp.exe"));
     }
 
+    /// The position told goes on while the track plays, not past its end,
+    /// and stands while it is paused.
+    #[test]
+    fn a_timeline_goes_on_while_playing() {
+        let told = Instant::now() - Duration::from_secs(20);
+        let playing = Timeline {
+            position_ms: 227_073,
+            length_ms: 252_215,
+            told,
+            playing: true,
+        };
+        let now = playing.now_ms();
+        assert!((247_073..=247_573).contains(&now), "{now}");
+        let near_end = Timeline {
+            position_ms: 250_000,
+            ..playing
+        };
+        assert_eq!(near_end.now_ms(), 252_215);
+        let paused = Timeline {
+            playing: false,
+            ..playing
+        };
+        assert_eq!(paused.now_ms(), 227_073);
+    }
+
     /// `cargo test media_sessions_now -- --ignored --nocapture`: the media
     /// sessions Windows knows, what each plays, the programs playing into
     /// VB-Audio's cable and the session chosen for it.
@@ -377,6 +486,23 @@ mod tests {
             let (title, artist, album, thumbnail) = read(&session).unwrap();
             let cover = thumbnail.as_ref().and_then(cover_of).map(|c| c.size);
             println!("{app}: {status:?} {artist} - {title} ({album}), cover {cover:?}");
+            // The timeline, in 100 ns; when it was told, against now.
+            if let Ok(t) = session.GetTimelineProperties() {
+                let ms = |r: Result<windows::Foundation::TimeSpan>| r.map_or(-1, |s| s.Duration / 10_000);
+                let told = t.LastUpdatedTime().map_or(0, |d| d.UniversalTime);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos() as i64 / 100 + UNIX_IN_WINDOWS);
+                println!(
+                    "  timeline: start {} ms, end {} ms, position {} ms, told {} ms ago",
+                    ms(t.StartTime()),
+                    ms(t.EndTime()),
+                    ms(t.Position()),
+                    (now - told) / 10_000
+                );
+            }
+            let read = timeline_of(&session).map(|t| (t.now_ms(), t.length_ms, t.playing));
+            println!("  as shown: (now ms, length ms, playing) {read:?}");
         }
         let current = manager.GetCurrentSession().and_then(|s| s.SourceAppUserModelId());
         println!("current: {current:?}");

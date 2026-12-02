@@ -451,8 +451,20 @@ impl Player {
         self.seek(at.max(0) as u64);
     }
 
+    /// The position in the track heard; for the external input, in the
+    /// track its program plays when it tells (`sessions::Timeline`), else
+    /// the time since it started.
     pub fn position_ms(&self) -> u64 {
-        self.engine.position_ms()
+        match self.live_timeline() {
+            Some(t) => t.now_ms(),
+            None => self.engine.position_ms(),
+        }
+    }
+
+    /// The external input's program's timeline, while it plays and tells.
+    fn live_timeline(&self) -> Option<crate::sessions::Timeline> {
+        self.live.as_ref()?;
+        self.sessions.as_ref()?.timeline()
     }
 
     /// Where playing is to be taken up from at the next start: the
@@ -496,7 +508,10 @@ impl Player {
     }
 
     pub fn duration_ms(&self) -> u64 {
-        self.engine.duration_ms()
+        match self.live_timeline() {
+            Some(t) => t.length_ms,
+            None => self.engine.duration_ms(),
+        }
     }
 
     /// Closes the files the engine decodes while their tags are written.
