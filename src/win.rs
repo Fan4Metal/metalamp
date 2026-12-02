@@ -845,8 +845,9 @@ pub enum Via {
 pub enum Hooked {
     /// A media key and the way it came.
     Media(MediaKey, Via),
-    /// A volume key pressed (`volume_keys.rs`).
-    Volume(VolumeKey),
+    /// A volume key and the way it came: the hook's key (`volume_keys.rs`)
+    /// or the window's `WM_APPCOMMAND`; one press may come both ways.
+    Volume(VolumeKey, Via),
     /// The taskbar button exists (`TaskbarButtonCreated`): the thumbnail
     /// buttons can be added (`taskbar.rs`).
     TaskbarButton,
@@ -880,6 +881,8 @@ static EXPLORER_STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::Atomi
 
 /// The window takes the media keys ([`set_media_keys`]).
 static MEDIA_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// The window takes the volume keys' `WM_APPCOMMAND` ([`set_volume_keys`]).
+static VOLUME_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Subclass the window once: media keys (`WM_KEYDOWN` with a `VK_MEDIA_*`
 /// key, which egui drops, and `WM_APPCOMMAND`, which headsets and remotes
@@ -950,7 +953,13 @@ pub fn hook_media(key: MediaKey) {
 /// A volume key pressed (the low-level hook, `volume_keys.rs`), queued as
 /// one of the window's.
 pub fn hook_volume(key: VolumeKey) {
-    hook(Hooked::Volume(key));
+    hook(Hooked::Volume(key, Via::Key));
+}
+
+/// Whether the window takes the volume keys' `WM_APPCOMMAND` (while the
+/// hook of `volume_keys.rs` takes the keys).
+pub fn set_volume_keys(on: bool) {
+    VOLUME_KEYS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The track notice clicked (`notice.rs`): the window brought back, as by
@@ -983,6 +992,16 @@ fn media_vk(vk: u32) -> Option<MediaKey> {
         0xB1 => Some(MediaKey::Previous),  // VK_MEDIA_PREV_TRACK
         0xB2 => Some(MediaKey::Stop),      // VK_MEDIA_STOP
         0xB3 => Some(MediaKey::PlayPause), // VK_MEDIA_PLAY_PAUSE
+        _ => None,
+    }
+}
+
+/// The volume key of a `WM_APPCOMMAND` command.
+fn volume_command(command: u32) -> Option<VolumeKey> {
+    match command {
+        8 => Some(VolumeKey::Mute), // APPCOMMAND_VOLUME_MUTE
+        9 => Some(VolumeKey::Down), // APPCOMMAND_VOLUME_DOWN
+        10 => Some(VolumeKey::Up),  // APPCOMMAND_VOLUME_UP
         _ => None,
     }
 }
@@ -1139,11 +1158,21 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
         }
-        WM_APPCOMMAND if media => {
+        WM_APPCOMMAND => {
             // GET_APPCOMMAND_LPARAM: the high word without the device bits.
             let command = ((lparam as u32) >> 16) & !0xF000;
-            if let Some(key) = media_command(command) {
+            if media && let Some(key) = media_command(command) {
                 hook(Hooked::Media(key, Via::Command));
+                return 1;
+            }
+            // A volume key comes this way too while the window is in
+            // front, besides the hook's key: let go, `DefWindowProc` hands
+            // it to Explorer, which sets the system's volume.
+            if VOLUME_KEYS.load(std::sync::atomic::Ordering::Relaxed)
+                && let Some(key) = volume_command(command)
+            {
+                log::debug!("volume key {key:?} by WM_APPCOMMAND");
+                hook(Hooked::Volume(key, Via::Command));
                 return 1;
             }
         }
@@ -1383,6 +1412,10 @@ mod tests {
         assert_eq!(media_vk(0x41), None);
         assert_eq!(media_command(46), Some(MediaKey::Play));
         assert_eq!(media_command(8), None);
+        use super::{VolumeKey, volume_command};
+        assert_eq!(volume_command(8), Some(VolumeKey::Mute));
+        assert_eq!(volume_command(10), Some(VolumeKey::Up));
+        assert_eq!(volume_command(14), None);
     }
 
     #[test]

@@ -69,6 +69,8 @@ pub struct App {
     /// setting is turned off and on.
     volume_hook: Option<crate::volume_keys::Hook>,
     volume_hook_failed: bool,
+    /// The last volume key counted: one press may come two ways.
+    last_volume: Option<(win::VolumeKey, win::Via, Instant)>,
     /// The last media key: one press may come more than one way.
     last_media: Option<(win::MediaKey, win::Via, Instant)>,
     /// The window is cloaked until it has painted a few frames (else it
@@ -277,6 +279,7 @@ impl App {
             smtc_failed: false,
             volume_hook: None,
             volume_hook_failed: false,
+            last_volume: None,
             last_media: None,
             cloak,
             place_changed: None,
@@ -1751,14 +1754,23 @@ impl App {
                         win::MediaKey::Previous => self.player.previous(),
                     }
                 }
-                win::Hooked::Volume(key) => match key {
-                    win::VolumeKey::Up => self.step_volume(1),
-                    win::VolumeKey::Down => self.step_volume(-1),
-                    win::VolumeKey::Mute => {
-                        self.player.toggle_mute();
-                        self.place_changed = Some(Instant::now());
+                win::Hooked::Volume(key, via) => {
+                    let now = Instant::now();
+                    if same_volume_press(self.last_volume, key, via, now) {
+                        log::debug!("volume key {key:?} by {via:?}: the same press");
+                        self.last_volume = None;
+                        continue;
                     }
-                },
+                    self.last_volume = Some((key, via, now));
+                    match key {
+                        win::VolumeKey::Up => self.step_volume(1),
+                        win::VolumeKey::Down => self.step_volume(-1),
+                        win::VolumeKey::Mute => {
+                            self.player.toggle_mute();
+                            self.place_changed = Some(Instant::now());
+                        }
+                    }
+                }
             }
         }
     }
@@ -2082,13 +2094,15 @@ impl App {
         if wanted == VolumeKeys::Off {
             self.volume_hook = None;
             self.volume_hook_failed = false;
-            return;
+        } else {
+            crate::volume_keys::set_only_own(wanted == VolumeKeys::Window);
+            if self.volume_hook.is_none() && !self.volume_hook_failed {
+                self.volume_hook = crate::volume_keys::Hook::new();
+                self.volume_hook_failed = self.volume_hook.is_none();
+            }
         }
-        crate::volume_keys::set_only_own(wanted == VolumeKeys::Window);
-        if self.volume_hook.is_none() && !self.volume_hook_failed {
-            self.volume_hook = crate::volume_keys::Hook::new();
-            self.volume_hook_failed = self.volume_hook.is_none();
-        }
+        // The window's WM_APPCOMMAND too, while the hook takes the keys.
+        win::set_volume_keys(self.volume_hook.is_some());
     }
 
     /// What plays in Windows' media controls: the state, previous and
@@ -2939,10 +2953,41 @@ fn same_press(
     })
 }
 
+/// Volume key `key` at `at`, come by `via`, is the press `last` was, come
+/// again the other way: with the window in front, Windows sends the
+/// window `WM_APPCOMMAND` besides the key the hook takes. The caller
+/// forgets `last` once it is matched, so a held key, which may repeat one
+/// way only, goes on.
+fn same_volume_press(
+    last: Option<(win::VolumeKey, win::Via, Instant)>,
+    key: win::VolumeKey,
+    via: win::Via,
+    at: Instant,
+) -> bool {
+    last.is_some_and(|(k, way, t)| {
+        way != via && k == key && at.saturating_duration_since(t) < Duration::from_millis(300)
+    })
+}
+
 #[cfg(test)]
 mod media_tests {
     use super::*;
     use win::{MediaKey, Via};
+
+    #[test]
+    fn a_volume_press_two_ways_counts_once() {
+        use win::VolumeKey;
+        let t = Instant::now();
+        let last = Some((VolumeKey::Up, Via::Command, t));
+        let soon = t + Duration::from_millis(20);
+        assert!(same_volume_press(last, VolumeKey::Up, Via::Key, soon));
+        // Held, the key repeats the same way; another key is another press.
+        assert!(!same_volume_press(last, VolumeKey::Up, Via::Command, soon));
+        assert!(!same_volume_press(last, VolumeKey::Down, Via::Key, soon));
+        assert!(!same_volume_press(None, VolumeKey::Up, Via::Key, soon));
+        let late = t + Duration::from_millis(400);
+        assert!(!same_volume_press(last, VolumeKey::Up, Via::Key, late));
+    }
 
     #[test]
     fn one_press_two_ways_counts_once() {
