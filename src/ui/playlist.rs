@@ -425,8 +425,7 @@ pub fn show(
         tr!("Clear the playlist", "Очистить плейлист"),
     );
     if clear.clicked() {
-        player.stop();
-        player.queue.clear();
+        player.clear_playlist();
     }
     // Without the library the list is the window, with nothing under it:
     // the microphone opens the lyrics' window. With it, one button shows
@@ -949,8 +948,7 @@ pub fn show(
                 .button(tr!("Clear the playlist", "Очистить плейлист"))
                 .clicked()
             {
-                player.stop();
-                player.queue.clear();
+                player.clear_playlist();
                 ui.close();
             }
         });

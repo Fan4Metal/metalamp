@@ -429,6 +429,15 @@ impl Player {
         self.tokens.clear();
     }
 
+    /// The playlist emptied: what it played stops; the external input,
+    /// which is not the playlist's, plays on.
+    pub fn clear_playlist(&mut self) {
+        if self.live.is_none() {
+            self.stop();
+        }
+        self.queue.clear();
+    }
+
     /// The entry after the current one (round to the first with repeat
     /// all); with repeat one, still the next one: the button asks for it.
     pub fn next(&mut self) {
