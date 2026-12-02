@@ -56,6 +56,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",         # CreateMutexW (one instance)
     "Win32_Storage_FileSystem",       # change notifications (watching the folders)
     "Win32_System_Time",              # local dates (the tables' dates)
+    "Win32_UI_Accessibility",         # SetWinEventHook: the active window followed (the volume keys)
+    "Win32_UI_Input_KeyboardAndMouse", # RegisterHotKey: the volume keys
     "Win32_UI_Shell",                 # ShellExecuteW
     "Win32_UI_WindowsAndMessaging",   # SW_SHOWNORMAL
 ] }
