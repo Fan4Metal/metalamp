@@ -2999,10 +2999,15 @@ impl eframe::App for App {
             crate::keymap::publish(&self.settings.keys);
         }
         // Another device for the external input playing: it goes on there
-        // (its program not paused, as a stop would).
+        // (its program not paused, as a stop would); none (the settings
+        // reset): it stops.
         if changed.line_in && self.player.live.is_some() {
-            let name = self.settings.line_in_device_name.clone();
-            self.player.play_live(&self.settings.line_in_device, &name);
+            if self.settings.line_in_device.is_empty() {
+                self.player.stop();
+            } else {
+                let name = self.settings.line_in_device_name.clone();
+                self.player.play_live(&self.settings.line_in_device, &name);
+            }
         }
         self.player
             .set_line_in_control(self.settings.line_in_control, self.settings.line_in_seek);
