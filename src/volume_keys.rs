@@ -163,16 +163,6 @@ fn run(tx: std::sync::mpsc::Sender<Option<u32>>) {
     unsafe { UnhookWindowsHookEx(hook) };
 }
 
-/// The volume key of a virtual key code.
-fn volume_vk(vk: u32) -> Option<VolumeKey> {
-    match vk {
-        0xAD => Some(VolumeKey::Mute), // VK_VOLUME_MUTE
-        0xAE => Some(VolumeKey::Down), // VK_VOLUME_DOWN
-        0xAF => Some(VolumeKey::Up),   // VK_VOLUME_UP
-        _ => None,
-    }
-}
-
 /// The file name of process `pid`'s exe, for the log (`?` when it cannot be
 /// read).
 fn process_name(pid: u32) -> String {
@@ -222,7 +212,7 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     };
     if code == HC_ACTION as i32 && lparam != 0 {
         let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        if let Some(key) = volume_vk(info.vkCode) {
+        if let Some(key) = crate::win::volume_vk(info.vkCode) {
             let foreground = foreground_process();
             let taken = !ONLY_OWN.load(Ordering::Relaxed) || foreground == std::process::id();
             let seen = Seen {
@@ -248,7 +238,7 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 #[cfg(test)]
 mod tests {
-    use super::volume_vk;
+    use crate::win::volume_vk;
     use crate::win::VolumeKey;
 
     #[test]

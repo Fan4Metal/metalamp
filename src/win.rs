@@ -996,6 +996,16 @@ fn media_vk(vk: u32) -> Option<MediaKey> {
     }
 }
 
+/// The volume key of a virtual key code.
+pub fn volume_vk(vk: u32) -> Option<VolumeKey> {
+    match vk {
+        0xAD => Some(VolumeKey::Mute), // VK_VOLUME_MUTE
+        0xAE => Some(VolumeKey::Down), // VK_VOLUME_DOWN
+        0xAF => Some(VolumeKey::Up),   // VK_VOLUME_UP
+        _ => None,
+    }
+}
+
 /// The volume key of a `WM_APPCOMMAND` command.
 fn volume_command(command: u32) -> Option<VolumeKey> {
     match command {
@@ -1063,9 +1073,17 @@ unsafe extern "system" fn window_proc(
         }
         return 0;
     }
-    // The volume keys' hook passed a key on, or another way brought it.
-    if msg == WM_KEYDOWN && (0xAD..=0xAF).contains(&(wparam as u32)) {
-        log::debug!("volume key {wparam:#x} reached the window");
+    // A volume key the hook never saw: posted to the window by a program
+    // (seen on a PC whose keys come through one, while the window is in
+    // front), not typed. Taken here too while the hook takes the keys.
+    if msg == WM_KEYDOWN
+        && let Some(key) = volume_vk(wparam as u32)
+    {
+        log::debug!("volume key {key:?} reached the window");
+        if VOLUME_KEYS.load(std::sync::atomic::Ordering::Relaxed) {
+            hook(Hooked::Volume(key, Via::Key));
+            return 0;
+        }
     }
     let media = MEDIA_KEYS.load(std::sync::atomic::Ordering::Relaxed);
     // While the window lets the keys go, a media key goes to
