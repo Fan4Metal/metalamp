@@ -1785,6 +1785,7 @@ impl App {
         crate::drop_target::revoke();
         self.finish_preparing();
         self.save_now();
+        self.player.close();
         self.tray = None;
         std::process::exit(0);
     }
@@ -3021,6 +3022,7 @@ impl eframe::App for App {
         crate::drop_target::revoke();
         self.finish_preparing();
         self.save_now();
+        self.player.close();
     }
 }
 

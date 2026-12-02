@@ -547,15 +547,28 @@ impl Player {
     }
 
     /// The external input left (a stop, a track played): its program,
-    /// playing into the cable unheard, paused when it is controlled.
-    fn leave_live(&mut self) {
-        if let Some(watcher) = self.sessions.take()
-            && self.line_in_control
+    /// playing into the cable unheard, paused when it is controlled. The
+    /// watcher that sends the pause, if one was sent.
+    fn leave_live(&mut self) -> Option<crate::sessions::Watcher> {
+        let watcher = self.sessions.take()?;
+        let pause = self.line_in_control
             && watcher
                 .state()
-                .is_some_and(|(playing, c)| c.pause && playing != Some(false))
-        {
-            watcher.send(crate::sessions::Command::Pause);
+                .is_some_and(|(playing, c)| c.pause && playing != Some(false));
+        if !pause {
+            return None;
+        }
+        watcher.send(crate::sessions::Command::Pause);
+        Some(watcher)
+    }
+
+    /// The program ends: the external input's program paused as a stop
+    /// pauses it (it would play into the cable unheard), the pause waited
+    /// for a moment, as the process ends with its thread. What is saved
+    /// of the playlist is left as it is.
+    pub fn close(&mut self) {
+        if let Some(watcher) = self.leave_live() {
+            watcher.finish(std::time::Duration::from_secs(1));
         }
     }
 

@@ -144,6 +144,8 @@ pub struct Watcher {
     /// answer may keep it a while); the commands sent before are still
     /// sent (a pause as the external input stops).
     commands: Sender<Command>,
+    /// Hangs up when the thread ends (`finish`).
+    done: Receiver<()>,
 }
 
 impl Watcher {
@@ -152,14 +154,30 @@ impl Watcher {
     pub fn start(ctx: egui::Context, input: String) -> Watcher {
         let shared = Arc::new(Mutex::new(None));
         let (commands, taken) = channel();
+        let (ending, done) = channel::<()>();
         let theirs = Arc::clone(&shared);
         if let Err(e) = std::thread::Builder::new()
             .name("sessions".into())
-            .spawn(move || run(&ctx, &input, &theirs, &taken))
+            .spawn(move || {
+                let _ending = ending;
+                run(&ctx, &input, &theirs, &taken);
+            })
         {
             log::warn!("cannot start the sessions thread: {e}");
         }
-        Watcher { shared, commands }
+        Watcher {
+            shared,
+            commands,
+            done,
+        }
+    }
+
+    /// Stops the thread and waits at most `wait` for it to end, so the
+    /// commands sent before reach the program before the process ends.
+    pub fn finish(self, wait: Duration) {
+        let Watcher { commands, done, .. } = self;
+        drop(commands);
+        let _ = done.recv_timeout(wait);
     }
 
     /// Where in its track it is, if the program tells.
