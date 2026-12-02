@@ -340,7 +340,7 @@ The settings window (`F5`, or `Ctrl+P`, or the gear in the library's bar) lists 
 - **Covers**: **Source priority**, tags first (the default) or folder first, applied to the library and player without restarting; a missing or unreadable picture falls back to the other source. The tag editor always shows the embedded picture first.
 - **Playlist**: the line of an entry, the numbers and the lengths (see [The playlist](#the-playlist)).
 - **Playback**: the seek step (5 seconds by default, 1–60 s) and the volume step (5 % by default, 1–25 %).
-- **Media keys**: always, in the player's window only, or off; **Volume keys**: the player's always, in its window only, or never (the default); **Minimize to the tray**, **Only in the tray**.
+- **Media keys**: always, in the player's window only, or off; **Volume keys**: the player's always, in its window only, or never (the default), and their own step (2 % by default, 1–25 %; a volume knob sends a press a notch); **Minimize to the tray**, **Only in the tray**.
 - **Track notices**: while the window is minimized (the default), while it is not active, or never; how long a notice stays (4 seconds by default, 1–15 s).
 - **Tags**: how an MP3's tags are written (see [File info](#file-info)).
 
@@ -383,7 +383,7 @@ The keys below are the defaults; those of the player's actions can be changed in
 | `R` | Repeat: off, the playlist, the track |
 | `S` | Shuffle |
 | Media keys | Play/Pause, Stop, Previous and Next of a keyboard, a headset or a remote, also while another window is active; the settings window can limit them to the player's window or turn them off |
-| Volume keys | Volume up, down and mute of a keyboard or a headset set the player's volume (by the volume step) instead of the system's, when the settings window says so: always or in the player's window only |
+| Volume keys | Volume up, down and mute of a keyboard or a headset set the player's volume (by their own step) instead of the system's, when the settings window says so: always or in the player's window only |
 
 </details>
 

@@ -175,6 +175,9 @@ pub struct Settings {
     /// When the volume keys (of keyboards, headsets) set the player's
     /// volume instead of the system's (`volume_keys.rs`).
     pub volume_keys: VolumeKeys,
+    /// How far a press of a volume key goes while they are the player's,
+    /// in percent (1–`MAX_VOLUME_STEP`): a knob turns in many small steps.
+    pub volume_keys_step: u8,
     /// How large a cover put into tags may be (the file info window).
     pub tag_cover_side: CoverSide,
     /// The album's preparation's presets (`library::prepare`; none: a
@@ -237,6 +240,11 @@ impl Settings {
     /// bounds.
     pub fn volume_percent(&self) -> i32 {
         i32::from(self.volume_step.clamp(1, MAX_VOLUME_STEP))
+    }
+
+    /// The volume keys' step, within its bounds, in percent.
+    pub fn volume_keys_percent(&self) -> i32 {
+        i32::from(self.volume_keys_step.clamp(1, MAX_VOLUME_STEP))
     }
 
     /// How long a track's notice stays, within its bounds.
@@ -761,6 +769,8 @@ pub const MAX_SEEK_STEP: u8 = 60;
 /// The volume keys' step by default and at most, in percent.
 pub const DEFAULT_VOLUME_STEP: u8 = 5;
 pub const MAX_VOLUME_STEP: u8 = 25;
+/// The volume keys' step: smaller, as a knob sends a press a notch.
+pub const DEFAULT_VOLUME_KEYS_STEP: u8 = 2;
 
 /// How the mini player shows the cover.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1030,6 +1040,7 @@ impl Default for Settings {
             volume_step: DEFAULT_VOLUME_STEP,
             media_keys: MediaKeys::default(),
             volume_keys: VolumeKeys::default(),
+            volume_keys_step: DEFAULT_VOLUME_KEYS_STEP,
             tag_cover_side: CoverSide::default(),
             prepare_presets: Vec::new(),
             prepare_preset: String::new(),

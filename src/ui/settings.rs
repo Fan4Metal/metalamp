@@ -1334,8 +1334,8 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Volume keys", "Клавиши громкости"),
             Some(tr!(
-                "The volume keys of keyboards and headsets set the player's volume (by the volume step) and mute it, instead of the system's. \"Never\": they set the system's volume, as usual. Bluetooth headphones that set the volume themselves are not heard.",
-                "Клавиши громкости клавиатур и гарнитур меняют громкость плеера (на шаг громкости) и выключают его звук вместо системных. «Никогда»: они, как обычно, меняют громкость системы. Bluetooth-наушники, меняющие громкость сами, не слышны."
+                "The volume keys of keyboards and headsets set the player's volume (by their own step, below) and mute it, instead of the system's. \"Never\": they set the system's volume, as usual. Bluetooth headphones that set the volume themselves are not heard.",
+                "Клавиши громкости клавиатур и гарнитур меняют громкость плеера (на свой шаг, ниже) и выключают его звук вместо системных. «Никогда»: они, как обычно, меняют громкость системы. Bluetooth-наушники, меняющие громкость сами, не слышны."
             )),
             CONTROL,
             |ui| {
@@ -1347,6 +1347,29 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                             ui.selectable_value(&mut settings.volume_keys, v, v.label());
                         }
                     });
+            },
+        );
+        row(
+            ui,
+            tr!("Volume keys' step", "Шаг клавиш громкости"),
+            Some(tr!(
+                "How far a press of a volume key changes the player's volume. A volume knob sends a press a notch, so a small step suits it.",
+                "На сколько одно нажатие клавиши громкости меняет громкость плеера. Регулятор-колёсико шлёт нажатие на каждый щелчок, поэтому ему подходит маленький шаг."
+            )),
+            CONTROL,
+            |ui| {
+                ui.spacing_mut().slider_width = CONTROL - 70.0;
+                settings.volume_keys_step = settings
+                    .volume_keys_step
+                    .clamp(1, crate::settings::MAX_VOLUME_STEP);
+                ui.add_enabled(
+                    settings.volume_keys != VolumeKeys::Off,
+                    egui::Slider::new(
+                        &mut settings.volume_keys_step,
+                        1..=crate::settings::MAX_VOLUME_STEP,
+                    )
+                    .suffix(" %"),
+                );
             },
         );
         divider(ui);
@@ -3855,6 +3878,7 @@ fn reset(settings: &mut Settings, updates: &mut Updates) {
     settings.playing = d.playing;
     settings.media_keys = d.media_keys;
     settings.volume_keys = d.volume_keys;
+    settings.volume_keys_step = d.volume_keys_step;
     settings.id3v2_version = d.id3v2_version;
     settings.id3v1 = d.id3v1;
     settings.id3v1_encoding = d.id3v1_encoding;

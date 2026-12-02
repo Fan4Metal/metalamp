@@ -993,8 +993,12 @@ impl App {
 
     /// The volume `steps` volume steps up (or down).
     fn step_volume(&mut self, steps: i32) {
-        let step = steps * self.settings.volume_percent();
-        let v = (i32::from(self.player.volume) + step).clamp(0, 100) as u8;
+        self.change_volume(steps * self.settings.volume_percent());
+    }
+
+    /// The volume `percent` up (or down).
+    fn change_volume(&mut self, percent: i32) {
+        let v = (i32::from(self.player.volume) + percent).clamp(0, 100) as u8;
         self.player.set_volume(v);
         self.place_changed = Some(Instant::now());
     }
@@ -1764,8 +1768,12 @@ impl App {
                     log::debug!("volume key {key:?} by {via:?}");
                     self.last_volume = Some((key, via, now));
                     match key {
-                        win::VolumeKey::Up => self.step_volume(1),
-                        win::VolumeKey::Down => self.step_volume(-1),
+                        win::VolumeKey::Up => {
+                            self.change_volume(self.settings.volume_keys_percent());
+                        }
+                        win::VolumeKey::Down => {
+                            self.change_volume(-self.settings.volume_keys_percent());
+                        }
                         win::VolumeKey::Mute => {
                             self.player.toggle_mute();
                             self.place_changed = Some(Instant::now());
