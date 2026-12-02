@@ -243,6 +243,14 @@ pub enum Event {
     Failed { id: u64, message: String },
 }
 
+/// `Event::Failed`'s message when the external input's output plays into
+/// it (`capture::loops_back`): the UI says so instead of why a device may
+/// not open.
+pub const LIVE_LOOP: &str = "line in: the output plays into the input (a loop)";
+
+/// How `Event::Failed`'s message starts when no output opens.
+pub const NO_OUTPUT: &str = "no sound output";
+
 /// Read and written without waiting for the thread.
 #[derive(Default)]
 pub struct Shared {
@@ -1254,7 +1262,7 @@ impl Player<'_> {
                     self.stop();
                     self.send(Event::Failed {
                         id,
-                        message: format!("no sound output: {}", mf::describe(&e)),
+                        message: format!("{NO_OUTPUT}: {}", mf::describe(&e)),
                     });
                     return;
                 }
@@ -1278,7 +1286,7 @@ impl Player<'_> {
             self.stop();
             self.send(Event::Failed {
                 id,
-                message: "line in: the output plays into the input (a loop)".into(),
+                message: LIVE_LOOP.into(),
             });
             return;
         }

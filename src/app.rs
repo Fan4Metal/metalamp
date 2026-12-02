@@ -691,11 +691,24 @@ impl App {
     fn now_playing(&self) -> (String, String, Option<crate::library::TrackId>) {
         let external = || tr!("External input", "Внешний вход").to_owned();
         // The external input that could not play: why, until another play.
+        // What may forbid a recording only when the device did not open.
         if let Some((name, message)) = &self.player.live_failed {
-            let why = tr!(
-                format!("{name}: not opened ({message}). An antivirus or Windows' privacy settings (the microphone) may forbid MetalAMP to record"),
-                format!("{name}: не открылся ({message}). Возможно, запись запретил антивирус или параметры конфиденциальности Windows (микрофон)")
-            );
+            let why = if message == crate::audio::LIVE_LOOP {
+                tr!(
+                    format!("{name}: the sound output plays into this input (a loop). Another output can be chosen in the settings, Sound"),
+                    format!("{name}: вывод звука играет в этот вход (петля). Другой вывод можно выбрать в настройках, «Звук»")
+                )
+            } else if message.starts_with(crate::audio::NO_OUTPUT) {
+                tr!(
+                    format!("{name}: no sound output ({message})"),
+                    format!("{name}: вывод звука не открылся ({message})")
+                )
+            } else {
+                tr!(
+                    format!("{name}: not opened ({message}). An antivirus or Windows' privacy settings (the microphone) may forbid MetalAMP to record"),
+                    format!("{name}: не открылся ({message}). Возможно, запись запретил антивирус или параметры конфиденциальности Windows (микрофон)")
+                )
+            };
             return (external(), why, None);
         }
         // Opening: the device, or after a while what may hold it.
