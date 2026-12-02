@@ -47,9 +47,9 @@ const COVER_MOST: u32 = 16 << 20;
 /// give its title first and its cover a moment later).
 const COVER_TRIES: u32 = 10;
 
-/// How long a place sought is shown while the program still tells the
-/// place it left (it tells the new one a moment after it has gone there).
-const SEEK_WAIT: Duration = Duration::from_secs(2);
+/// How long a place sought, a play or a pause is shown while the program
+/// still tells what it left (it tells the new one a moment after).
+const COMMAND_WAIT: Duration = Duration::from_secs(2);
 
 /// What plays, as its program tells it.
 #[derive(Clone, Default)]
@@ -194,8 +194,10 @@ fn run(
     let mut revision = 0;
     // The session read last, which the commands go to.
     let mut current: Option<Session> = None;
-    // When a place was sought (`SEEK_WAIT`).
+    // When a place was sought (`COMMAND_WAIT`).
     let mut sought: Option<Instant> = None;
+    // A play (true) or a pause taken, and when (`COMMAND_WAIT`).
+    let mut commanded: Option<(bool, Instant)> = None;
     let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if manager.is_none() {
@@ -220,12 +222,23 @@ fn run(
                 if new {
                     cover_tries = 0;
                     sought = None;
+                    commanded = None;
                 }
-                let (playing, controls) = session.as_ref().map_or((None, Controls::default()), state_of);
+                let (mut playing, controls) = session.as_ref().map_or((None, Controls::default()), state_of);
                 let mut timeline = session.as_ref().and_then(timeline_of);
+                // A play or a pause just taken, while the program still
+                // tells the state it left: what was shown stays (else the
+                // player would follow the old state back, and then the
+                // new one again).
+                if held(&mut commanded, playing)
+                    && let Some((was, line)) = lock().as_ref().map(|p| (p.playing, p.timeline))
+                {
+                    playing = was;
+                    timeline = line;
+                }
                 // A place just sought, while the program still tells the
                 // one it left.
-                if let Some(at) = sought.filter(|at| at.elapsed() < SEEK_WAIT)
+                if let Some(at) = sought.filter(|at| at.elapsed() < COMMAND_WAIT)
                     && timeline.is_some_and(|t| t.told < at)
                     && let Some(p) = lock().as_ref()
                 {
@@ -287,8 +300,11 @@ fn run(
                             told_ahead(p, command);
                             ctx.request_repaint();
                         }
-                        if matches!(command, Command::Seek(_)) {
-                            sought = Some(Instant::now());
+                        match command {
+                            Command::Seek(_) => sought = Some(Instant::now()),
+                            Command::Play => commanded = Some((true, Instant::now())),
+                            Command::Pause => commanded = Some((false, Instant::now())),
+                            Command::Previous | Command::Next => {}
                         }
                     }
                     Ok(false) => log::debug!("media session: {command:?} not taken"),
@@ -336,6 +352,20 @@ fn told_ahead(p: &mut Playing, command: Command) {
         t.told = now;
         t.playing = playing;
     }
+}
+
+/// Whether what is shown of a play or a pause `commanded` stays over what
+/// the program tells (`told`): until it tells the same, for at most
+/// `COMMAND_WAIT`; then the command is forgotten.
+fn held(commanded: &mut Option<(bool, Instant)>, told: Option<bool>) -> bool {
+    let Some((wanted, at)) = *commanded else {
+        return false;
+    };
+    if told == Some(wanted) || at.elapsed() >= COMMAND_WAIT {
+        *commanded = None;
+        return false;
+    }
+    true
 }
 
 /// Whether `session` plays (none when it does not tell) and the buttons
@@ -649,6 +679,22 @@ mod tests {
         assert_eq!(p.timeline.unwrap().now_ms(), 60_000);
         told_ahead(&mut p, Command::Next);
         assert_eq!(p.playing, Some(false));
+    }
+
+    /// A pause taken is shown over the program's "playing" it still tells,
+    /// until it tells "paused" or `COMMAND_WAIT` is over.
+    #[test]
+    fn a_command_is_held_until_the_program_tells_it() {
+        let mut commanded = None;
+        assert!(!held(&mut commanded, Some(true)));
+        commanded = Some((false, Instant::now()));
+        assert!(held(&mut commanded, Some(true)));
+        assert!(held(&mut commanded, None));
+        assert!(!held(&mut commanded, Some(false)));
+        assert_eq!(commanded, None);
+        commanded = Some((true, Instant::now() - COMMAND_WAIT));
+        assert!(!held(&mut commanded, Some(false)));
+        assert_eq!(commanded, None);
     }
 
     /// `cargo test media_session_obeys -- --ignored --nocapture`: the
