@@ -41,6 +41,7 @@ mod title_format;
 mod tray;
 mod ui;
 mod update;
+mod volume_keys;
 mod win;
 
 use std::path::PathBuf;

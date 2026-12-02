@@ -64,6 +64,11 @@ pub struct App {
     /// `smtc_failed`: Windows has none, not asked again.
     smtc: Option<crate::smtc::Smtc>,
     smtc_failed: bool,
+    /// The volume keys' low-level hook, while they are the player's;
+    /// `volume_hook_failed`: Windows refused it, not asked again until the
+    /// setting is turned off and on.
+    volume_hook: Option<crate::volume_keys::Hook>,
+    volume_hook_failed: bool,
     /// The last media key: one press may come more than one way.
     last_media: Option<(win::MediaKey, win::Via, Instant)>,
     /// The window is cloaked until it has painted a few frames (else it
@@ -270,6 +275,8 @@ impl App {
             taskbar: hwnd.and_then(crate::taskbar::Taskbar::new),
             smtc: None,
             smtc_failed: false,
+            volume_hook: None,
+            volume_hook_failed: false,
             last_media: None,
             cloak,
             place_changed: None,
@@ -1744,6 +1751,14 @@ impl App {
                         win::MediaKey::Previous => self.player.previous(),
                     }
                 }
+                win::Hooked::Volume(key) => match key {
+                    win::VolumeKey::Up => self.step_volume(1),
+                    win::VolumeKey::Down => self.step_volume(-1),
+                    win::VolumeKey::Mute => {
+                        self.player.toggle_mute();
+                        self.place_changed = Some(Instant::now());
+                    }
+                },
             }
         }
     }
@@ -2060,6 +2075,22 @@ impl App {
         }
     }
 
+    /// The volume keys' hook made or dropped as the settings want it.
+    fn follow_volume_keys(&mut self) {
+        use crate::settings::VolumeKeys;
+        let wanted = self.settings.volume_keys;
+        if wanted == VolumeKeys::Off {
+            self.volume_hook = None;
+            self.volume_hook_failed = false;
+            return;
+        }
+        crate::volume_keys::set_only_own(wanted == VolumeKeys::Window);
+        if self.volume_hook.is_none() && !self.volume_hook_failed {
+            self.volume_hook = crate::volume_keys::Hook::new();
+            self.volume_hook_failed = self.volume_hook.is_none();
+        }
+    }
+
     /// What plays in Windows' media controls: the state, previous and
     /// next, the title and the artist.
     fn show_in_media_controls(&mut self) {
@@ -2260,6 +2291,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.follow_media_keys();
+        self.follow_volume_keys();
         self.follow_tray();
         self.apply_layout(ctx);
         self.apply_modes(ctx);

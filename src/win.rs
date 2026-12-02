@@ -818,6 +818,15 @@ pub enum MediaKey {
     Previous,
 }
 
+/// A volume key of a keyboard or a headset, taken by the low-level hook
+/// (`volume_keys.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolumeKey {
+    Up,
+    Down,
+    Mute,
+}
+
 /// The way a media key came. One press may come more than one way: with
 /// the window in front, Windows sends `WM_APPCOMMAND` and then the key,
 /// and Windows' media controls may report it too.
@@ -836,6 +845,8 @@ pub enum Via {
 pub enum Hooked {
     /// A media key and the way it came.
     Media(MediaKey, Via),
+    /// A volume key pressed (`volume_keys.rs`).
+    Volume(VolumeKey),
     /// The taskbar button exists (`TaskbarButtonCreated`): the thumbnail
     /// buttons can be added (`taskbar.rs`).
     TaskbarButton,
@@ -934,6 +945,12 @@ pub fn set_media_keys(on: bool) {
 /// queued as one of the window's.
 pub fn hook_media(key: MediaKey) {
     hook(Hooked::Media(key, Via::Controls));
+}
+
+/// A volume key pressed (the low-level hook, `volume_keys.rs`), queued as
+/// one of the window's.
+pub fn hook_volume(key: VolumeKey) {
+    hook(Hooked::Volume(key));
 }
 
 /// The track notice clicked (`notice.rs`): the window brought back, as by

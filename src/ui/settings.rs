@@ -20,7 +20,7 @@ use crate::palette::{Accent, Palette, Theme, Tint, VisualColours};
 use crate::settings::{
     ApeTag, BarLayout, CoverPriority, EnhancerPreset, EqPreset, Id3Version, Id3v1Encoding,
     Id3v1Tag, MediaKeys,
-    Settings, TrackNotice, Visual, WindowLayout,
+    Settings, TrackNotice, Visual, VolumeKeys, WindowLayout,
 };
 use crate::ui::icons::{self, Icon};
 use crate::update::{Status, Updates, release_url, version_of};
@@ -1325,6 +1325,26 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                     .show_ui(ui, |ui| {
                         for m in MediaKeys::ALL {
                             ui.selectable_value(&mut settings.media_keys, m, m.label());
+                        }
+                    });
+            },
+        );
+        divider(ui);
+        row(
+            ui,
+            tr!("Volume keys", "Клавиши громкости"),
+            Some(tr!(
+                "The volume keys of keyboards and headsets set the player's volume (by the volume step) and mute it, instead of the system's. \"Never\": they set the system's volume, as usual. Bluetooth headphones that set the volume themselves are not heard.",
+                "Клавиши громкости клавиатур и гарнитур меняют громкость плеера (на шаг громкости) и выключают его звук вместо системных. «Никогда»: они, как обычно, меняют громкость системы. Bluetooth-наушники, меняющие громкость сами, не слышны."
+            )),
+            CONTROL,
+            |ui| {
+                egui::ComboBox::from_id_salt("settings_volume_keys")
+                    .selected_text(settings.volume_keys.label())
+                    .width(CONTROL - 10.0)
+                    .show_ui(ui, |ui| {
+                        for v in VolumeKeys::ALL {
+                            ui.selectable_value(&mut settings.volume_keys, v, v.label());
                         }
                     });
             },
@@ -3834,6 +3854,7 @@ fn reset(settings: &mut Settings, updates: &mut Updates) {
     settings.selection = d.selection;
     settings.playing = d.playing;
     settings.media_keys = d.media_keys;
+    settings.volume_keys = d.volume_keys;
     settings.id3v2_version = d.id3v2_version;
     settings.id3v1 = d.id3v1;
     settings.id3v1_encoding = d.id3v1_encoding;

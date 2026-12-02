@@ -172,6 +172,9 @@ pub struct Settings {
     pub volume_step: u8,
     /// When the media keys are the player's.
     pub media_keys: MediaKeys,
+    /// When the volume keys (of keyboards, headsets) set the player's
+    /// volume instead of the system's (`volume_keys.rs`).
+    pub volume_keys: VolumeKeys,
     /// How large a cover put into tags may be (the file info window).
     pub tag_cover_side: CoverSide,
     /// The album's preparation's presets (`library::prepare`; none: a
@@ -288,6 +291,32 @@ impl MediaKeys {
             MediaKeys::Always => tr!("Always", "Всегда"),
             MediaKeys::Window => tr!("While the player is active", "Когда активно окно плеера"),
             MediaKeys::Off => tr!("Never", "Никогда"),
+        }
+    }
+}
+
+/// When the volume keys (of keyboards, headsets) set the player's volume
+/// and mute instead of the system's (`volume_keys.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VolumeKeys {
+    /// Whatever window is active.
+    Always,
+    /// Only while a window of the player's is active.
+    Window,
+    /// Never: they set the system's volume.
+    #[default]
+    Off,
+}
+
+impl VolumeKeys {
+    pub const ALL: [VolumeKeys; 3] = [VolumeKeys::Always, VolumeKeys::Window, VolumeKeys::Off];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VolumeKeys::Always => tr!("Always", "Всегда"),
+            VolumeKeys::Window => tr!("While the player is active", "Когда активно окно плеера"),
+            VolumeKeys::Off => tr!("Never", "Никогда"),
         }
     }
 }
@@ -1000,6 +1029,7 @@ impl Default for Settings {
             seek_step: DEFAULT_SEEK_STEP,
             volume_step: DEFAULT_VOLUME_STEP,
             media_keys: MediaKeys::default(),
+            volume_keys: VolumeKeys::default(),
             tag_cover_side: CoverSide::default(),
             prepare_presets: Vec::new(),
             prepare_preset: String::new(),
@@ -1592,7 +1622,7 @@ mod tests {
 
     #[test]
     fn a_field_that_cannot_be_read_costs_no_other() {
-        let json = r#"{"theme":"ultraviolet","visualization":7,"media_keys":"later","cover_priority":"later",
+        let json = r#"{"theme":"ultraviolet","visualization":7,"media_keys":"later","volume_keys":1,"cover_priority":"later",
             "repeat":"twice","album_view":null,"dsp":{"bands":[1,2]},
             "library_folders":["D:\\Music"],"volume":35,"future":{"a":1}}"#;
         let s = Settings::from_json(json.as_bytes()).unwrap();
@@ -1602,6 +1632,7 @@ mod tests {
         assert_eq!(s.theme, d.theme);
         assert_eq!(s.visualization, d.visualization);
         assert_eq!(s.media_keys, d.media_keys);
+        assert_eq!(s.volume_keys, VolumeKeys::Off);
         assert_eq!(s.cover_priority, CoverPriority::Tags);
         assert_eq!(s.repeat, d.repeat);
         assert_eq!(s.album_view, d.album_view);
