@@ -504,7 +504,11 @@ impl Look {
         }
         let mut sessions = Vec::new();
         for session in manager.GetSessions()? {
-            let app = session.SourceAppUserModelId()?.to_string();
+            // One that does not tell (closing, say) is passed over, not the
+            // others with it.
+            let Ok(app) = session.SourceAppUserModelId().map(|a| a.to_string()) else {
+                continue;
+            };
             if !is_own(&app) {
                 sessions.push((session, app));
             }
