@@ -2405,7 +2405,9 @@ impl eframe::App for App {
             self.settings.keep_for_the_end();
         }
         self.updates.poll();
-        if self.updates.take_install_request() {
+        // Not while tags are edited or written: the install quits at once,
+        // and what was typed would be lost (it waits till they are done).
+        if !self.file_info.busy() && self.updates.take_install_request() {
             self.install_update();
         }
         self.follow_id3v1_code_page(ctx);

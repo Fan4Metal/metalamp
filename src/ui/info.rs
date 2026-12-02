@@ -914,6 +914,14 @@ impl InfoView {
         self.open_on(ctx, paths, false, all);
     }
 
+    /// Tags are edited or written: the program does not quit for an
+    /// update's install meanwhile (nothing asks about edits not saved).
+    pub fn busy(&self) -> bool {
+        self.open && self.editing
+            || self.form.as_ref().is_some_and(|f| f.state == State::Saving)
+            || !self.finishing.is_empty()
+    }
+
     fn open_on(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, edit: bool, all: bool) {
         if paths.is_empty() {
             return;

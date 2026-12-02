@@ -4,8 +4,8 @@
 //! newer version is offered as a toolbar button whose menu installs it or
 //! opens its release page. Installing downloads the release's installer
 //! into the temporary folder, checks its size and SHA-256 against the
-//! release's answer, then the program quits (asking about unsaved edits
-//! and a print job as any quit does) and starts it silently; the installer
+//! release's answer, then the program quits (once no tags are edited or
+//! written in the file info, `InfoView::busy`) and starts it silently; the installer
 //! starts the program again (`/relaunch=1`, tools/setup.iss). Only the
 //! installed copy offers it: a portable one, or a build run from `target\`,
 //! would have the installed copy updated instead of itself.
