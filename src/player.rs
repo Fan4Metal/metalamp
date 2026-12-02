@@ -54,6 +54,13 @@ pub struct Player {
     /// What the program playing into the external input says it plays
     /// (`sessions.rs`), while the external input plays.
     sessions: Option<crate::sessions::Watcher>,
+    /// The buttons and a seek go to that program (the settings'
+    /// `line_in_control`, `line_in_seek`).
+    line_in_control: bool,
+    line_in_seek: bool,
+    /// Whether it played when last looked at (`poll`): the player follows
+    /// its changes, a pause or a play in its own window.
+    live_seen: Option<bool>,
     ctx: egui::Context,
     /// Tokens of the engine's `Play` and `Preload` to playlist entry ids.
     tokens: HashMap<u64, u64>,
@@ -123,6 +130,9 @@ impl Player {
             live_opening: None,
             live_failed: None,
             sessions: None,
+            line_in_control: true,
+            line_in_seek: true,
+            live_seen: None,
             ctx: ctx.clone(),
             tokens: HashMap::new(),
             last_token: 0,
@@ -201,7 +211,7 @@ impl Player {
         self.last_play = token;
         self.live = None;
         self.live_failed = None;
-        self.sessions = None;
+        self.leave_live();
         self.preloaded = None;
         let gain = self.gain_for(&entry.path);
         let fade_ms = if self.status == Status::Playing {
@@ -242,6 +252,7 @@ impl Player {
         self.live = Some(name.to_owned());
         self.live_opening = Some(std::time::Instant::now());
         self.live_failed = None;
+        self.live_seen = None;
         self.sessions = Some(crate::sessions::Watcher::start(
             self.ctx.clone(),
             device.to_owned(),
@@ -362,6 +373,23 @@ impl Player {
     }
 
     pub fn toggle_pause(&mut self) {
+        // The external input's program paused or played with it.
+        let to_program = self.live_controls().filter(|c| c.pause).is_some();
+        match self.status {
+            Status::Playing if to_program => {
+                self.engine.send(Cmd::Pause);
+                self.status = Status::Paused;
+                self.tell_program(crate::sessions::Command::Pause);
+                return;
+            }
+            Status::Paused if to_program => {
+                self.engine.send(Cmd::Resume);
+                self.status = Status::Playing;
+                self.tell_program(crate::sessions::Command::Play);
+                return;
+            }
+            _ => {}
+        }
         match self.status {
             Status::Playing => {
                 self.engine.send(Cmd::Pause);
@@ -395,7 +423,7 @@ impl Player {
         self.playing = None;
         self.live = None;
         self.live_failed = None;
-        self.sessions = None;
+        self.leave_live();
         self.preloaded = None;
         // A Started already on its way is of nothing now.
         self.tokens.clear();
@@ -405,6 +433,9 @@ impl Player {
     /// all); with repeat one, still the next one: the button asks for it.
     pub fn next(&mut self) {
         if self.live.is_some() {
+            if self.live_controls().is_some_and(|c| c.next) {
+                self.tell_program(crate::sessions::Command::Next);
+            }
             return;
         }
         let current = self.queue.current();
@@ -426,6 +457,9 @@ impl Player {
     /// entry before.
     pub fn previous(&mut self) {
         if self.live.is_some() {
+            if self.live_controls().is_some_and(|c| c.previous) {
+                self.tell_program(crate::sessions::Command::Previous);
+            }
             return;
         }
         if self.status != Status::Stopped && self.engine.position_ms() > 3000 {
@@ -438,15 +472,21 @@ impl Player {
     }
 
     pub fn seek(&mut self, ms: u64) {
-        if self.status != Status::Stopped && self.live.is_none() {
+        if self.live.is_some() {
+            if self.live_controls().is_some_and(|c| c.seek) {
+                self.tell_program(crate::sessions::Command::Seek(ms));
+            }
+            return;
+        }
+        if self.status != Status::Stopped {
             self.engine.send(Cmd::Seek(ms));
         }
     }
 
     /// Seconds forward (or back) from the position.
     pub fn seek_by(&mut self, seconds: i64) {
-        let at = self.engine.position_ms() as i64 + seconds * 1000;
-        let end = self.engine.duration_ms() as i64;
+        let at = self.position_ms() as i64 + seconds * 1000;
+        let end = self.duration_ms() as i64;
         let at = if end > 0 { at.min(end - 500) } else { at };
         self.seek(at.max(0) as u64);
     }
@@ -468,12 +508,54 @@ impl Player {
         match self.live {
             Some(_) => crate::ui::lyrics::At {
                 position_ms: self.live_timeline().map(|t| t.now_ms()),
-                seekable: false,
+                seekable: self.live_controls().is_some_and(|c| c.seek),
             },
             None => crate::ui::lyrics::At {
                 position_ms: Some(self.engine.position_ms()),
                 seekable: true,
             },
+        }
+    }
+
+    /// The buttons and a seek given to the program playing into the
+    /// external input or to MetalAMP (`line_in_control`, `line_in_seek`).
+    pub fn set_line_in_control(&mut self, control: bool, seek: bool) {
+        self.line_in_control = control;
+        self.line_in_seek = seek;
+    }
+
+    /// What the external input's program is sent, while it plays: the
+    /// buttons it takes, as the settings let them; a seek only when it
+    /// tells where it is.
+    pub fn live_controls(&self) -> Option<crate::sessions::Controls> {
+        self.live.as_ref()?;
+        let watcher = self.sessions.as_ref()?;
+        let (_, c) = watcher.state()?;
+        let timeline = watcher.timeline().is_some();
+        Some(crate::sessions::Controls {
+            previous: c.previous && self.line_in_control,
+            next: c.next && self.line_in_control,
+            pause: c.pause && self.line_in_control,
+            seek: c.seek && self.line_in_seek && timeline,
+        })
+    }
+
+    fn tell_program(&self, command: crate::sessions::Command) {
+        if let Some(watcher) = &self.sessions {
+            watcher.send(command);
+        }
+    }
+
+    /// The external input left (a stop, a track played): its program,
+    /// playing into the cable unheard, paused when it is controlled.
+    fn leave_live(&mut self) {
+        if let Some(watcher) = self.sessions.take()
+            && self.line_in_control
+            && watcher
+                .state()
+                .is_some_and(|(playing, c)| c.pause && playing != Some(false))
+        {
+            watcher.send(crate::sessions::Command::Pause);
         }
     }
 
@@ -600,6 +682,25 @@ impl Player {
     /// The engine's events.
     pub fn poll(&mut self) -> Changes {
         let mut changes = Changes::default();
+        // The external input's program paused or played (in its own
+        // window, or as it was told): the player follows.
+        if self.live.is_some()
+            && let Some((playing, _)) = self.sessions.as_ref().and_then(|w| w.state())
+            && playing != self.live_seen
+        {
+            self.live_seen = playing;
+            match (playing, self.status) {
+                (Some(false), Status::Playing) => {
+                    self.engine.send(Cmd::Pause);
+                    self.status = Status::Paused;
+                }
+                (Some(true), Status::Paused) => {
+                    self.engine.send(Cmd::Resume);
+                    self.status = Status::Playing;
+                }
+                _ => {}
+            }
+        }
         // Tracks measured meanwhile: their gains to the engine, for the
         // ones it has open.
         for (path, m) in self.loudness.poll() {

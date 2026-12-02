@@ -146,6 +146,10 @@ pub struct Settings {
     /// none chosen yet) and its name, shown while it is not present.
     pub line_in_device: String,
     pub line_in_device_name: String,
+    /// The player's previous, next and pause go to the program playing
+    /// into the external input (`sessions.rs`), and a seek in its track.
+    pub line_in_control: bool,
+    pub line_in_seek: bool,
     /// The sound processing (`audio::dsp`).
     pub dsp: crate::audio::dsp::DspSettings,
     /// The user's equalizer presets (the classic ones are built in).
@@ -1033,6 +1037,8 @@ impl Default for Settings {
             output_device_name: String::new(),
             line_in_device: String::new(),
             line_in_device_name: String::new(),
+            line_in_control: true,
+            line_in_seek: true,
             dsp: Default::default(),
             eq_presets: Vec::new(),
             enhancer_presets: Vec::new(),

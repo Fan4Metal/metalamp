@@ -1678,6 +1678,30 @@ fn sound(
                     });
             },
         );
+        row(
+            ui,
+            tr!("Control the program", "Управлять программой"),
+            Some(tr!(
+                "While the external input plays, Previous, Next and Pause (the buttons, the keys, the tray, the taskbar) go to the program playing into it, as far as it takes them (Yandex Music, Spotify, the browsers do); stopping the external input pauses it. Off, they act on MetalAMP alone and the program is controlled in its own window.",
+                "Пока играет внешний вход, «Предыдущий», «Следующий» и «Пауза» (кнопки, клавиши, трей, панель задач) передаются программе, которая в него играет, если она их принимает (Яндекс Музыка, Spotify, браузеры принимают); остановка внешнего входа ставит её на паузу. Если выключено, они действуют только на MetalAMP, а программой управляют в её собственном окне."
+            )),
+            CONTROL,
+            |ui| {
+                switch(ui, &mut settings.line_in_control);
+            },
+        );
+        row(
+            ui,
+            tr!("Seek in the program", "Перемотка в программе"),
+            Some(tr!(
+                "While the external input plays, the seek bar, the seek keys and a synced line of the lyrics clicked seek in the program's track, when it tells where it is and takes a seek.",
+                "Пока играет внешний вход, полоса перемотки, клавиши перемотки и щелчок по строке синхронного текста перематывают трек в программе, если она сообщает, где в нём находится, и принимает перемотку."
+            )),
+            CONTROL,
+            |ui| {
+                switch(ui, &mut settings.line_in_seek);
+            },
+        );
     });
     processing(
         ui,
@@ -3945,6 +3969,8 @@ fn reset(settings: &mut Settings, updates: &mut Updates) {
     settings.output_device_name = d.output_device_name;
     settings.line_in_device = d.line_in_device;
     settings.line_in_device_name = d.line_in_device_name;
+    settings.line_in_control = d.line_in_control;
+    settings.line_in_seek = d.line_in_seek;
     settings.dsp = d.dsp;
     settings.crossfade = d.crossfade;
     settings.crossfade_in_albums = d.crossfade_in_albums;

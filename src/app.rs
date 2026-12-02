@@ -243,6 +243,7 @@ impl App {
         player.set_crossfade(settings.crossfade, settings.crossfade_in_albums);
         player.set_manual_crossfade(settings.crossfade_manual);
         player.set_seek_crossfade(settings.crossfade_seek);
+        player.set_line_in_control(settings.line_in_control, settings.line_in_seek);
         let saved_playlist = load_playlist(&mut player, settings.playlist_current);
         // Played where it was left, once Play is pressed.
         if settings.playlist_position > 0
@@ -943,7 +944,10 @@ impl App {
             channels,
             position_ms: self.player.position_ms(),
             duration_ms: self.player.duration_ms(),
-            seekable: self.player.live.is_none(),
+            seekable: match self.player.live {
+                Some(_) => self.player.live_controls().is_some_and(|c| c.seek),
+                None => true,
+            },
             wandering: self.player.live.is_some() && self.player.duration_ms() == 0,
             remaining: self.settings.time_remaining,
             volume: self.player.volume,
@@ -1925,18 +1929,21 @@ impl App {
     /// or the current one past its first seconds (back to its start).
     fn has_previous(&self) -> bool {
         let p = &self.player;
-        p.live.is_none()
-            && (p.queue.before(p.queue.current()).is_some()
-                || (p.status != crate::player::Status::Stopped && p.position_ms() > 3000))
+        if p.live.is_some() {
+            return p.live_controls().is_some_and(|c| c.previous);
+        }
+        p.queue.before(p.queue.current()).is_some()
+            || (p.status != crate::player::Status::Stopped && p.position_ms() > 3000)
     }
 
     fn has_next(&self) -> bool {
-        self.player.live.is_none()
-            && self
-                .player
-                .queue
-                .after(self.player.queue.current())
-                .is_some()
+        if self.player.live.is_some() {
+            return self.player.live_controls().is_some_and(|c| c.next);
+        }
+        self.player
+            .queue
+            .after(self.player.queue.current())
+            .is_some()
     }
 
     /// The external input played (`Cmd::LineIn`), or stopped when it
@@ -2978,11 +2985,14 @@ impl eframe::App for App {
         if changed.keys {
             crate::keymap::publish(&self.settings.keys);
         }
-        // Another device for the external input playing: it goes on there.
+        // Another device for the external input playing: it goes on there
+        // (its program not paused, as a stop would).
         if changed.line_in && self.player.live.is_some() {
-            self.toggle_line_in();
-            self.toggle_line_in();
+            let name = self.settings.line_in_device_name.clone();
+            self.player.play_live(&self.settings.line_in_device, &name);
         }
+        self.player
+            .set_line_in_control(self.settings.line_in_control, self.settings.line_in_seek);
         if changed.any {
             self.place_changed = Some(Instant::now());
         }

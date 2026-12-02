@@ -1,8 +1,10 @@
 //! What another program plays, as Windows' media sessions tell it
 //! (`GlobalSystemMediaTransportControlsSessionManager`: what the flyout
 //! over the volume shows): the title, the artist, the album and the cover,
-//! shown in the player while the external input plays. Only read: the
-//! program is controlled in its own window (the user's choice). Any
+//! shown in the player while the external input plays, where in the track
+//! it is, whether it plays, and the buttons it takes; and the player's
+//! buttons sent to it (`Command`: previous, next, play, pause, a seek),
+//! when the settings let them (`line_in_control`, `line_in_seek`). Any
 //! program that has a session works: Yandex Music, Spotify, a browser
 //! (YouTube, the web players), AIMP, VLC.
 //!
@@ -11,8 +13,8 @@
 //! its executable's name against the sessions' app ids), else the one
 //! chosen before while it is there, else one playing, else Windows'
 //! current one; MetalAMP's own never. Read on a thread of its own
-//! ("sessions") every `TICK`: a program's answer is a call into it, which
-//! may take its time.
+//! ("sessions") every `TICK`, and at once after a command: a program's
+//! answer is a call into it, which may take its time.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -45,6 +47,10 @@ const COVER_MOST: u32 = 16 << 20;
 /// give its title first and its cover a moment later).
 const COVER_TRIES: u32 = 10;
 
+/// How long a place sought is shown while the program still tells the
+/// place it left (it tells the new one a moment after it has gone there).
+const SEEK_WAIT: Duration = Duration::from_secs(2);
+
 /// What plays, as its program tells it.
 #[derive(Clone, Default)]
 pub struct Playing {
@@ -59,6 +65,33 @@ pub struct Playing {
     /// Where in the track it is and how long it is, when the program
     /// tells.
     pub timeline: Option<Timeline>,
+    /// Whether it plays (else paused or stopped); none when it does not
+    /// tell.
+    pub playing: Option<bool>,
+    /// The buttons it takes.
+    pub controls: Controls,
+}
+
+/// The buttons a program takes from other programs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Controls {
+    pub previous: bool,
+    pub next: bool,
+    /// Play and pause (either, or the two in one).
+    pub pause: bool,
+    /// A place in the track.
+    pub seek: bool,
+}
+
+/// What the player asks of the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Previous,
+    Next,
+    Play,
+    Pause,
+    /// To this time of the track (ms).
+    Seek(u64),
 }
 
 /// A track's place as its program told it: programs tell it when it
@@ -71,6 +104,9 @@ pub struct Timeline {
     /// When the position was told.
     pub told: Instant,
     pub playing: bool,
+    /// The track's start in the program's time (100 ns): a seek is told
+    /// from it.
+    pub start: i64,
 }
 
 impl Timeline {
@@ -85,12 +121,13 @@ impl Timeline {
     }
 }
 
-/// Reads the sessions while it lives.
+/// Reads the sessions while it lives, and sends them the commands.
 pub struct Watcher {
     shared: Arc<Mutex<Option<Playing>>>,
-    /// Dropped to stop the thread, which is not waited for: a program's
-    /// answer may keep it a while.
-    _stop: Sender<()>,
+    /// Dropped to stop the thread, which is not waited for (a program's
+    /// answer may keep it a while); the commands sent before are still
+    /// sent (a pause as the external input stops).
+    commands: Sender<Command>,
 }
 
 impl Watcher {
@@ -98,18 +135,15 @@ impl Watcher {
     /// recording device's id).
     pub fn start(ctx: egui::Context, input: String) -> Watcher {
         let shared = Arc::new(Mutex::new(None));
-        let (stop, stopped) = channel();
+        let (commands, taken) = channel();
         let theirs = Arc::clone(&shared);
         if let Err(e) = std::thread::Builder::new()
             .name("sessions".into())
-            .spawn(move || run(&ctx, &input, &theirs, &stopped))
+            .spawn(move || run(&ctx, &input, &theirs, &taken))
         {
             log::warn!("cannot start the sessions thread: {e}");
         }
-        Watcher {
-            shared,
-            _stop: stop,
-        }
+        Watcher { shared, commands }
     }
 
     /// Where in its track it is, if the program tells.
@@ -121,6 +155,12 @@ impl Watcher {
             .timeline
     }
 
+    /// Whether it plays and the buttons it takes, if a program tells.
+    pub fn state(&self) -> Option<(Option<bool>, Controls)> {
+        let p = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        p.as_ref().map(|p| (p.playing, p.controls))
+    }
+
     /// What plays now, if a program tells.
     pub fn playing(&self) -> Option<Playing> {
         self.shared
@@ -128,15 +168,22 @@ impl Watcher {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+
+    /// The program asked to do `command` (if it takes it: `Controls`).
+    pub fn send(&self, command: Command) {
+        log::debug!("media session: {command:?}");
+        let _ = self.commands.send(command);
+    }
 }
 
-/// The thread: every `TICK` the session chosen read, and what it says
-/// given when it changed; ends when the watcher is dropped.
+/// The thread: every `TICK` (and at once after a command) the session
+/// chosen read, and what it says given when it changed; ends when the
+/// watcher is dropped, after the commands sent before.
 fn run(
     ctx: &egui::Context,
     input: &str,
     shared: &Mutex<Option<Playing>>,
-    stop: &Receiver<()>,
+    commands: &Receiver<Command>,
 ) {
     let _com = crate::audio::mf::com_init_mta();
     let mut manager: Option<Manager> = None;
@@ -145,6 +192,11 @@ fn run(
     let mut given: Option<(String, String, String, String)> = None;
     let mut cover_tries = 0;
     let mut revision = 0;
+    // The session read last, which the commands go to.
+    let mut current: Option<Session> = None;
+    // When a place was sought (`SEEK_WAIT`).
+    let mut sought: Option<Instant> = None;
+    let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if manager.is_none() {
             manager = Manager::RequestAsync()
@@ -164,21 +216,30 @@ fn run(
             Some((app, (title, artist, album, thumbnail))) if !title.trim().is_empty() => {
                 let key = (app.clone(), title.clone(), artist.clone(), album.clone());
                 let new = given.as_ref() != Some(&key);
-                let missing = shared
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .is_none_or(|p| p.cover.is_none());
+                let missing = lock().as_ref().is_none_or(|p| p.cover.is_none());
                 if new {
                     cover_tries = 0;
+                    sought = None;
                 }
-                let timeline = session.as_ref().and_then(timeline_of);
-                if !new
-                    && let Some(p) = shared.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
-                    && p.timeline != timeline
+                let (playing, controls) = session.as_ref().map_or((None, Controls::default()), state_of);
+                let mut timeline = session.as_ref().and_then(timeline_of);
+                // A place just sought, while the program still tells the
+                // one it left.
+                if let Some(at) = sought.filter(|at| at.elapsed() < SEEK_WAIT)
+                    && timeline.is_some_and(|t| t.told < at)
+                    && let Some(p) = lock().as_ref()
                 {
+                    timeline = p.timeline;
+                }
+                if !new && let Some(p) = lock().as_mut() {
+                    let changed =
+                        (p.timeline, p.playing, p.controls) != (timeline, playing, controls);
                     p.timeline = timeline;
-                    ctx.request_repaint();
+                    p.playing = playing;
+                    p.controls = controls;
+                    if changed {
+                        ctx.request_repaint();
+                    }
                 }
                 if new || (missing && cover_tries < COVER_TRIES) {
                     cover_tries += 1;
@@ -189,13 +250,15 @@ fn run(
                             "media session {app}: {artist} - {title}{}",
                             if cover.is_some() { ", a cover" } else { "" }
                         );
-                        *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some(Playing {
+                        *lock() = Some(Playing {
                             title,
                             artist,
                             album,
                             cover,
                             revision,
                             timeline,
+                            playing,
+                            controls,
                         });
                         ctx.request_repaint();
                     }
@@ -204,16 +267,100 @@ fn run(
             }
             _ => {
                 if given.take().is_some() {
-                    *shared.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    *lock() = None;
                     ctx.request_repaint();
                 }
             }
         }
-        match stop.recv_timeout(TICK) {
+        current = session.or(current.filter(|_| given.is_some()));
+        // The next turn: a command, or the tick.
+        match commands.recv_timeout(TICK) {
+            Ok(command) => {
+                let Some(session) = &current else { continue };
+                // The track's start for a seek, the lock let go before
+                // the program is called (and taken again after it).
+                let start = lock().as_ref().and_then(|p| p.timeline).map_or(0, |t| t.start);
+                match obey(session, command, start) {
+                    Ok(true) => {
+                        // Shown at once, before the program tells it.
+                        if let Some(p) = lock().as_mut() {
+                            told_ahead(p, command);
+                            ctx.request_repaint();
+                        }
+                        if matches!(command, Command::Seek(_)) {
+                            sought = Some(Instant::now());
+                        }
+                    }
+                    Ok(false) => log::debug!("media session: {command:?} not taken"),
+                    Err(e) => log::debug!("media session: {command:?}: {e}"),
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
-            _ => return,
+            Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// `command` sent to `session` (a seek is told from the track's `start`,
+/// in its time); whether it took it.
+fn obey(session: &Session, command: Command, start: i64) -> Result<bool> {
+    let op = match command {
+        Command::Previous => session.TrySkipPreviousAsync()?,
+        Command::Next => session.TrySkipNextAsync()?,
+        Command::Play => session.TryPlayAsync()?,
+        Command::Pause => session.TryPauseAsync()?,
+        Command::Seek(ms) => session.TryChangePlaybackPositionAsync(start + ms as i64 * 10_000)?,
+    };
+    op.join()
+}
+
+/// What `command`, taken, makes of what is shown, before the program
+/// tells it: playing or paused, the place sought.
+fn told_ahead(p: &mut Playing, command: Command) {
+    let now = Instant::now();
+    let playing = match command {
+        Command::Play => true,
+        Command::Pause => false,
+        Command::Seek(ms) => {
+            if let Some(t) = &mut p.timeline {
+                t.position_ms = ms.min(t.length_ms);
+                t.told = now;
+            }
+            return;
+        }
+        Command::Previous | Command::Next => return,
+    };
+    p.playing = Some(playing);
+    if let Some(t) = &mut p.timeline {
+        t.position_ms = t.now_ms();
+        t.told = now;
+        t.playing = playing;
+    }
+}
+
+/// Whether `session` plays (none when it does not tell) and the buttons
+/// it takes.
+fn state_of(session: &Session) -> (Option<bool>, Controls) {
+    let Ok(info) = session.GetPlaybackInfo() else {
+        return (None, Controls::default());
+    };
+    let playing = match info.PlaybackStatus() {
+        Ok(Status::Playing) => Some(true),
+        Ok(Status::Paused | Status::Stopped) => Some(false),
+        _ => None,
+    };
+    let controls = info.Controls().map_or(Controls::default(), |c| {
+        let on = |r: Result<bool>| r.unwrap_or(false);
+        Controls {
+            previous: on(c.IsPreviousEnabled()),
+            next: on(c.IsNextEnabled()),
+            pause: on(c.IsPlayPauseToggleEnabled())
+                || on(c.IsPauseEnabled())
+                || on(c.IsPlayEnabled()),
+            seek: on(c.IsPlaybackPositionEnabled()),
+        }
+    });
+    (playing, controls)
 }
 
 /// The title, the artist, the album and the cover's reference of what
@@ -260,6 +407,7 @@ fn timeline_of(session: &Session) -> Option<Timeline> {
         length_ms: ms(end - start),
         told,
         playing,
+        start,
     })
 }
 
@@ -457,6 +605,7 @@ mod tests {
             length_ms: 252_215,
             told,
             playing: true,
+            start: 0,
         };
         let now = playing.now_ms();
         assert!((247_073..=247_573).contains(&now), "{now}");
@@ -470,6 +619,88 @@ mod tests {
             ..playing
         };
         assert_eq!(paused.now_ms(), 227_073);
+    }
+
+    /// A command taken is shown before the program tells it: a pause stops
+    /// the time where it is, a seek goes to the place (not past the end).
+    #[test]
+    fn a_command_is_shown_at_once() {
+        let mut p = Playing {
+            playing: Some(true),
+            timeline: Some(Timeline {
+                position_ms: 10_000,
+                length_ms: 200_000,
+                told: Instant::now() - Duration::from_secs(5),
+                playing: true,
+                start: 0,
+            }),
+            ..Default::default()
+        };
+        told_ahead(&mut p, Command::Pause);
+        assert_eq!(p.playing, Some(false));
+        let t = p.timeline.unwrap();
+        assert!(!t.playing);
+        assert!((15_000..15_500).contains(&t.now_ms()), "{}", t.now_ms());
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(p.timeline.unwrap().now_ms(), t.now_ms());
+        told_ahead(&mut p, Command::Seek(300_000));
+        assert_eq!(p.timeline.unwrap().now_ms(), 200_000);
+        told_ahead(&mut p, Command::Seek(60_000));
+        assert_eq!(p.timeline.unwrap().now_ms(), 60_000);
+        told_ahead(&mut p, Command::Next);
+        assert_eq!(p.playing, Some(false));
+    }
+
+    /// `cargo test media_session_obeys -- --ignored --nocapture`: the
+    /// program playing into VB-Audio's cable (Yandex Music, playing) told,
+    /// through a `Watcher` as the player does: a pause, a play, a seek to
+    /// 0:30, the next track and back; each checked as it then tells it.
+    /// It changes what the user hears: ask first.
+    #[test]
+    #[ignore = "controls the user's program"]
+    fn media_session_obeys() {
+        let inputs = crate::audio::capture::list_inputs();
+        let cable = inputs
+            .iter()
+            .find(|d| d.name.contains("CABLE Output"))
+            .expect("VB-Audio's CABLE Output");
+        let watcher = Watcher::start(egui::Context::default(), cable.id.clone());
+        let wait = |secs: u64| std::thread::sleep(Duration::from_millis(secs * 1000));
+        let mut first = None;
+        for turn in 0..40 {
+            first = watcher.playing().filter(|p| p.playing == Some(true));
+            if first.is_some() {
+                break;
+            }
+            // Paused (by a run cut short): played.
+            if turn == 8 && watcher.state().is_some_and(|(playing, _)| playing == Some(false)) {
+                watcher.send(Command::Play);
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let first = first.expect("a program playing into the cable");
+        println!("{} - {}: {:?}", first.artist, first.title, first.controls);
+        watcher.send(Command::Pause);
+        wait(2);
+        assert_eq!(watcher.state().unwrap().0, Some(false), "paused");
+        watcher.send(Command::Play);
+        wait(2);
+        assert_eq!(watcher.state().unwrap().0, Some(true), "playing");
+        watcher.send(Command::Seek(30_000));
+        wait(3);
+        let at = watcher.timeline().unwrap().now_ms();
+        println!("sought to 0:30: at {at} ms");
+        assert!((30_000..36_000).contains(&at), "{at}");
+        watcher.send(Command::Next);
+        wait(3);
+        let next = watcher.playing().unwrap();
+        println!("next: {} - {}", next.artist, next.title);
+        assert_ne!(next.title, first.title);
+        watcher.send(Command::Previous);
+        wait(3);
+        let back = watcher.playing().unwrap();
+        println!("previous: {} - {}", back.artist, back.title);
+        assert_eq!(back.title, first.title);
     }
 
     /// `cargo test media_sessions_now -- --ignored --nocapture`: the media
@@ -503,6 +734,19 @@ mod tests {
             }
             let read = timeline_of(&session).map(|t| (t.now_ms(), t.length_ms, t.playing));
             println!("  as shown: (now ms, length ms, playing) {read:?}");
+            // The buttons it takes.
+            if let Ok(c) = session.GetPlaybackInfo().and_then(|i| i.Controls()) {
+                let on = |r: Result<bool>| r.unwrap_or(false);
+                println!(
+                    "  controls: play {}, pause {}, play/pause {}, next {}, previous {}, position {}",
+                    on(c.IsPlayEnabled()),
+                    on(c.IsPauseEnabled()),
+                    on(c.IsPlayPauseToggleEnabled()),
+                    on(c.IsNextEnabled()),
+                    on(c.IsPreviousEnabled()),
+                    on(c.IsPlaybackPositionEnabled()),
+                );
+            }
         }
         let current = manager.GetCurrentSession().and_then(|s| s.SourceAppUserModelId());
         println!("current: {current:?}");
