@@ -3,48 +3,102 @@
 //! asks for it. Windows changes the system's volume on them before the
 //! active window could answer (winit skips `DefWindowProc` for keys, and
 //! the volume changes anyway), so the window's messages cannot take them: a
-//! low-level keyboard hook (`WH_KEYBOARD_LL`) sees them first, queues them
-//! as `win::Hooked::Volume` and keeps them from Windows. The hook lives on
-//! a thread of its own with its own message loop: Windows drops a hook that
-//! answers late (`LowLevelHooksTimeout`), and a frame of the window's may
-//! take that long. Made only while the setting is on, and the hook looks at
-//! these three keys only.
+//! low-level keyboard hook (`WH_KEYBOARD_LL`) sees them first and keeps
+//! them from Windows. The hook lives on a thread of its own with its own
+//! message loop, and does nothing that can wait: Windows passes a key on
+//! when the hook answers late (`LowLevelHooksTimeout`) and may drop the
+//! hook, and waking the window (`win::hook_volume`, egui's
+//! `request_repaint`) waits for egui's lock while a frame holds it. What the
+//! hook saw goes down a channel to a second thread, which queues the key as
+//! `win::Hooked::Volume` and logs it. Made only while the setting is on, and
+//! the hook looks at these three keys only.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+
+use crate::win::VolumeKey;
 
 /// The keys are taken only while a window of this process is active
 /// ([`set_only_own`]).
 static ONLY_OWN: AtomicBool = AtomicBool::new(true);
 
-/// The hook's thread; dropped, the hook is taken away.
+/// The way from the hook to the forwarding thread, while there is a hook.
+static FORWARD: Mutex<Option<Sender<Seen>>> = Mutex::new(None);
+
+/// A volume key the hook saw.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    key: VolumeKey,
+    /// Pressed (else released).
+    down: bool,
+    /// Taken (kept from Windows), else passed on.
+    taken: bool,
+    /// Sent by a program (`SendInput`), not by a device.
+    injected: bool,
+    /// The process of the active window (0: none).
+    foreground: u32,
+}
+
+/// The hook's thread and the forwarding one; dropped, the hook is taken
+/// away.
 pub struct Hook {
     thread: u32,
     join: Option<std::thread::JoinHandle<()>>,
+    forward: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Hook {
     /// The hook set on a thread of its own; `None` if Windows refused it.
     pub fn new() -> Option<Hook> {
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel::<Seen>();
+        let forward = std::thread::Builder::new()
+            .name("volume keys forward".into())
+            .spawn(move || {
+                let own = std::process::id();
+                for seen in seen_rx {
+                    if seen.down {
+                        log::debug!(
+                            "volume key {:?} {} (active window's process {}{}{})",
+                            seen.key,
+                            if seen.taken { "taken" } else { "passed on" },
+                            seen.foreground,
+                            if seen.foreground == own { ", this one" } else { "" },
+                            if seen.injected { ", injected" } else { "" },
+                        );
+                    }
+                    if seen.taken && seen.down {
+                        crate::win::hook_volume(seen.key);
+                    }
+                }
+            })
+            .ok()?;
+        if let Ok(mut f) = FORWARD.lock() {
+            *f = Some(seen_tx);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let join = std::thread::Builder::new()
             .name("volume keys".into())
             .spawn(move || run(tx))
-            .ok()?;
-        match rx.recv() {
-            Ok(Some(thread)) => {
-                log::debug!("volume keys hooked");
-                Some(Hook {
-                    thread,
-                    join: Some(join),
-                })
-            }
+            .ok();
+        let thread = match join.as_ref().map(|_| rx.recv()) {
+            Some(Ok(Some(thread))) => thread,
             _ => {
-                let _ = join.join();
-                None
+                if let Some(join) = join {
+                    let _ = join.join();
+                }
+                stop_forwarding(forward);
+                return None;
             }
-        }
+        };
+        log::debug!("volume keys hooked");
+        Some(Hook {
+            thread,
+            join,
+            forward: Some(forward),
+        })
     }
 }
 
@@ -55,8 +109,20 @@ impl Drop for Hook {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+        if let Some(forward) = self.forward.take() {
+            stop_forwarding(forward);
+        }
         log::debug!("volume keys let go");
     }
+}
+
+/// The channel closed (its sender dropped) and the forwarding thread,
+/// whose loop then ends, waited for.
+fn stop_forwarding(forward: std::thread::JoinHandle<()>) {
+    if let Ok(mut f) = FORWARD.lock() {
+        *f = None;
+    }
+    let _ = forward.join();
 }
 
 /// Whether the keys are taken only while a window of this process is
@@ -93,8 +159,7 @@ fn run(tx: std::sync::mpsc::Sender<Option<u32>>) {
 }
 
 /// The volume key of a virtual key code.
-fn volume_vk(vk: u32) -> Option<crate::win::VolumeKey> {
-    use crate::win::VolumeKey;
+fn volume_vk(vk: u32) -> Option<VolumeKey> {
     match vk {
         0xAD => Some(VolumeKey::Mute), // VK_VOLUME_MUTE
         0xAE => Some(VolumeKey::Down), // VK_VOLUME_DOWN
@@ -103,35 +168,47 @@ fn volume_vk(vk: u32) -> Option<crate::win::VolumeKey> {
     }
 }
 
-/// Whether the active window is one of this process's.
-fn own_foreground() -> bool {
-    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+/// The process of the active window (0: none).
+fn foreground_process() -> u32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.is_null() {
-        return false;
+        return 0;
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    pid == unsafe { GetCurrentProcessId() }
+    pid
 }
 
-/// The hook: a volume key, when it is the player's, is queued (pressed;
-/// held, it repeats as Windows' own volume does) and kept from Windows
-/// (pressed and released alike). Quick: it holds up every key typed.
+/// The hook: a volume key, when it is the player's, is sent to the
+/// forwarding thread (pressed; held, it repeats as Windows' own volume
+/// does) and kept from Windows (pressed and released alike). Quick, and
+/// never waits for a lock: it holds up every key typed.
 unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_SYSKEYDOWN,
+        CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_SYSKEYDOWN,
     };
     if code == HC_ACTION as i32 && lparam != 0 {
         let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        if let Some(key) = volume_vk(info.vkCode)
-            && (!ONLY_OWN.load(Ordering::Relaxed) || own_foreground())
-        {
-            if matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
-                crate::win::hook_volume(key);
+        if let Some(key) = volume_vk(info.vkCode) {
+            let foreground = foreground_process();
+            let taken = !ONLY_OWN.load(Ordering::Relaxed) || foreground == std::process::id();
+            let seen = Seen {
+                key,
+                down: matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
+                taken,
+                injected: info.flags & LLKHF_INJECTED != 0,
+                foreground,
+            };
+            // Busy only while the hook is made or dropped.
+            if let Ok(f) = FORWARD.try_lock()
+                && let Some(tx) = f.as_ref()
+            {
+                let _ = tx.send(seen);
             }
-            return 1;
+            if taken {
+                return 1;
+            }
         }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
@@ -156,5 +233,6 @@ mod tests {
     fn hook_is_set_and_dropped() {
         let hook = super::Hook::new().expect("hook");
         drop(hook);
+        assert!(super::FORWARD.lock().unwrap().is_none());
     }
 }
