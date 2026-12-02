@@ -461,6 +461,22 @@ impl Player {
         }
     }
 
+    /// Where the track heard is, for its lyrics: the external input's
+    /// time is that of its program's track, unknown when it does not
+    /// tell, and not sought.
+    pub fn lyrics_at(&self) -> crate::ui::lyrics::At {
+        match self.live {
+            Some(_) => crate::ui::lyrics::At {
+                position_ms: self.live_timeline().map(|t| t.now_ms()),
+                seekable: false,
+            },
+            None => crate::ui::lyrics::At {
+                position_ms: Some(self.engine.position_ms()),
+                seekable: true,
+            },
+        }
+    }
+
     /// The external input's program's timeline, while it plays and tells.
     fn live_timeline(&self) -> Option<crate::sessions::Timeline> {
         self.live.as_ref()?;

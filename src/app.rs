@@ -615,6 +615,26 @@ impl App {
         if !wanted {
             return;
         }
+        // The external input: LRCLIB's, by what its program says it plays
+        // (no file: its own lyrics are not looked for, nor written).
+        if self.player.live.is_some() {
+            let ask = self.player.live_playing().map(|p| crate::lyrics::Ask {
+                // No file can have it (`<` is not allowed in a name), and
+                // its extension is none of a tag's: nothing to write into.
+                path: PathBuf::from(format!("<external input>/{} - {}.external", p.artist, p.title)),
+                duration_ms: p.timeline.map_or(0, |t| t.length_ms.min(u64::from(u32::MAX)) as u32),
+                artist: p.artist,
+                title: p.title,
+                album: p.album,
+                online: self.settings.lyrics_online,
+                lrclib_first: true,
+            });
+            match ask {
+                Some(ask) => self.lyrics.follow(ctx, Some(ask)),
+                None => self.lyrics.clear(),
+            }
+            return;
+        }
         let Some(path) = self.playing_or_current_path() else {
             self.lyrics.clear();
             return;
@@ -2695,7 +2715,7 @@ impl eframe::App for App {
             title: &title,
             second: &second,
             state: self.lyrics.state(),
-            position_ms: self.player.position_ms(),
+            at: self.player.lyrics_at(),
             online: self.settings.lyrics_online,
             dock: !alone,
         };

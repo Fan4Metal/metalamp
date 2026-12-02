@@ -66,13 +66,14 @@ struct Scroll {
     hand_until: f64,
 }
 
-/// The lyrics in `rect`, shown at `place` (for the menu's items).
+/// The lyrics in `rect`, shown at `place` (for the menu's items). `at`:
+/// where the track is and whether a click on a synced line seeks there.
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
     id: egui::Id,
     state: &State,
-    position_ms: u64,
+    at: At,
     online: bool,
     place: Place,
 ) -> Vec<Act> {
@@ -192,7 +193,7 @@ pub fn show(
                     resp.clone().on_hover_text(e.as_str());
                 }
             }
-            if let Some(ms) = lines(ui, &resp, inner, text, position_ms) {
+            if let Some(ms) = lines(ui, &resp, inner, text, at) {
                 acts.push(Act::Seek(ms));
             }
             if resp.hovered() {
@@ -353,14 +354,27 @@ fn again_button(ui: &mut Ui, id: egui::Id, centre: egui::Pos2) -> bool {
         .clicked()
 }
 
+/// Where the track heard is, for the lyrics.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct At {
+    /// Its time; none when not known (the external input's program does
+    /// not tell): synced lyrics are then shown as plain ones.
+    pub position_ms: Option<u64>,
+    /// A synced line clicked seeks there (not in what the external input
+    /// plays: its program is controlled in its own window).
+    pub seekable: bool,
+}
+
 /// The lines, scrolled; the time of a synced line clicked.
 fn lines(
     ui: &mut Ui,
     resp: &egui::Response,
     inner: Rect,
     text: &Text,
-    position_ms: u64,
+    at: At,
 ) -> Option<u64> {
+    // Lit and followed by the time, when it is known.
+    let follows = text.synced && at.position_ms.is_some();
     let id = resp.id.with("scroll");
     let now = ui.input(|i| i.time);
     let key = std::ptr::from_ref(text) as usize;
@@ -371,7 +385,7 @@ fn lines(
             text: key,
             ..Default::default()
         });
-    let current = text.current(position_ms);
+    let current = at.position_ms.and_then(|ms| text.current(ms));
     // Laid out once for their heights; the colours are given at painting.
     let galleys: Vec<_> = text
         .lines
@@ -413,7 +427,7 @@ fn lines(
             ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         }
     }
-    if text.synced && now >= scroll.hand_until {
+    if follows && now >= scroll.hand_until {
         let target = current.map_or(0.0, |i| {
             tops[i] + galleys[i].size().y / 2.0 - inner.height() * FOLLOW_AT
         });
@@ -433,7 +447,7 @@ fn lines(
     // The line under the pointer, when synced: it seeks.
     let hovered = resp
         .hover_pos()
-        .filter(|p| inner.contains(*p) && text.synced)
+        .filter(|p| inner.contains(*p) && follows && at.seekable)
         .and_then(|p| {
             let y = p.y - inner.top() + scroll.offset;
             (0..galleys.len()).find(|&i| y >= tops[i] && y < tops[i] + galleys[i].size().y)
@@ -452,7 +466,7 @@ fn lines(
             palette::playing()
         } else if Some(i) == hovered {
             palette::text_bright()
-        } else if text.synced {
+        } else if follows {
             palette::text_weak()
         } else {
             palette::list_text()
@@ -535,7 +549,7 @@ pub struct Shown<'a> {
     pub title: &'a str,
     pub second: &'a str,
     pub state: &'a State,
-    pub position_ms: u64,
+    pub at: At,
     pub online: bool,
     /// The lyrics may go back under the playlist (the layout with the
     /// library).
@@ -649,7 +663,7 @@ impl LyricsWindow {
                         room,
                         egui::Id::new("lyrics_window_panel"),
                         shown.state,
-                        shown.position_ms,
+                        shown.at,
                         shown.online,
                         Place::Window { dock: shown.dock },
                     );

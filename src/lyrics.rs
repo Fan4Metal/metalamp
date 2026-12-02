@@ -1561,4 +1561,36 @@ mod tests {
         println!("{record:?}");
         assert!(record.has_lyrics());
     }
+
+    /// The external input's ask (`App::follow_lyrics`: no file, its path
+    /// one no file can have) finds LRCLIB's lyrics, synced, and has none
+    /// to write into a tag. LRCLIB asked for real, a well-known song.
+    #[test]
+    #[ignore]
+    fn lyrics_of_the_external_input() {
+        let ask = Ask {
+            path: PathBuf::from("<external input>/Queen - Bohemian Rhapsody.external"),
+            artist: "Queen".into(),
+            title: "Bohemian Rhapsody".into(),
+            album: String::new(),
+            duration_ms: 355_000,
+            online: true,
+            lrclib_first: true,
+        };
+        let cache = std::env::temp_dir().join(format!("metalamp_live_lyrics_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(&cache).unwrap();
+        let state = look_in(&ask, How::Usual, Some(&cache), &|a| {
+            ask_lrclib(a).map_err(|f| f.text)
+        });
+        let _ = std::fs::remove_dir_all(&cache);
+        match state {
+            State::Found(text) => {
+                assert_eq!(text.source, Source::Lrclib);
+                assert!(text.synced);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!crate::library::edit::writable(&ask.path));
+    }
 }

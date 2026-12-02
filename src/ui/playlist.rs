@@ -560,7 +560,7 @@ pub fn show(
             r,
             egui::Id::new("playlist_lyrics"),
             lyrics,
-            player.position_ms(),
+            player.lyrics_at(),
             online,
             crate::ui::lyrics::Place::Panel(*shows),
         );
