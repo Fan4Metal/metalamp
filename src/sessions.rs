@@ -8,11 +8,13 @@
 //! program that has a session works: Yandex Music, Spotify, a browser
 //! (YouTube, the web players), AIMP, VLC.
 //!
-//! Which session (`choose`): that of a program playing into the cable
-//! (an audio session on the output that plays into the external input,
-//! its executable's name against the sessions' app ids), else the one
-//! chosen before while it is there, else one playing, else Windows'
-//! current one; MetalAMP's own never. Read on a thread of its own
+//! Which session (`choose`, `pick`): that of a program on the cable (an
+//! audio session, playing or paused, on the output that plays into the
+//! external input, its executable's name against the sessions' app ids);
+//! else, only while sound goes into the cable from a program not known by
+//! its name, the one chosen before, one playing, or Windows' current one;
+//! else none (the browser playing elsewhere was shown and controlled once
+//! Yandex Music was closed); MetalAMP's own never. Read on a thread of its own
 //! ("sessions") every `TICK`, and at once after a command: a program's
 //! answer is a call into it, which may take its time.
 
@@ -507,10 +509,60 @@ fn cover_bytes(thumbnail: &IRandomAccessStreamReference) -> Result<Vec<u8>> {
 struct Look {
     /// The app id chosen last.
     chosen: Option<String>,
-    /// The executables' names (lower case, without `.exe`) of the
-    /// programs playing into the cable, and when they were looked for.
-    cable: Vec<String>,
+    /// The programs with an audio session on the cable (`on_cable`), and
+    /// when they were looked for.
+    cable: Vec<OnCable>,
     looked: Option<Instant>,
+}
+
+/// A program with an audio session on the output that plays into the
+/// external input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OnCable {
+    /// Its executable's name, lower case, without `.exe`.
+    exe: String,
+    /// Its sound goes there now (else paused: the session stays while the
+    /// program does).
+    active: bool,
+}
+
+/// Which session to show (`Look::choose`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    /// This one of those listed.
+    At(usize),
+    /// Windows' current one.
+    Current,
+    None,
+}
+
+/// Which of the sessions (their app ids, whether each plays) to show for
+/// the programs on the cable, `chosen` the app id shown last: one of a
+/// program on the cable by its name (paused too); else, when sound goes
+/// into the cable from a program not known by its name (Firefox's app id
+/// is a number), the one chosen before, one playing, or Windows' current
+/// one; else none: a session of a program playing elsewhere would be
+/// shown, and controlled, while it is not heard (it was, Yandex Music
+/// closed).
+fn pick(sessions: &[(String, bool)], cable: &[OnCable], chosen: Option<&str>) -> Pick {
+    let named = |only_active: bool| {
+        sessions.iter().position(|(app, _)| {
+            cable
+                .iter()
+                .any(|c| (c.active || !only_active) && same_program(app, &c.exe))
+        })
+    };
+    if let Some(i) = named(true).or_else(|| named(false)) {
+        return Pick::At(i);
+    }
+    if !cable.iter().any(|c| c.active) {
+        return Pick::None;
+    }
+    sessions
+        .iter()
+        .position(|(app, _)| chosen == Some(app.as_str()))
+        .or_else(|| sessions.iter().position(|(_, playing)| *playing))
+        .map_or(Pick::Current, Pick::At)
 }
 
 impl Look {
@@ -518,7 +570,7 @@ impl Look {
     fn choose(&mut self, manager: &Manager, input: &str) -> Result<Option<(Session, String)>> {
         if self.looked.is_none_or(|t| t.elapsed() >= CABLE_EVERY) {
             self.looked = Some(Instant::now());
-            self.cable = playing_into(input);
+            self.cable = on_cable(input);
         }
         let mut sessions = Vec::new();
         for session in manager.GetSessions()? {
@@ -536,22 +588,16 @@ impl Look {
                 .and_then(|i| i.PlaybackStatus())
                 .is_ok_and(|st| st == Status::Playing)
         };
-        let at = sessions
-            .iter()
-            .position(|(_, app)| self.cable.iter().any(|exe| same_program(app, exe)))
-            .or_else(|| {
-                sessions
-                    .iter()
-                    .position(|(_, app)| self.chosen.as_deref() == Some(app))
-            })
-            .or_else(|| sessions.iter().position(|(s, _)| playing(s)));
-        let found = match at {
-            Some(i) => Some(sessions.swap_remove(i)),
-            None => manager
+        let listed: Vec<(String, bool)> =
+            sessions.iter().map(|(s, app)| (app.clone(), playing(s))).collect();
+        let found = match pick(&listed, &self.cable, self.chosen.as_deref()) {
+            Pick::At(i) => Some(sessions.swap_remove(i)),
+            Pick::Current => manager
                 .GetCurrentSession()
                 .ok()
                 .and_then(|s| Some((s.clone(), s.SourceAppUserModelId().ok()?.to_string())))
                 .filter(|(_, app)| !is_own(app)),
+            Pick::None => None,
         };
         self.chosen = found.as_ref().map(|(_, app)| app.clone());
         Ok(found)
@@ -579,24 +625,26 @@ fn same_program(app: &str, exe: &str) -> bool {
         || app.chars().count() >= 3 && exe.contains(&app)
 }
 
-/// The executables' names (lower case, without `.exe`) of the programs
-/// with an audio session active on the outputs that play into `input`.
-fn playing_into(input: &str) -> Vec<String> {
-    let mut names: Vec<String> = crate::audio::capture::outputs_into(input)
+/// The programs with an audio session on the outputs that play into
+/// `input`: active, or paused (inactive; not one that has ended).
+fn on_cable(input: &str) -> Vec<OnCable> {
+    let mut found: Vec<OnCable> = crate::audio::capture::outputs_into(input)
         .iter()
         .flat_map(|output| processes_on(output).unwrap_or_default())
-        .filter_map(executable)
+        .filter_map(|(pid, active)| Some(OnCable { exe: executable(pid)?, active }))
         .collect();
-    names.sort();
-    names.dedup();
-    names
+    // One program may have several sessions: active if any is.
+    found.sort_by(|a, b| a.exe.cmp(&b.exe).then(b.active.cmp(&a.active)));
+    found.dedup_by(|a, b| a.exe == b.exe);
+    found
 }
 
-/// The processes with an active audio session on the output `id`.
-fn processes_on(id: &str) -> Result<Vec<u32>> {
+/// The processes with an audio session on the output `id` that has not
+/// ended, and whether it is active.
+fn processes_on(id: &str) -> Result<Vec<(u32, bool)>> {
     use windows::Win32::Media::Audio::{
-        AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
-        IMMDeviceEnumerator, MMDeviceEnumerator,
+        AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2,
+        IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
     use windows::core::Interface;
@@ -610,11 +658,12 @@ fn processes_on(id: &str) -> Result<Vec<u32>> {
             let Ok(control) = all.GetSession(i).and_then(|s| s.cast::<IAudioSessionControl2>()) else {
                 continue;
             };
-            if control.GetState().is_ok_and(|s| s == AudioSessionStateActive)
+            let Ok(state) = control.GetState() else { continue };
+            if state != AudioSessionStateExpired
                 && let Ok(pid) = control.GetProcessId()
                 && pid != 0
             {
-                out.push(pid);
+                out.push((pid, state == AudioSessionStateActive));
             }
         }
         Ok(out)
@@ -701,6 +750,40 @@ mod tests {
             ..playing
         };
         assert!(!Timeline::same(Some(playing), Some(told_anew)));
+    }
+
+    /// The session shown is that of a program on the cable, paused too;
+    /// another only when sound goes into the cable from a program not known
+    /// by name; none when nothing plays into it (Yandex Music closed: the
+    /// browser playing elsewhere was shown and controlled).
+    #[test]
+    fn the_session_shown_is_the_cables() {
+        let on = |exe: &str, active: bool| OnCable {
+            exe: exe.into(),
+            active,
+        };
+        let sessions = vec![
+            ("Chrome".to_owned(), true),
+            ("Яндекс Музыка.exe".to_owned(), false),
+            ("308046B0AF4A39CB".to_owned(), false),
+        ];
+        // Yandex Music on the cable, paused, a browser playing elsewhere.
+        assert_eq!(pick(&sessions, &[on("яндекс музыка", false)], None), Pick::At(1));
+        // Active before paused: a program heard goes first.
+        assert_eq!(
+            pick(&sessions, &[on("яндекс музыка", false), on("chrome", true)], None),
+            Pick::At(0)
+        );
+        // Yandex Music closed: nothing on the cable, nothing shown.
+        assert_eq!(pick(&sessions, &[], Some("Яндекс Музыка.exe")), Pick::None);
+        // Only a program not known by name, paused: none either.
+        assert_eq!(pick(&sessions, &[on("firefox", false)], None), Pick::None);
+        // Firefox playing into the cable (its app id a number): the one
+        // chosen before, else one playing, else Windows' current one.
+        let firefox = [on("firefox", true)];
+        assert_eq!(pick(&sessions, &firefox, Some("308046B0AF4A39CB")), Pick::At(2));
+        assert_eq!(pick(&sessions, &firefox, None), Pick::At(0));
+        assert_eq!(pick(&[("Other".to_owned(), false)], &firefox, None), Pick::Current);
     }
 
     /// A command taken is shown before the program tells it: a pause stops
@@ -853,7 +936,7 @@ mod tests {
             .iter()
             .find(|d| d.name.contains("CABLE Output"))
             .expect("VB-Audio's CABLE Output");
-        println!("playing into the cable: {:?}", playing_into(&cable.id));
+        println!("on the cable: {:?}", on_cable(&cable.id));
         let mut look = Look::default();
         let chosen = look.choose(&manager, &cable.id).unwrap().map(|(_, app)| app);
         println!("chosen: {chosen:?}");
