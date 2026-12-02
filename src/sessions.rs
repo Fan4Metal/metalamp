@@ -119,6 +119,22 @@ impl Timeline {
         };
         (self.position_ms + gone).min(self.length_ms)
     }
+
+    /// Whether `a` and `b` tell the same: `told` is worked out anew at
+    /// each read (`timeline_of`: the time since the program told it, from
+    /// now), so it differs by a little each time.
+    fn same(a: Option<Timeline>, b: Option<Timeline>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                let apart = if a.told > b.told { a.told - b.told } else { b.told - a.told };
+                (a.position_ms, a.length_ms, a.playing, a.start)
+                    == (b.position_ms, b.length_ms, b.playing, b.start)
+                    && apart < Duration::from_millis(50)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Reads the sessions while it lives, and sends them the commands.
@@ -245,8 +261,8 @@ fn run(
                     timeline = p.timeline;
                 }
                 if !new && let Some(p) = lock().as_mut() {
-                    let changed =
-                        (p.timeline, p.playing, p.controls) != (timeline, playing, controls);
+                    let changed = (p.playing, p.controls) != (playing, controls)
+                        || !Timeline::same(p.timeline, timeline);
                     p.timeline = timeline;
                     p.playing = playing;
                     p.controls = controls;
@@ -649,6 +665,20 @@ mod tests {
             ..playing
         };
         assert_eq!(paused.now_ms(), 227_073);
+        // Read again a moment later: the same, though `told` moved a bit.
+        let again = Timeline {
+            told: told + Duration::from_millis(3),
+            ..playing
+        };
+        assert!(Timeline::same(Some(playing), Some(again)));
+        assert!(Timeline::same(None, None));
+        assert!(!Timeline::same(Some(playing), Some(paused)));
+        assert!(!Timeline::same(Some(playing), None));
+        let told_anew = Timeline {
+            told: told + Duration::from_secs(1),
+            ..playing
+        };
+        assert!(!Timeline::same(Some(playing), Some(told_anew)));
     }
 
     /// A command taken is shown before the program tells it: a pause stops
