@@ -265,23 +265,29 @@ mod tests {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(60);
-        let mut run = |out: &mut Wasapi, secs: u64| -> (f64, f64) {
+        // The frames read from the cable, taken from the stream by the
+        // output (written, less what it holds more than at the start) and
+        // told by its clock, each a second.
+        let mut run = |out: &mut Wasapi, secs: u64| -> (f64, f64, f64) {
             let mut got = Vec::new();
+            let held = |out: &mut Wasapi| (out.buffer_frames() - out.room().unwrap()) as i64;
             // Settled first: the first packets come in a burst.
             capture.flush();
-            let (began, heard0, read0) = (Instant::now(), out.heard().unwrap(), capture.frames);
+            let (began, heard0, read0, held0) =
+                (Instant::now(), out.heard().unwrap(), capture.frames, held(out));
+            let mut written = 0i64;
             while began.elapsed() < Duration::from_secs(secs) {
                 std::thread::sleep(Duration::from_millis(10));
                 got.clear();
                 capture.read(&mut got).unwrap();
-                let room = out.room().unwrap() as usize;
-                let held = out.buffer_frames() as usize - room;
-                let want = (rate as usize / 10).saturating_sub(held);
+                let want = (rate as i64 / 10 - held(out)).max(0) as usize;
                 out.write(&vec![0.0; want * channels]).unwrap();
+                written += want as i64;
             }
             let t = began.elapsed().as_secs_f64();
             (
                 (capture.frames - read0) as f64 / t,
+                (written - (held(out) - held0)) as f64 / t,
                 (out.heard().unwrap() - heard0) as f64 / t,
             )
         };
@@ -289,16 +295,16 @@ mod tests {
         out.start().unwrap();
         // Over a second in: the clock's start aside.
         run(&mut out, 2);
-        let (cable, card) = run(&mut out, seconds);
+        let (cable, card, clock) = run(&mut out, seconds);
         println!(
-            "{} at {rate} Hz: the cable {cable:.2} Hz, the card {card:.2} Hz, the cable {:+.1} ppm",
+            "{} at {rate} Hz: the cable {cable:.2} Hz, the card took {card:.2} Hz (its clock {clock:.2}), the cable {:+.1} ppm",
             input.name,
             (cable / card - 1.0) * 1e6
         );
         assert!(out.set_speed(1.002).unwrap());
-        let (_, faster) = run(&mut out, 10);
+        let (_, faster, clock) = run(&mut out, 20);
         println!(
-            "0.2 % faster: the card took {faster:.2} Hz, {:+.0} ppm",
+            "0.2 % faster: the card took {faster:.2} Hz (its clock {clock:.2}), {:+.0} ppm",
             (faster / card - 1.0) * 1e6
         );
         assert!((faster / card - 1.002).abs() < 0.0005);
