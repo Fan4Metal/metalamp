@@ -1152,6 +1152,70 @@ mod tests {
         let per_pass = (WANDER_MS / 20) as usize;
         assert!(steps[per_pass] < steps[per_pass / 2] / 10.0);
     }
+
+    /// `METALAMP_FRAMES_DIR=<folder> cargo test --release wandering_frames
+    /// -- --ignored`: the full bar and the narrow one as the external input
+    /// without a length shows them, 30 frames a second over a way there
+    /// and back (`full_000.png`…, `narrow_000.png`…), to be made a GIF
+    /// (ffmpeg) and looked at.
+    #[test]
+    #[ignore = "writes picture files"]
+    fn wandering_frames() {
+        let dir = std::path::PathBuf::from(
+            std::env::var("METALAMP_FRAMES_DIR").expect("METALAMP_FRAMES_DIR=<folder>"),
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::palette::set(crate::palette::Look::default());
+        for (name, layout, width) in [("full", BarLayout::Full, 900.0), ("narrow", BarLayout::Winamp, 440.0)] {
+            let size = vec2(width, height(layout));
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
+            let mut renderer = crate::ui::raster::Renderer::new(1.5);
+            let mut visual = Visualizer::new();
+            for frame in 0..(2 * WANDER_MS * 30 / 1000) {
+                let now = NowPlaying {
+                    layout,
+                    visual: Visual::default(),
+                    status: Status::Playing,
+                    title: "Внешний вход",
+                    artist: "CABLE Output (VB-Audio Virtual Cable)",
+                    bitrate: 0,
+                    sample_rate: 0,
+                    channels: 0,
+                    position_ms: 83_000 + frame * 1000 / 30,
+                    duration_ms: 0,
+                    seekable: false,
+                    wandering: true,
+                    remaining: false,
+                    volume: 60,
+                    mute: false,
+                    shuffle: false,
+                    repeat: Repeat::Off,
+                    visual_enabled: false,
+                    visual_click: false,
+                    look: crate::palette::Look::default(),
+                    eq: false,
+                    enhancer: true,
+                    stop_after: false,
+                    playlist: None,
+                    cover: None,
+                    heading: "Внешний вход".into(),
+                };
+                let picture = renderer.frame_ui(rect, palette::bar_bg(), |ui| {
+                    show(ui, &now, &mut visual);
+                });
+                let [w, h] = renderer.pixels(size);
+                image::save_buffer(
+                    dir.join(format!("{name}_{frame:03}.png")),
+                    &crate::ui::raster::rgb8(&picture),
+                    w as u32,
+                    h as u32,
+                    image::ColorType::Rgb8,
+                )
+                .unwrap();
+            }
+        }
+    }
+
     #[test]
     fn a_title_waits_then_runs_round() {
         assert_eq!(running_at(0.0, 300.0), (0.0, TITLE_PAUSE));
