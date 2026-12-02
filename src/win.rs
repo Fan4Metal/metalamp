@@ -1063,6 +1063,10 @@ unsafe extern "system" fn window_proc(
         }
         return 0;
     }
+    // The volume keys' hook passed a key on, or another way brought it.
+    if msg == WM_KEYDOWN && (0xAD..=0xAF).contains(&(wparam as u32)) {
+        log::debug!("volume key {wparam:#x} reached the window");
+    }
     let media = MEDIA_KEYS.load(std::sync::atomic::Ordering::Relaxed);
     // While the window lets the keys go, a media key goes to
     // `DefWindowProc`, which makes it the `WM_APPCOMMAND` other players
@@ -1161,6 +1165,7 @@ unsafe extern "system" fn window_proc(
         WM_APPCOMMAND => {
             // GET_APPCOMMAND_LPARAM: the high word without the device bits.
             let command = ((lparam as u32) >> 16) & !0xF000;
+            log::debug!("WM_APPCOMMAND {command}");
             if media && let Some(key) = media_command(command) {
                 hook(Hooked::Media(key, Via::Command));
                 return 1;
@@ -1171,7 +1176,6 @@ unsafe extern "system" fn window_proc(
             if VOLUME_KEYS.load(std::sync::atomic::Ordering::Relaxed)
                 && let Some(key) = volume_command(command)
             {
-                log::debug!("volume key {key:?} by WM_APPCOMMAND");
                 hook(Hooked::Volume(key, Via::Command));
                 return 1;
             }

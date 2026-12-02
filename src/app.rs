@@ -1761,6 +1761,7 @@ impl App {
                         self.last_volume = None;
                         continue;
                     }
+                    log::debug!("volume key {key:?} by {via:?}");
                     self.last_volume = Some((key, via, now));
                     match key {
                         win::VolumeKey::Up => self.step_volume(1),

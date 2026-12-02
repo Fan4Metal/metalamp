@@ -58,13 +58,18 @@ impl Hook {
             .name("volume keys forward".into())
             .spawn(move || {
                 let own = std::process::id();
+                let mut names: std::collections::HashMap<u32, String> = Default::default();
                 for seen in seen_rx {
-                    if seen.down {
+                    if seen.down && log::log_enabled!(log::Level::Debug) {
+                        let name = names
+                            .entry(seen.foreground)
+                            .or_insert_with(|| process_name(seen.foreground));
                         log::debug!(
-                            "volume key {:?} {} (active window's process {}{}{})",
+                            "volume key {:?} {} (active window's process {} {}{}{})",
                             seen.key,
                             if seen.taken { "taken" } else { "passed on" },
                             seen.foreground,
+                            name,
                             if seen.foreground == own { ", this one" } else { "" },
                             if seen.injected { ", injected" } else { "" },
                         );
@@ -93,7 +98,7 @@ impl Hook {
                 return None;
             }
         };
-        log::debug!("volume keys hooked");
+        log::debug!("volume keys hooked (process {})", std::process::id());
         Some(Hook {
             thread,
             join,
@@ -166,6 +171,33 @@ fn volume_vk(vk: u32) -> Option<VolumeKey> {
         0xAF => Some(VolumeKey::Up),   // VK_VOLUME_UP
         _ => None,
     }
+}
+
+/// The file name of process `pid`'s exe, for the log (`?` when it cannot be
+/// read).
+fn process_name(pid: u32) -> String {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    if pid == 0 {
+        return "-".into();
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return "?".into();
+    }
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+    };
+    unsafe { CloseHandle(process) };
+    if ok == 0 {
+        return "?".into();
+    }
+    String::from_utf16_lossy(&buf[..len as usize])
 }
 
 /// The process of the active window (0: none).
