@@ -778,7 +778,9 @@ impl Player {
                         && let Some(name) = self.live.take()
                     {
                         log::warn!("cannot play the external input {name}: {message}");
-                        self.sessions = None;
+                        // Its program, unheard now, paused as by a stop
+                        // (the recording lost while it played).
+                        let _ = self.leave_live();
                         self.live_opening = None;
                         self.error = Some(format!("{name}: {message}"));
                         self.live_failed = Some((name, message));

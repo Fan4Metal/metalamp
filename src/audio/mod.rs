@@ -251,6 +251,10 @@ pub const LIVE_LOOP: &str = "line in: the output plays into the input (a loop)";
 /// How `Event::Failed`'s message starts when no output opens.
 pub const NO_OUTPUT: &str = "no sound output";
 
+/// How `Event::Failed`'s message starts when the external input's device
+/// cannot be read any more while it plays.
+pub const LIVE_LOST: &str = "line in: the recording stopped";
+
 /// Read and written without waiting for the thread.
 #[derive(Default)]
 pub struct Shared {
@@ -1524,6 +1528,18 @@ impl Player<'_> {
                             self.ring.extend(block);
                         }
                         Ok(None) => self.track_decoded(),
+                        // The recording device lost (unplugged, its format
+                        // changed in Windows' settings, the audio service
+                        // restarted): a failure said, not an end, which
+                        // left the player stopped with no word why.
+                        Err(e) if open.decoder.is_live() => {
+                            let id = open.id;
+                            let message = format!("{LIVE_LOST}: {}", mf::describe(&e));
+                            log::warn!("{message}");
+                            self.stop();
+                            self.send(Event::Failed { id, message });
+                            return Ok(());
+                        }
                         Err(e) => {
                             // A damaged end of a file: as if it ended there.
                             log::warn!("decoding {}: {}", open.path.display(), mf::describe(&e));

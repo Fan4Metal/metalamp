@@ -711,10 +711,17 @@ impl App {
                     format!("{name}: the sound output plays into this input (a loop). Another output can be chosen in the settings, Sound"),
                     format!("{name}: вывод звука играет в этот вход (петля). Другой вывод можно выбрать в настройках, «Звук»")
                 )
-            } else if message.starts_with(crate::audio::NO_OUTPUT) {
+            } else if let Some(why) = message.strip_prefix(crate::audio::NO_OUTPUT) {
+                let why = why.trim_start_matches(':').trim();
                 tr!(
-                    format!("{name}: no sound output ({message})"),
-                    format!("{name}: вывод звука не открылся ({message})")
+                    format!("{name}: no sound output ({why})"),
+                    format!("{name}: вывод звука не открылся ({why})")
+                )
+            } else if let Some(why) = message.strip_prefix(crate::audio::LIVE_LOST) {
+                let why = why.trim_start_matches(':').trim();
+                tr!(
+                    format!("{name}: the recording stopped ({why})"),
+                    format!("{name}: запись прервалась ({why})")
                 )
             } else {
                 tr!(
