@@ -94,6 +94,10 @@ pub struct NowPlaying<'a> {
     /// A click or a drag on the seek bar seeks (not in what the external
     /// input plays: its program is controlled in its own window).
     pub seekable: bool,
+    /// What plays has no length (the external input whose program does not
+    /// tell where it is): the seek bar shows a piece wandering to and fro
+    /// (`wandering`), by `position_ms`.
+    pub wandering: bool,
     /// The time shown counts down to the end.
     pub remaining: bool,
     pub volume: u8,
@@ -1038,6 +1042,27 @@ fn toggles(
     right
 }
 
+/// One way of the wandering piece (`NowPlaying::wandering`), in ms: slow,
+/// beside the visualizations' motion (the user's choice).
+const WANDER_MS: u64 = 2500;
+
+/// The wandering piece's share of the bar.
+const WANDER_WIDTH: f32 = 0.15;
+
+/// How much of the accent's strength it has: muted.
+pub(super) const WANDER_DIM: f32 = 0.55;
+
+/// Where the wandering piece is (its start and end, 0 to 1 of the bar) at
+/// `ms` of what plays: to the end over `WANDER_MS`, back over the next,
+/// slowing at each end (a cosine), so it stands while that time does
+/// (paused).
+pub(super) fn wandering(ms: u64) -> (f32, f32) {
+    let passes = (ms % (2 * WANDER_MS)) as f32 / WANDER_MS as f32;
+    let along = 0.5 - 0.5 * (passes * std::f32::consts::PI).cos();
+    let from = along * (1.0 - WANDER_WIDTH);
+    (from, from + WANDER_WIDTH)
+}
+
 /// The seek bar in `bar`: seeks when let go, the time under the pointer
 /// as a tip; the position it shows (the one dragged to while dragging).
 pub(super) fn seek_bar(
@@ -1072,6 +1097,15 @@ pub(super) fn seek_bar(
     };
     let line_r = Rect::from_center_size(bar.center(), vec2(bar.width(), 4.0));
     painter.rect_filled(line_r, 2.0, palette::track());
+    if now.wandering && now.status != Status::Stopped {
+        let (from, to) = wandering(now.position_ms);
+        let x = |at: f32| line_r.left() + line_r.width() * at;
+        painter.rect_filled(
+            Rect::from_min_max(pos2(x(from), line_r.top()), pos2(x(to), line_r.bottom())),
+            2.0,
+            palette::accent().gamma_multiply(WANDER_DIM),
+        );
+    }
     let x_at = line_r.left() + line_r.width() * share;
     painter.rect_filled(
         Rect::from_min_max(line_r.min, pos2(x_at, line_r.bottom())),
@@ -1097,6 +1131,27 @@ pub(super) fn seek_bar(
 mod tests {
     use super::*;
 
+    /// The wandering piece goes from the start to the end and back, never
+    /// out of the bar, and slows at the ends.
+    #[test]
+    fn the_piece_wanders_to_and_fro() {
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        assert!(near(wandering(0), (0.0, WANDER_WIDTH)));
+        assert!(near(wandering(WANDER_MS), (1.0 - WANDER_WIDTH, 1.0)));
+        assert!(near(wandering(2 * WANDER_MS), (0.0, WANDER_WIDTH)));
+        let mut last = wandering(0).0;
+        let mut steps = Vec::new();
+        for ms in (0..=4 * WANDER_MS).step_by(20) {
+            let (from, to) = wandering(ms);
+            assert!((0.0..=1.0).contains(&from) && (0.0..=1.0).contains(&to));
+            assert!((to - from - WANDER_WIDTH).abs() < 1e-4);
+            steps.push((from - last).abs());
+            last = from;
+        }
+        // Slower at the end than in the middle.
+        let per_pass = (WANDER_MS / 20) as usize;
+        assert!(steps[per_pass] < steps[per_pass / 2] / 10.0);
+    }
     #[test]
     fn a_title_waits_then_runs_round() {
         assert_eq!(running_at(0.0, 300.0), (0.0, TITLE_PAUSE));

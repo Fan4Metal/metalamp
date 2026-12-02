@@ -826,6 +826,28 @@ impl Record {
                     egui::Stroke::new(2.0, palette::accent()),
                 ));
             }
+        } else if now.status != Status::Stopped && now.wandering {
+            // No length: the wandering piece along the edge, as on the
+            // seek bar.
+            let (from, to) = player_bar::wandering(now.position_ms);
+            let ring = r - 2.5;
+            painter.circle_stroke(
+                c,
+                ring,
+                egui::Stroke::new(2.0, Color32::from_white_alpha(14)),
+            );
+            let steps = 24;
+            let points: Vec<Pos2> = (0..=steps)
+                .map(|i| {
+                    let at = from + (to - from) * i as f32 / steps as f32;
+                    let a = -std::f32::consts::FRAC_PI_2 + at * TAU;
+                    c + ring * vec2(a.cos(), a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(
+                points,
+                egui::Stroke::new(2.0, palette::accent().gamma_multiply(player_bar::WANDER_DIM)),
+            ));
         }
     }
 

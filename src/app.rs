@@ -924,6 +924,7 @@ impl App {
             position_ms: self.player.position_ms(),
             duration_ms: self.player.duration_ms(),
             seekable: self.player.live.is_none(),
+            wandering: self.player.live.is_some() && self.player.duration_ms() == 0,
             remaining: self.settings.time_remaining,
             volume: self.player.volume,
             mute: self.player.mute,
@@ -2412,10 +2413,16 @@ impl eframe::App for App {
             crate::player::Status::Paused => self.heard_moved.1.elapsed() < HEARD_REST,
             crate::player::Status::Stopped => self.visual.active(),
         };
+        // The seek bar's wandering piece (the external input without a
+        // length) moves smoothly also without the visualization.
+        let wandering = self.player.live.is_some()
+            && self.player.duration_ms() == 0
+            && ctx.input(|i| i.viewport().minimized) != Some(true);
         if shown && moving {
             ctx.request_repaint_after(Duration::from_millis(20));
         } else if self.player.status == crate::player::Status::Playing {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            let every = if wandering { 33 } else { 250 };
+            ctx.request_repaint_after(Duration::from_millis(every));
         }
         self.follow_media_keys();
         self.follow_volume_keys();
