@@ -27,6 +27,8 @@ pub enum Cmd {
     Seek(i64),
     Repeat,
     Shuffle,
+    /// The external input played, or stopped when it plays.
+    LineIn,
     /// Down (-1) or up (1) by the volume step (`settings.volume_step`).
     Volume(i8),
     Mute,
@@ -402,6 +404,7 @@ actions! {
     SeekForward "seek_forward" Playback Cmd::Seek(1), [Chord::shift(Key::ArrowRight)];
     Repeat "repeat" Playback Cmd::Repeat, [Chord::key(Key::R)];
     Shuffle "shuffle" Playback Cmd::Shuffle, [Chord::key(Key::S)];
+    LineIn "line_in" Playback Cmd::LineIn, [Chord::key(Key::L)];
 
     VolumeUp "volume_up" Sound Cmd::Volume(1), [Chord::ctrl(Key::ArrowUp)];
     VolumeDown "volume_down" Sound Cmd::Volume(-1), [Chord::ctrl(Key::ArrowDown)];
@@ -471,6 +474,10 @@ impl Action {
                 "Повтор: выключен, плейлист, трек"
             ),
             Action::Shuffle => tr!("Shuffle on / off", "Перемешивание вкл. / выкл."),
+            Action::LineIn => tr!(
+                "External input on / off (the device is on the Sound page)",
+                "Внешний вход вкл. / выкл. (устройство — на странице «Звук»)"
+            ),
             Action::VolumeUp => tr!("Volume up", "Громче"),
             Action::VolumeDown => tr!("Volume down", "Тише"),
             Action::Mute => tr!("Mute", "Без звука"),

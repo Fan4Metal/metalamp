@@ -27,6 +27,7 @@
 //! equal-power curves ([`Fade`]); the next track's segment starts where the
 //! fade does, so it is heard (and reported) from then on.
 
+pub mod capture;
 pub mod decoder;
 pub mod dsp;
 pub mod mf;
@@ -58,6 +59,9 @@ pub enum Cmd {
         gain: f32,
         fade_ms: u64,
     },
+    /// Play the external input: the recording device `device` (its id),
+    /// `id` naming it in the events as a track's.
+    Live { id: u64, device: String },
     /// The track to play after the current one, without a gap (or none),
     /// with its loudness gain and the crossfade into it (ms; 0: none).
     Preload(Option<(u64, PathBuf, f32, u64)>),
@@ -498,6 +502,28 @@ struct Segment {
 /// of the 60 ms held (`engine_keeps_the_device_written`); it was 150 ms.
 const WRITE_AHEAD: f32 = 0.06;
 
+/// The external input's delay, in seconds: from a frame's coming from the
+/// recording device to its being heard, the ring and the device together
+/// (`follow_live`). The device holds `WRITE_AHEAD`; the rest covers the
+/// input's packets (10 ms) and the thread's turns.
+const LIVE_DELAY: f32 = 0.1;
+
+/// The delay that much over `LIVE_DELAY` (the output stood, say) is
+/// brought back at once, the frames too many cut out (`splice`).
+const LIVE_SLACK: f32 = 0.25;
+
+/// How fast the delay measured at each turn (10 ms) is smoothed: it
+/// moves by packets of 10 ms; this is about 2 s.
+const LIVE_SMOOTH: f64 = 0.005;
+
+/// How much faster (or slower) the output plays per second of delay over
+/// (or under) `LIVE_DELAY`: 10 ms over, 0.05 % faster, brought back with
+/// a time constant of 20 s; a clock 100 ppm off is followed 2 ms over.
+const LIVE_GAIN: f64 = 0.05;
+
+/// The most the output's speed is changed: 0.3 %, 5 cents.
+const LIVE_MOST: f64 = 0.003;
+
 /// How long what is heard fades to silence before it is cut (a pause, a
 /// stop, a seek, another track) and back in after (a resume, the place
 /// sought), in seconds: a wave cut where it stands is a click. The fades
@@ -556,6 +582,9 @@ struct Player<'a> {
     opener: Sender<(u64, PathBuf, Ask)>,
     /// The last ticket given.
     ticket: u64,
+    /// This thread's own commands, for the external input opened
+    /// elsewhere (`Cmd::Live`).
+    commands: Sender<Cmd>,
     /// The track to play and the next one while their files are opened.
     play_asked: Option<Asked>,
     preload_asked: Option<Asked>,
@@ -567,6 +596,14 @@ struct Player<'a> {
     /// are written (a resume, a place sought within a track; a track's
     /// own start is not faded).
     fade_in: Option<u64>,
+    /// The output was opened for the external input (`Wasapi::open`'s
+    /// `adjustable`).
+    out_live: bool,
+    /// The external input's delay, smoothed (`follow_live`), in seconds;
+    /// none until measured.
+    live_level: Option<f64>,
+    /// When the delay was last written to the debug log.
+    live_told: Instant,
 }
 
 fn run(
@@ -589,6 +626,7 @@ fn run(
     };
     raise_priority();
     let (opener_tx, asks) = channel();
+    let commands = back.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("open".into())
         .spawn(move || opener(&asks, &back))
@@ -596,7 +634,7 @@ fn run(
         // Opened on this thread then (`Player::ask`).
         log::error!("cannot start the open thread: {e}");
     }
-    run_player(rx, opener_tx, events, shared, ctx, device, dsp);
+    run_player(rx, (opener_tx, commands), events, shared, ctx, device, dsp);
     // Decoders handed over and not taken, released while Media Foundation
     // is up here.
     while rx.try_recv().is_ok() {}
@@ -604,7 +642,7 @@ fn run(
 
 fn run_player(
     rx: &Receiver<Cmd>,
-    opener: Sender<(u64, PathBuf, Ask)>,
+    (opener, commands): (Sender<(u64, PathBuf, Ask)>, Sender<Cmd>),
     events: &Sender<Event>,
     shared: &Shared,
     ctx: &egui::Context,
@@ -613,6 +651,7 @@ fn run_player(
 ) {
     let mut p = Player {
         opener,
+        commands,
         ticket: 0,
         play_asked: None,
         preload_asked: None,
@@ -643,6 +682,9 @@ fn run_player(
         holding: false,
         fade_in: None,
         seek_fade_ms: 0,
+        out_live: false,
+        live_level: None,
+        live_told: Instant::now(),
     };
     let mut timer = FineTimer(false);
     loop {
@@ -727,7 +769,7 @@ impl Player<'_> {
         if self.play_asked.is_some() {
             match &cmd {
                 Cmd::Opened { .. } => {}
-                Cmd::Play { .. } | Cmd::Stop => {
+                Cmd::Play { .. } | Cmd::Live { .. } | Cmd::Stop => {
                     self.play_asked = None;
                     self.deferred
                         .retain(|c| !matches!(c, Cmd::Seek(_) | Cmd::Pause | Cmd::Resume));
@@ -761,6 +803,44 @@ impl Player<'_> {
                     },
                     true,
                 );
+            }
+            Cmd::Live { id, device } => {
+                self.next = None;
+                self.preload_asked = None;
+                self.seek_asked = None;
+                // Opened on a thread of its own, as a file to play: an
+                // antivirus may hold the first recording of a program
+                // until it is allowed (minutes; then E_INVALIDARG), and
+                // neither this thread nor the "open" one may wait.
+                self.ticket += 1;
+                let ticket = self.ticket;
+                self.play_asked = Some(Asked {
+                    ticket,
+                    id,
+                    path: PathBuf::new(),
+                    gain: 1.0,
+                    fade_ms: 0,
+                });
+                let tx = self.commands.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("line in".into())
+                    .spawn(move || {
+                        let _com = mf::com_init_mta();
+                        let decoder = capture::Capture::open(&device).map(Decoder::live);
+                        let _ = tx.send(Cmd::Opened {
+                            ticket,
+                            decoder: Opened(decoder),
+                        });
+                    });
+                if let Err(e) = spawned {
+                    log::error!("cannot start the line in thread: {e}");
+                    self.play_asked = None;
+                    self.stop();
+                    self.send(Event::Failed {
+                        id,
+                        message: e.to_string(),
+                    });
+                }
             }
             Cmd::Opened { ticket, decoder } => self.opened(ticket, decoder.0),
             Cmd::Preload(None) => {
@@ -805,7 +885,15 @@ impl Player<'_> {
                     // What was written before the pause has been heard
                     // (`fade_out`): what comes next fades in.
                     self.fade_in = Some(0);
-                    if let Some(out) = &mut self.out {
+                    if let Some(capture) = self.live_capture() {
+                        // What plays now, not what came during the pause;
+                        // the device starts again once it is filled
+                        // (`feed`).
+                        capture.flush();
+                        self.ring.clear();
+                        self.started = false;
+                        self.live_level = None;
+                    } else if let Some(out) = &mut self.out {
                         let _ = out.start();
                     }
                 }
@@ -1138,9 +1226,11 @@ impl Player<'_> {
         self.fade_out();
         self.fade_in = (from_ms > 0).then_some(0);
         let format = (open.decoder.rate, open.decoder.channels);
+        let live = open.decoder.is_live();
         // A decoder already under way (the track heard begun again, a
         // seek to its start among them) is sought even to 0.
-        if (from_ms > 0 || open.decoded > 0)
+        if !live
+            && (from_ms > 0 || open.decoded > 0)
             && let Err(e) = open.decoder.seek(from_ms as i64 * SECOND / 1000)
         {
             log::warn!("cannot seek: {}", mf::describe(&e));
@@ -1148,11 +1238,14 @@ impl Player<'_> {
         open.decoded = from_ms * u64::from(open.decoder.rate) / 1000;
         // A fade under way was of the sound before.
         self.fade = None;
-        if self.out.is_none() || self.format != format {
+        // The external input's output follows its clock (`follow_live`);
+        // a file's is opened without, which costs Windows' resampler.
+        if self.out.is_none() || self.format != format || self.out_live != live {
             self.out = None;
-            match Wasapi::open(format.0, format.1, &self.device) {
+            match Wasapi::open(format.0, format.1, &self.device, live) {
                 Ok(out) => {
                     self.out = Some(Box::new(out));
+                    self.out_live = live;
                     self.format = format;
                     self.chain = Some(dsp::Chain::new(format.0, format.1, &self.dsp));
                 }
@@ -1176,6 +1269,20 @@ impl Player<'_> {
                 chain.reset();
             }
         }
+        // What plays on the output would come back on the input.
+        if let Some(input) = open.decoder.capture().map(|c| c.id.clone())
+            && let Some(output) = self.out.as_ref().map(|o| o.device().to_owned())
+            && capture::loops_back(&input, &output)
+        {
+            let id = open.id;
+            self.stop();
+            self.send(Event::Failed {
+                id,
+                message: "line in: the output plays into the input (a loop)".into(),
+            });
+            return;
+        }
+        self.live_level = None;
         self.ring.clear();
         self.written = 0;
         self.vis().clear();
@@ -1217,6 +1324,9 @@ impl Player<'_> {
     /// released) the track begins again there.
     fn seek(&mut self, ms: u64) {
         self.seek_asked = None;
+        if self.is_live() {
+            return;
+        }
         if self.started && !self.paused && !self.holding {
             let in_place = match (self.heard(), &self.decoding) {
                 (Some(seg), Some(d)) if seg.id == d.id => Some((seg.id, seg.path.clone())),
@@ -1334,6 +1444,15 @@ impl Player<'_> {
         } else {
             (self.format.0 as f32 * WRITE_AHEAD) as usize
         };
+        // The external input fills the ring as far as its delay before
+        // the device starts: it covers the input's packets (10 ms) and
+        // the thread's turns.
+        if !self.started
+            && self.is_live()
+            && self.ring.len() / channels < (self.format.0 as f32 * LIVE_DELAY) as usize
+        {
+            return Ok(());
+        }
         let available = room.min(ahead.saturating_sub(held));
         let mut frames = available.min(self.ring.len() / channels);
         if frames > 0 {
@@ -1390,6 +1509,8 @@ impl Player<'_> {
                         break;
                     };
                     match open.decoder.next() {
+                        // The external input: nothing more has come.
+                        Ok(Some(block)) if block.is_empty() => break,
                         Ok(Some(block)) => {
                             open.decoded += (block.len() / channels) as u64;
                             self.ring.extend(block);
@@ -1405,6 +1526,7 @@ impl Player<'_> {
                 self.feed(channels, false)?;
             }
             self.feed(channels, true)?;
+            self.follow_live(channels)?;
         }
 
         let out = self.out.as_mut().expect("checked above");
@@ -1536,6 +1658,8 @@ impl Player<'_> {
         let channels = usize::from(self.format.1.max(1));
         let ring = (self.ring.len() / channels) as u64;
         if fade_ms == 0
+            || self.is_live()
+            || open.decoder.is_live()
             || !self.started
             || self.paused
             || self.holding
@@ -1799,6 +1923,62 @@ impl Player<'_> {
         }
     }
 
+    /// Whether the external input is what plays.
+    fn is_live(&self) -> bool {
+        self.decoding.as_ref().is_some_and(|d| d.decoder.is_live())
+    }
+
+    /// The external input's recording, when it is what plays.
+    fn live_capture(&mut self) -> Option<&mut capture::Capture> {
+        self.decoding.as_mut().and_then(|d| d.decoder.capture())
+    }
+
+    /// The external input's delay (what came and is not heard yet: the
+    /// ring and the device) kept at `LIVE_DELAY`: the input's clock is not
+    /// the sound card's, and the delay would grow, or the ring run dry,
+    /// a little every second. The output plays faster (slower) by
+    /// `LIVE_GAIN` of the delay over (under), smoothed (`set_speed`:
+    /// Windows' resampler); far over, the frames too many are cut out.
+    fn follow_live(&mut self, channels: usize) -> windows::core::Result<()> {
+        if !self.started || self.paused || !self.is_live() {
+            return Ok(());
+        }
+        let Some(out) = self.out.as_mut() else {
+            return Ok(());
+        };
+        let rate = f64::from(self.format.0.max(1));
+        let held = out.buffer_frames().saturating_sub(out.room()?) as usize;
+        let ring = self.ring.len() / channels;
+        let level = (held + ring) as f64 / rate;
+        if level > f64::from(LIVE_DELAY + LIVE_SLACK) {
+            let len = (self.format.0 / 100) as usize;
+            let cut = (((level - f64::from(LIVE_DELAY)) * rate) as usize)
+                .min(ring.saturating_sub(len));
+            if cut > 0 {
+                log::debug!("line in: {} ms behind, {cut} frames cut", (level * 1000.0) as u64);
+                splice(&mut self.ring, cut, len, channels);
+            }
+            self.live_level = None;
+            return Ok(());
+        }
+        let avg = self.live_level.get_or_insert(level);
+        *avg += (level - *avg) * LIVE_SMOOTH;
+        let over = *avg - f64::from(LIVE_DELAY);
+        let ratio = 1.0 + (over * LIVE_GAIN).clamp(-LIVE_MOST, LIVE_MOST);
+        // In steps of 1 ppm: the device is told only of a change.
+        let ratio = (ratio * 1e6).round() / 1e6;
+        out.set_speed(ratio)?;
+        if self.live_told.elapsed() >= Duration::from_secs(10) {
+            self.live_told = Instant::now();
+            log::debug!(
+                "line in: {:.1} ms behind (smoothed), speed {:+.0} ppm",
+                *avg * 1000.0,
+                (ratio - 1.0) * 1e6
+            );
+        }
+        Ok(())
+    }
+
     /// The output failed or the default device changed: open it again and
     /// go on from where the track heard was.
     fn recover(&mut self) {
@@ -1809,6 +1989,25 @@ impl Player<'_> {
             self.restart_heard(self.shared.position_ms.load(Relaxed));
         }
     }
+}
+
+/// `cut` frames taken out of `ring` near its start, without a click: its
+/// first `len` frames crossfaded into the `len` after the cut (the sound
+/// either side unrelated: equal power).
+fn splice(ring: &mut VecDeque<f32>, cut: usize, len: usize, channels: usize) {
+    let frames = ring.len() / channels;
+    if cut == 0 || cut + len > frames {
+        return;
+    }
+    let s = ring.make_contiguous();
+    for f in 0..len {
+        let (a, b) = fade_gains((f as f32 + 0.5) / len as f32);
+        for c in 0..channels {
+            let i = f * channels + c;
+            s[i] = s[i] * a + s[i + cut * channels] * b;
+        }
+    }
+    ring.drain(len * channels..(len + cut) * channels);
 }
 
 /// The highest sample heard (after the device's gain) that Windows' audio
@@ -1939,6 +2138,10 @@ mod tests {
                 chain: Some(chain),
                 holding: false,
                 seek_fade_ms: 0,
+                out_live: false,
+                live_level: None,
+                live_told: Instant::now(),
+                commands: channel().0,
                 opener,
                 ticket: 0,
                 play_asked: None,
@@ -1986,6 +2189,31 @@ mod tests {
             assert_eq!(output[before_resume], 0.0);
             assert!((output[output.len() - 1] - 0.2).abs() < 1e-6);
         }
+    }
+
+    /// The external input's frames too many cut out: as many as asked,
+    /// the first ones crossfaded into those after the cut, the rest after
+    /// it as they were; a cut longer than the ring leaves it.
+    #[test]
+    fn splice_cuts_out_frames() {
+        let channels = 2;
+        // Frame f holds f on both channels.
+        let ring = |frames: usize| -> VecDeque<f32> {
+            (0..frames).flat_map(|f| [f as f32; 2]).collect()
+        };
+        let mut r = ring(100);
+        splice(&mut r, 30, 10, channels);
+        assert_eq!(r.len(), 70 * channels);
+        for f in 0..10 {
+            let (a, b) = fade_gains((f as f32 + 0.5) / 10.0);
+            let want = f as f32 * a + (f + 30) as f32 * b;
+            assert!((r[f * channels] - want).abs() < 1e-4);
+            assert_eq!(r[f * channels], r[f * channels + 1]);
+        }
+        assert!(r.iter().skip(10 * channels).step_by(2).copied().eq((40..100).map(|f| f as f32)));
+        let mut short = ring(30);
+        splice(&mut short, 25, 10, channels);
+        assert_eq!(short, ring(30));
     }
 
     #[test]
@@ -2713,7 +2941,7 @@ mod tests {
             })
             .collect();
         let _com = mf::com_init_mta();
-        let mut out = Wasapi::open(rate, 2, &input).expect("the cable's input");
+        let mut out = Wasapi::open(rate, 2, &input, false).expect("the cable's input");
         let recorder = Recorder::start(output);
         out.set_gain(1.0).unwrap();
         let mut written = 0;

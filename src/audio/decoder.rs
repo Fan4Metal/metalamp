@@ -46,6 +46,8 @@ pub struct Decoder {
     /// Samples read past that place by `reacquire`, given next (through
     /// the trim, as the reader's would be).
     carry: Option<Vec<f32>>,
+    /// The external input instead of a file (`Decoder::live`).
+    live: Option<super::capture::Capture>,
 }
 
 /// The frames `Decoder::tail` keeps.
@@ -118,7 +120,35 @@ impl Decoder {
             pending,
             tail: VecDeque::new(),
             carry: None,
+            live: None,
         })
+    }
+
+    /// The external input as a source that never ends: no length, no
+    /// seek; `next` gives what has come since (often nothing).
+    pub fn live(capture: super::capture::Capture) -> Decoder {
+        Decoder {
+            reader: None,
+            rate: capture.rate,
+            channels: capture.channels,
+            duration: 0,
+            skip_to: None,
+            trim: None,
+            at: 0,
+            pending: None,
+            tail: VecDeque::new(),
+            carry: None,
+            live: Some(capture),
+        }
+    }
+
+    /// The external input's, if it is that.
+    pub fn capture(&mut self) -> Option<&mut super::capture::Capture> {
+        self.live.as_mut()
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
     }
 
     /// The reader's time of the music's time `time` (both 100 ns).
@@ -142,7 +172,7 @@ impl Decoder {
     }
 
     pub fn released(&self) -> bool {
-        self.reader.is_none()
+        self.reader.is_none() && self.live.is_none()
     }
 
     /// The file at `path` opened again, going on where the decoder was
@@ -250,8 +280,14 @@ impl Decoder {
         Ok(())
     }
 
-    /// The next block of samples; `None` at the end.
+    /// The next block of samples; `None` at the end. The external input's
+    /// may be empty (nothing came since).
     pub fn next(&mut self) -> Result<Option<Vec<f32>>> {
+        if let Some(capture) = &mut self.live {
+            let mut block = Vec::new();
+            capture.read(&mut block)?;
+            return Ok(Some(block));
+        }
         let block = self.next_block()?;
         if let Some(block) = &block {
             let keep = TAIL * usize::from(self.channels.max(1));

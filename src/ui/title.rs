@@ -3,7 +3,7 @@
 //! release's button, then minimise, maximise and close on the right. Its
 //! free area drags the window; a double click maximises it or brings it
 //! back; the right button there or on the icon opens the window's menu
-//! (`menu`: the library, the playlist, the mini player, over
+//! (`menu`: the library, the playlist, the external input, the mini player, over
 //! the others, the tray, the settings, About, Exit), as the early Winamp's main menu.
 //! The family's "i" button is left out: the row is bare.
 
@@ -47,6 +47,8 @@ pub struct Ticks {
     /// Minimized to the tray; only in the tray.
     pub tray: bool,
     pub tray_only: bool,
+    /// The external input plays.
+    pub line_in: bool,
 }
 
 /// A newer release in `updates` is shown as a button left of the
@@ -253,6 +255,21 @@ fn menu(ui: &mut Ui, ticks: Ticks, cmd: &mut Option<TitleCmd>) {
         if ui.checkbox(&mut on, with_key(label, what)).changed() {
             run = Some(what);
         }
+    }
+    ui.separator();
+    let mut line_in = ticks.line_in;
+    if ui
+        .checkbox(
+            &mut line_in,
+            with_key(tr!("External input", "Внешний вход"), Cmd::LineIn),
+        )
+        .on_hover_text(tr!(
+            "What another program plays into a virtual cable, through the sound processing (the device is on the Sound page of the settings)",
+            "То, что другая программа играет в виртуальный кабель, через обработку звука (устройство — на странице «Звук» настроек)"
+        ))
+        .changed()
+    {
+        run = Some(Cmd::LineIn);
     }
     ui.separator();
     if ui

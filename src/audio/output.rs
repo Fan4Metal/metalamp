@@ -6,8 +6,9 @@
 //! settings window.
 
 use windows::Win32::Media::Audio::{
-    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_RATEADJUST,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, DEVICE_STATE_ACTIVE, IAudioClient, IAudioClock,
+    IAudioClockAdjustment,
     IAudioRenderClient, IAudioStreamVolume, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eConsole, eRender,
 };
@@ -38,6 +39,16 @@ pub trait Output {
     /// one changed, or the chosen one came back after the default one
     /// stood in for it.
     fn device_changed(&mut self) -> bool;
+    /// The id of the device this plays on (empty when not known).
+    fn device(&self) -> &str {
+        ""
+    }
+    /// What is written played `ratio` times as fast as its rate says
+    /// (near 1: the external input's clock followed); false when this
+    /// output cannot.
+    fn set_speed(&mut self, _ratio: f64) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// An output device as Windows lists it.
@@ -123,6 +134,9 @@ pub struct Wasapi {
     volume: IAudioStreamVolume,
     /// What `volume` was last set to.
     gain: Option<f32>,
+    /// The rate the stream is played at, for `set_speed` (opened so).
+    adjust: Option<IAudioClockAdjustment>,
+    speed: f64,
 }
 
 // The audio thread owns it; COM objects of the MTA may be used from it.
@@ -131,8 +145,9 @@ unsafe impl Send for Wasapi {}
 impl Wasapi {
     /// A stream of `rate` and `channels` on the device `wanted` (its id;
     /// empty, or one not present: the default device); the audio engine
-    /// converts it to the device's mix format.
-    pub fn open(rate: u32, channels: u16, wanted: &str) -> Result<Wasapi> {
+    /// converts it to the device's mix format. `adjustable`: its speed
+    /// may be changed a little (`set_speed`), as the external input needs.
+    pub fn open(rate: u32, channels: u16, wanted: &str, adjustable: bool) -> Result<Wasapi> {
         let enumerator: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
         // Windows knows a device unplugged or turned off too: only an
@@ -151,7 +166,10 @@ impl Wasapi {
         let id = device_id(&device);
         let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
         let format = float_format(rate, channels);
-        let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if adjustable {
+            flags |= AUDCLNT_STREAMFLAGS_RATEADJUST;
+        }
         unsafe {
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -167,7 +185,14 @@ impl Wasapi {
         let volume: IAudioStreamVolume = unsafe { client.GetService()? };
         let frequency = unsafe { clock.GetFrequency()? }.max(1);
         let size = unsafe { client.GetBufferSize()? };
+        let adjust = if adjustable {
+            Some(unsafe { client.GetService::<IAudioClockAdjustment>()? })
+        } else {
+            None
+        };
         Ok(Wasapi {
+            adjust,
+            speed: 1.0,
             client,
             render,
             clock,
@@ -188,7 +213,7 @@ impl Wasapi {
 /// WAVEFORMATEX of more than two channels is refused (E_INVALIDARG), as
 /// it says nothing of which speaker each one is. The usual layouts by
 /// count: mono, stereo, 3.0, quad, 5.0, 5.1, 6.1, 7.1.
-fn float_format(rate: u32, channels: u16) -> WAVEFORMATEXTENSIBLE {
+pub(super) fn float_format(rate: u32, channels: u16) -> WAVEFORMATEXTENSIBLE {
     const WAVE_FORMAT_EXTENSIBLE: u16 = 0xfffe;
     const SUBTYPE_IEEE_FLOAT: windows::core::GUID =
         windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
@@ -221,7 +246,7 @@ fn float_format(rate: u32, channels: u16) -> WAVEFORMATEXTENSIBLE {
     }
 }
 
-fn device_id(device: &IMMDevice) -> String {
+pub(super) fn device_id(device: &IMMDevice) -> String {
     unsafe {
         match device.GetId() {
             Ok(id) => {
@@ -313,6 +338,21 @@ impl Output for Wasapi {
             }
             .is_ok_and(|d| unsafe { d.GetState() }.is_ok_and(|s| s == DEVICE_STATE_ACTIVE))
         }
+    }
+
+    fn device(&self) -> &str {
+        &self.device
+    }
+
+    fn set_speed(&mut self, ratio: f64) -> Result<bool> {
+        let Some(adjust) = &self.adjust else {
+            return Ok(false);
+        };
+        if ratio != self.speed {
+            unsafe { adjust.SetSampleRate((f64::from(self.rate) * ratio) as f32)? };
+            self.speed = ratio;
+        }
+        Ok(true)
     }
 }
 

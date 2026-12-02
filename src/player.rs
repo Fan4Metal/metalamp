@@ -39,6 +39,11 @@ pub struct Player {
     pub mute: bool,
     /// The entry heard (its id), while playing or paused.
     pub playing: Option<u64>,
+    /// The external input plays (`play_live`): the name of its recording
+    /// device. The playlist stays as it was; no entry is heard.
+    pub live: Option<String>,
+    /// The token of the external input's play.
+    live_token: u64,
     /// Tokens of the engine's `Play` and `Preload` to playlist entry ids.
     tokens: HashMap<u64, u64>,
     last_token: u64,
@@ -102,6 +107,8 @@ impl Player {
             volume,
             mute,
             playing: None,
+            live: None,
+            live_token: 0,
             tokens: HashMap::new(),
             last_token: 0,
             last_play: 0,
@@ -177,6 +184,7 @@ impl Player {
         self.queue.set_current(Some(index));
         let token = self.token_for(entry.id);
         self.last_play = token;
+        self.live = None;
         self.preloaded = None;
         let gain = self.gain_for(&entry.path);
         let fade_ms = if self.status == Status::Playing {
@@ -196,6 +204,29 @@ impl Player {
         {
             self.engine.send(Cmd::Seek(ms));
         }
+        self.status = Status::Playing;
+        self.error = None;
+    }
+
+    /// The external input played: the recording device `device` (its id)
+    /// called `name`. The track heard is left where it is: Play in the
+    /// playlist takes it up there.
+    pub fn play_live(&mut self, device: &str, name: &str) {
+        if let Some(entry) = self.playing.filter(|_| self.live.is_none()) {
+            self.resume = Some((entry, self.engine.position_ms()));
+        }
+        self.last_token += 1;
+        let token = self.last_token;
+        self.last_play = token;
+        self.live_token = token;
+        self.preloaded = None;
+        self.playing = None;
+        self.tokens.clear();
+        self.live = Some(name.to_owned());
+        self.engine.send(Cmd::Live {
+            id: token,
+            device: device.to_owned(),
+        });
         self.status = Status::Playing;
         self.error = None;
     }
@@ -339,6 +370,7 @@ impl Player {
         self.engine.send(Cmd::Stop);
         self.status = Status::Stopped;
         self.playing = None;
+        self.live = None;
         self.preloaded = None;
         // A Started already on its way is of nothing now.
         self.tokens.clear();
@@ -347,6 +379,9 @@ impl Player {
     /// The entry after the current one (round to the first with repeat
     /// all); with repeat one, still the next one: the button asks for it.
     pub fn next(&mut self) {
+        if self.live.is_some() {
+            return;
+        }
         let current = self.queue.current();
         let repeat = self.queue.repeat;
         if repeat == Repeat::One {
@@ -365,6 +400,9 @@ impl Player {
     /// The start of the track when past its first 3 seconds, else the
     /// entry before.
     pub fn previous(&mut self) {
+        if self.live.is_some() {
+            return;
+        }
         if self.status != Status::Stopped && self.engine.position_ms() > 3000 {
             self.seek(0);
             return;
@@ -375,7 +413,7 @@ impl Player {
     }
 
     pub fn seek(&mut self, ms: u64) {
-        if self.status != Status::Stopped {
+        if self.status != Status::Stopped && self.live.is_none() {
             self.engine.send(Cmd::Seek(ms));
         }
     }
@@ -397,6 +435,11 @@ impl Player {
     /// taken up, else 0.
     pub fn position_to_keep(&self) -> u64 {
         match self.status {
+            // The external input's time is not the playlist's.
+            _ if self.live.is_some() => self
+                .resume
+                .filter(|&(id, _)| self.queue.current_entry().is_some_and(|e| e.id == id))
+                .map_or(0, |(_, ms)| ms),
             Status::Stopped => self
                 .resume
                 .filter(|&(id, _)| self.queue.current_entry().is_some_and(|e| e.id == id))
@@ -462,7 +505,7 @@ impl Player {
     /// The playlist changed: tell the engine what comes after the current
     /// entry, if that is not what it holds.
     pub fn refresh_preload(&mut self) {
-        if self.status == Status::Stopped {
+        if self.status == Status::Stopped || self.live.is_some() {
             return;
         }
         // To stop after this one: nothing to go on to.
@@ -526,6 +569,10 @@ impl Player {
                     if token < self.last_play {
                         continue;
                     }
+                    if self.live.is_some() && token == self.live_token {
+                        changes.track = true;
+                        continue;
+                    }
                     let Some(&entry) = self.tokens.get(&token) else {
                         continue;
                     };
@@ -556,6 +603,15 @@ impl Player {
                     changes.track = true;
                 }
                 Event::Failed { id: token, message } => {
+                    if token == self.live_token
+                        && let Some(name) = self.live.take()
+                    {
+                        log::warn!("cannot play the external input {name}: {message}");
+                        self.error = Some(format!("{name}: {message}"));
+                        self.status = Status::Stopped;
+                        changes.track = true;
+                        continue;
+                    }
                     let Some(&entry) = self.tokens.get(&token) else {
                         continue;
                     };

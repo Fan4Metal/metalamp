@@ -82,6 +82,8 @@ impl Page {
 pub struct Changed {
     /// The output device (`settings.output_device`).
     pub device: bool,
+    /// The external input's device (`settings.line_in_device`).
+    pub line_in: bool,
     /// The sound processing (`settings.dsp`).
     pub dsp: bool,
     /// The crossfade (`settings.crossfade`, `crossfade_in_albums`).
@@ -101,8 +103,10 @@ pub struct SettingsDialog {
     fresh: bool,
     /// The category shown; kept while the program runs.
     page: Page,
-    /// The output devices, listed when the window opens.
+    /// The output devices and the recording ones, listed when the window
+    /// opens.
     devices: Vec<Device>,
+    inputs: Vec<Device>,
     /// The name an equalizer preset and an enhancer preset is being saved
     /// under, while one is.
     naming: (Option<String>, Option<String>),
@@ -152,7 +156,16 @@ impl SettingsDialog {
         self.fresh = self.open;
         if self.open {
             self.devices = crate::audio::output::list_devices();
+            self.inputs = crate::audio::capture::list_inputs();
         }
+    }
+
+    /// Opened (if it is not) on `page`.
+    pub fn open_at(&mut self, page: Page) {
+        if !self.open {
+            self.toggle();
+        }
+        self.page = page;
     }
 
     /// Draws the window while it is open, editing `settings` and `updates`
@@ -219,6 +232,7 @@ impl SettingsDialog {
             self.window.reset();
         }
         changed.device = settings.output_device != before.output_device;
+        changed.line_in = settings.line_in_device != before.line_in_device;
         changed.dsp = settings.dsp != before.dsp;
         changed.crossfade = (
             settings.crossfade,
@@ -368,7 +382,7 @@ impl SettingsDialog {
                 })
                 .show(ui, |ui| match self.page {
                     Page::General => general(ui, settings),
-                    Page::Sound => sound(ui, settings, &self.devices, &mut self.naming),
+                    Page::Sound => sound(ui, settings, (&self.devices, &self.inputs), &mut self.naming),
                     Page::Keys => self.keys_page(ui, &mut settings.keys),
                     Page::Updates => updates_page(ui, updates),
                 });
@@ -1565,7 +1579,7 @@ fn tag_rows(ui: &mut Ui, settings: &mut Settings) {
 fn sound(
     ui: &mut Ui,
     settings: &mut Settings,
-    devices: &[Device],
+    (devices, inputs): (&[Device], &[Device]),
     naming: &mut (Option<String>, Option<String>),
 ) {
     section(ui, tr!("Output", "Вывод"), |ui| {
@@ -1616,6 +1630,49 @@ fn sound(
                             {
                                 settings.output_device = d.id.clone();
                                 settings.output_device_name = d.name.clone();
+                            }
+                        }
+                    });
+            },
+        );
+        row(
+            ui,
+            tr!("External input", "Внешний вход"),
+            Some(tr!(
+                "The recording device the external input plays (L, or the window's menu): what another program plays into a virtual cable comes out of its recording end (VB-Audio's CABLE Output) and is heard through the processing. The program is sent to the cable's other end (CABLE Input) in Windows' sound settings, and the output above must not be that end.",
+                "Устройство записи, которое играет внешний вход (L или меню окна): то, что другая программа играет в виртуальный кабель, выходит из его записывающего конца (CABLE Output у VB-Audio) и звучит через обработку. Программу направляют в другой конец кабеля (CABLE Input) в параметрах звука Windows, и вывод выше не должен быть этим концом."
+            )),
+            CONTROL,
+            |ui| {
+                let none = tr!("Not chosen", "Не выбрано");
+                let name = if settings.line_in_device.is_empty() {
+                    none.to_owned()
+                } else {
+                    inputs
+                        .iter()
+                        .find(|d| d.id == settings.line_in_device)
+                        .map_or_else(
+                            || {
+                                tr!(
+                                    format!("{} (not present)", settings.line_in_device_name),
+                                    format!("{} (нет)", settings.line_in_device_name)
+                                )
+                            },
+                            |d| d.name.clone(),
+                        )
+                };
+                egui::ComboBox::from_id_salt("settings_line_in")
+                    .selected_text(name)
+                    .truncate()
+                    .width(CONTROL - 10.0)
+                    .show_ui(ui, |ui| {
+                        for d in inputs {
+                            if ui
+                                .selectable_label(settings.line_in_device == d.id, &d.name)
+                                .clicked()
+                            {
+                                settings.line_in_device = d.id.clone();
+                                settings.line_in_device_name = d.name.clone();
                             }
                         }
                     });
@@ -3886,6 +3943,8 @@ fn reset(settings: &mut Settings, updates: &mut Updates) {
     settings.keys = d.keys;
     settings.output_device = d.output_device;
     settings.output_device_name = d.output_device_name;
+    settings.line_in_device = d.line_in_device;
+    settings.line_in_device_name = d.line_in_device_name;
     settings.dsp = d.dsp;
     settings.crossfade = d.crossfade;
     settings.crossfade_in_albums = d.crossfade_in_albums;

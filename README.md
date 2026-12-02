@@ -28,6 +28,7 @@ MetalAMP is an audio player for Windows built around a media library: the music 
 - **Gapless playback**: the next track is opened before the current one ends, and MP3 files are cut to their music by their LAME tags (see [Playback](#playback)).
 - **Formats of Windows**: MP3, AAC (M4A), FLAC, WMA and WAV, decoded by Media Foundation; M3U and M3U8 playlists.
 - **Sound processing**: the same loudness for every track, a ten-band equalizer, an enhancer, crossfade and a limiter, all off by default (see [Sound processing](#sound-processing)).
+- **External input**: what a streaming app plays into a virtual cable, heard through the sound processing and the visualizations, as Winamp's line in (see [External input](#external-input)).
 - **Visualizations**: spectrum analyzers, ridges, a spectrogram, synthwave, hyperspace, lightning, a vortex, fire, fireworks, an aurora, a cloth, ripples, ribbons, a waveform, an oscilloscope, a goniometer, the notes, a piano, guitar strings and a harp (see [Visualizations](#visualizations)).
 - **A playlist** beside the library, kept between runs, and saved playlists (see [The playlist](#the-playlist)).
 - **Library statistics**: the numbers of tracks, albums, artists and genres, the length and size, the plays, and charts of the bit rates, formats, years, genres, artists and the tracks played most (see [Statistics](#statistics)).
@@ -286,6 +287,16 @@ The button left of the window's own in the title row (or `Ctrl+M`) switches to t
 
 Media Foundation, the media framework of Windows, decodes the files, and the WASAPI shared mode plays them on the default device or the one chosen in the settings; a change of the default device or a device unplugged is followed without stopping. The track after the current one is opened in advance, so tracks of one format follow each other without a pause. An MP3 encoder adds silence before the music and after it; MetalAMP reads how much from the file's LAME tag and leaves it out, so an album recorded without pauses plays as one piece. A pause, a stop, a seek and a switch to another track fade the sound out over 30 milliseconds after what the device already holds (about 0.15 seconds), and a resume or a seek fades it back in, so the wave is not cut with a click.
 
+### External input
+
+MetalAMP can also play what another program plays, such as a streaming service's app, through its sound processing and visualizations, as Winamp did with a line-in plugin. This takes a virtual audio cable, for example the free [VB-Audio Virtual Cable](https://vb-audio.com/Cable/):
+
+1. In Windows' sound settings (**App volume and device preferences**), the other program's output is set to the cable's input, **CABLE Input**.
+2. In MetalAMP's settings, on the **Sound** page, **External input** is set to the cable's other end, **CABLE Output**. The output device must not be the cable's input: MetalAMP refuses to play into its own input.
+3. The **L** key, or **External input** in the window's menu (the right button on the title row), starts the external input; the same key stops it, and so does Stop or playing a track of the playlist.
+
+While it plays, the player shows "External input" and the device, the time counts from its start, and Previous, Next and seeking do nothing. The sound is heard about 0.1 seconds after the other program plays it. The cable and the sound card run on clocks of their own, which differ slightly; MetalAMP plays a little faster or slower (by at most 0.3 %, inaudibly) to keep the delay even over hours, instead of dropping or repeating sound.
+
 ### Sound processing
 
 The sound can be processed on its way to the device, all of it off by default and switched on in the settings window (Sound). The spectrum analyzer shows the result.
@@ -350,6 +361,7 @@ The settings window (`F5`, or `Ctrl+P`, or the gear in the library's bar) lists 
 <summary>Sound</summary>
 
 - **Output device**: Windows' default, which follows the device chosen in Windows, or one of the devices present; a chosen device that is absent when a track starts is replaced by the default one until it is back.
+- **External input**: the recording device the external input plays (see [External input](#external-input)).
 - **Loudness** (normalisation and the limiter), **Channels** (balance and mono), **Between tracks** (crossfade), **Equalizer** and **Enhancer** (see [Sound processing](#sound-processing)).
 
 </details>
@@ -382,6 +394,7 @@ The keys below are the defaults; those of the player's actions can be changed in
 | `M` | Mute |
 | `R` | Repeat: off, the playlist, the track |
 | `S` | Shuffle |
+| `L` | External input on / off |
 | Media keys | Play/Pause, Stop, Previous and Next of a keyboard, a headset or a remote, also while another window is active; the settings window can limit them to the player's window or turn them off |
 | Volume keys | Volume up, down and mute of a keyboard or a headset set the player's volume (by their own step) instead of the system's, when the settings window says so: always or in the player's window only |
 

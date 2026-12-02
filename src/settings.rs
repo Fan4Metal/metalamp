@@ -142,6 +142,10 @@ pub struct Settings {
     /// name, shown while it is not present.
     pub output_device: String,
     pub output_device_name: String,
+    /// The external input's recording device (its endpoint id; empty:
+    /// none chosen yet) and its name, shown while it is not present.
+    pub line_in_device: String,
+    pub line_in_device_name: String,
     /// The sound processing (`audio::dsp`).
     pub dsp: crate::audio::dsp::DspSettings,
     /// The user's equalizer presets (the classic ones are built in).
@@ -1027,6 +1031,8 @@ impl Default for Settings {
             playlist_visualization: Visual::default(),
             output_device: String::new(),
             output_device_name: String::new(),
+            line_in_device: String::new(),
+            line_in_device_name: String::new(),
             dsp: Default::default(),
             eq_presets: Vec::new(),
             enhancer_presets: Vec::new(),

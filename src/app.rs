@@ -573,6 +573,9 @@ impl App {
     /// The track heard, else the playlist's current one: the library's,
     /// else the file's as read (`outside`) once it is.
     fn shown_track(&self) -> Option<&crate::library::Track> {
+        if self.player.live.is_some() {
+            return None;
+        }
         let path = self
             .player
             .playing_path()
@@ -661,6 +664,10 @@ impl App {
     /// else the playlist's current one; from the library or the file's
     /// tags, else the file's name.
     fn now_playing(&self) -> (String, String, Option<crate::library::TrackId>) {
+        // The external input: its device's name under it.
+        if let Some(name) = &self.player.live {
+            return (tr!("External input", "Внешний вход").to_owned(), name.clone(), None);
+        }
         let path = self
             .player
             .playing_path()
@@ -747,6 +754,9 @@ impl App {
 
     /// The path of the track heard, else of the playlist's current one.
     fn playing_or_current_path(&self) -> Option<PathBuf> {
+        if self.player.live.is_some() {
+            return None;
+        }
         self.player
             .playing_path()
             .or_else(|| self.player.queue.current_entry().map(|e| &e.path))
@@ -758,7 +768,8 @@ impl App {
     fn playing_cover(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         let (_, _, track) = self.now_playing();
         let Some(t) = track else {
-            return self.outside.cover();
+            // The external input has none.
+            return self.player.live.is_none().then(|| self.outside.cover()).flatten();
         };
         let album = &self.library.albums[self.library.album_of[t as usize] as usize];
         self.library_view.covers.get(ctx, &self.library, album)
@@ -821,7 +832,7 @@ impl App {
             .player
             .queue
             .current()
-            .filter(|_| self.settings.playlist_numbers)
+            .filter(|_| self.settings.playlist_numbers && self.player.live.is_none())
             .map(|i| format!("{}. ", i + 1));
         let heading = match track {
             Some(t) => crate::title_format::line(&self.settings.playlist_format, t),
@@ -1092,6 +1103,7 @@ impl App {
             Cmd::Play => self.player.play(),
             Cmd::Stop => self.player.stop(),
             Cmd::StopAfter => self.player.toggle_stop_after(),
+            Cmd::LineIn => self.toggle_line_in(),
             Cmd::Previous => self.player.previous(),
             Cmd::Next => self.player.next(),
             Cmd::Seek(way) => self.player.seek_by(way * self.settings.seek_seconds()),
@@ -1821,15 +1833,32 @@ impl App {
     /// or the current one past its first seconds (back to its start).
     fn has_previous(&self) -> bool {
         let p = &self.player;
-        p.queue.before(p.queue.current()).is_some()
-            || (p.status != crate::player::Status::Stopped && p.position_ms() > 3000)
+        p.live.is_none()
+            && (p.queue.before(p.queue.current()).is_some()
+                || (p.status != crate::player::Status::Stopped && p.position_ms() > 3000))
     }
 
     fn has_next(&self) -> bool {
-        self.player
-            .queue
-            .after(self.player.queue.current())
-            .is_some()
+        self.player.live.is_none()
+            && self
+                .player
+                .queue
+                .after(self.player.queue.current())
+                .is_some()
+    }
+
+    /// The external input played (`Cmd::LineIn`), or stopped when it
+    /// plays; none chosen yet, the settings open where it is chosen.
+    fn toggle_line_in(&mut self) {
+        if self.player.live.is_some() {
+            self.player.stop();
+        } else if self.settings.line_in_device.is_empty() {
+            self.settings_dialog
+                .open_at(crate::ui::settings::Page::Sound);
+        } else {
+            let name = self.settings.line_in_device_name.clone();
+            self.player.play_live(&self.settings.line_in_device, &name);
+        }
     }
 
     /// The position as the taskbar button's progress (yellow when paused)
@@ -2165,6 +2194,7 @@ impl App {
             on_top: self.settings.on_top,
             tray: self.settings.tray,
             tray_only: self.settings.tray_only,
+            line_in: self.player.live.is_some(),
         };
         let shown = title::row(
             ui,
@@ -2846,6 +2876,11 @@ impl eframe::App for App {
         }
         if changed.keys {
             crate::keymap::publish(&self.settings.keys);
+        }
+        // Another device for the external input playing: it goes on there.
+        if changed.line_in && self.player.live.is_some() {
+            self.toggle_line_in();
+            self.toggle_line_in();
         }
         if changed.any {
             self.place_changed = Some(Instant::now());
