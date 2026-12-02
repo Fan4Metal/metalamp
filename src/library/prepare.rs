@@ -3615,7 +3615,9 @@ mod tests {
     /// file either and is never written over.
     #[test]
     fn lyrics_follow_their_track_and_a_left_aside_file_is_kept() {
-        let dir = std::env::temp_dir().join(format!("metalamp_lyrics_{}", std::process::id()));
+        // Not edit.rs's `metalamp_lyrics_`: the tests run side by side,
+        // and this one removed that folder under the other.
+        let dir = std::env::temp_dir().join(format!("metalamp_prepare_lyrics_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (a, b) = (dir.join("01 a.mp3"), dir.join("02 b.mp3"));
