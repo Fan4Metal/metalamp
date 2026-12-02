@@ -14,7 +14,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
     DEVICE_STATE_ACTIVE, EDataFlow, IAudioCaptureClient, IAudioClient, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEXTENSIBLE, eCapture,
+    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEXTENSIBLE, eCapture, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
 use windows::core::{HSTRING, Result};
@@ -218,10 +218,20 @@ pub fn loops_back(input: &str, output: &str) -> bool {
         && virtual_device(&output)
 }
 
+/// The ids of the outputs that play into the input `input` (`loops_back`:
+/// a virtual cable's other end). COM must be up on this thread.
+pub fn outputs_into(input: &str) -> Vec<String> {
+    endpoints(eRender)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|o| loops_back(input, &o.id))
+        .map(|o| o.id)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Media::Audio::eRender;
 
     /// `cargo test line_in_devices -- --ignored --nocapture`: the
     /// recording devices, and which output loops back into each (VB-Audio's

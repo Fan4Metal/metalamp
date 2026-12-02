@@ -16,7 +16,7 @@ The name is `MetalAMP` wherever people read it (UI, window title, READMEs, insta
 - `docs/dev/keys.md`: the default keys.
 - `docs/dev/conventions.md`: the conventions below in full, the toolchain and the release steps.
 
-Map: `main.rs` (arguments, start), `app.rs` (the eframe `App`), `settings.rs`, `palette.rs`, `win.rs` (Win32 helpers), `library/` (scan, index, tags, edit, prepare, filter, watch), `audio/` (engine, decoder, output, `dsp/`), `ui/` (panels, windows, visualizations), `player.rs` + `queue.rs` (the playlist and the engine), `covers.rs`, `stats.rs`, `loudness.rs`, `lyrics.rs`.
+Map: `main.rs` (arguments, start), `app.rs` (the eframe `App`), `settings.rs`, `palette.rs`, `win.rs` (Win32 helpers), `library/` (scan, index, tags, edit, prepare, filter, watch), `audio/` (engine, decoder, output, `dsp/`), `ui/` (panels, windows, visualizations), `player.rs` + `queue.rs` (the playlist and the engine), `covers.rs`, `stats.rs`, `loudness.rs`, `lyrics.rs`, `sessions.rs` (what another program plays, for the external input).
 
 ## Commands
 

@@ -78,6 +78,10 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
     "Win32_Devices_FunctionDiscovery",  # PKEY_Device_FriendlyName (the device list)
     "Win32_UI_Shell_PropertiesSystem",  # IPropertyStore (the device list)
+    "Foundation",                       # WinRT's async operations (sessions.rs)
+    "Foundation_Collections",           # the media sessions' list
+    "Media_Control",                    # another program's media session (sessions.rs)
+    "Storage_Streams",                  # its cover
 ] }
 
 # `#[implement]` of COM objects (drop_target.rs) names it: already the

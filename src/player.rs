@@ -44,6 +44,10 @@ pub struct Player {
     pub live: Option<String>,
     /// The token of the external input's play.
     live_token: u64,
+    /// What the program playing into the external input says it plays
+    /// (`sessions.rs`), while the external input plays.
+    sessions: Option<crate::sessions::Watcher>,
+    ctx: egui::Context,
     /// Tokens of the engine's `Play` and `Preload` to playlist entry ids.
     tokens: HashMap<u64, u64>,
     last_token: u64,
@@ -109,6 +113,8 @@ impl Player {
             playing: None,
             live: None,
             live_token: 0,
+            sessions: None,
+            ctx: ctx.clone(),
             tokens: HashMap::new(),
             last_token: 0,
             last_play: 0,
@@ -185,6 +191,7 @@ impl Player {
         let token = self.token_for(entry.id);
         self.last_play = token;
         self.live = None;
+        self.sessions = None;
         self.preloaded = None;
         let gain = self.gain_for(&entry.path);
         let fade_ms = if self.status == Status::Playing {
@@ -223,6 +230,10 @@ impl Player {
         self.playing = None;
         self.tokens.clear();
         self.live = Some(name.to_owned());
+        self.sessions = Some(crate::sessions::Watcher::start(
+            self.ctx.clone(),
+            device.to_owned(),
+        ));
         self.engine.send(Cmd::Live {
             id: token,
             device: device.to_owned(),
@@ -371,6 +382,7 @@ impl Player {
         self.status = Status::Stopped;
         self.playing = None;
         self.live = None;
+        self.sessions = None;
         self.preloaded = None;
         // A Started already on its way is of nothing now.
         self.tokens.clear();
@@ -607,6 +619,7 @@ impl Player {
                         && let Some(name) = self.live.take()
                     {
                         log::warn!("cannot play the external input {name}: {message}");
+                        self.sessions = None;
                         self.error = Some(format!("{name}: {message}"));
                         self.status = Status::Stopped;
                         changes.track = true;
@@ -680,6 +693,12 @@ impl Player {
 
     pub fn finish_loudness_save(&self) {
         self.loudness.finish_save();
+    }
+
+    /// What the program playing into the external input says it plays,
+    /// while that plays.
+    pub fn live_playing(&self) -> Option<crate::sessions::Playing> {
+        self.sessions.as_ref()?.playing()
     }
 
     /// The path heard (or paused), if any.

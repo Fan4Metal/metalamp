@@ -33,6 +33,7 @@ mod palette;
 mod player;
 mod playlists;
 mod queue;
+mod sessions;
 mod settings;
 mod smtc;
 mod stats;

@@ -39,6 +39,9 @@ pub struct App {
     heard: Vec<f32>,
     /// Their side, for the goniometer.
     heard_side: Vec<f32>,
+    /// The cover of what plays into the external input (`sessions.rs`):
+    /// the session's revision it was made for, the texture, its colours.
+    live_cover: Option<(u64, egui::TextureHandle, Option<[egui::Color32; 3]>)>,
     /// Where the frames heard ended last and when that last changed: a
     /// pause still plays what the device holds and the fade out (about
     /// 90 ms), which the visualization follows to its end.
@@ -267,6 +270,7 @@ impl App {
             cover_fade: palette::CoverFade::default(),
             heard: Vec::new(),
             heard_side: Vec::new(),
+            live_cover: None,
             heard_moved: (0, Instant::now()),
             player_area: egui::Rect::NOTHING,
             about,
@@ -664,9 +668,21 @@ impl App {
     /// else the playlist's current one; from the library or the file's
     /// tags, else the file's name.
     fn now_playing(&self) -> (String, String, Option<crate::library::TrackId>) {
-        // The external input: its device's name under it.
+        // The external input: what its program says it plays, else
+        // "External input" and the device's name.
         if let Some(name) = &self.player.live {
-            return (tr!("External input", "Внешний вход").to_owned(), name.clone(), None);
+            return match self.player.live_playing() {
+                Some(p) => {
+                    let second = match (p.artist.is_empty(), p.album.is_empty()) {
+                        (false, false) => format!("{} — {}", p.artist, p.album),
+                        (false, true) => p.artist,
+                        (true, false) => p.album,
+                        (true, true) => name.clone(),
+                    };
+                    (p.title, second, None)
+                }
+                None => (tr!("External input", "Внешний вход").to_owned(), name.clone(), None),
+            };
         }
         let path = self
             .player
@@ -768,17 +784,42 @@ impl App {
     fn playing_cover(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         let (_, _, track) = self.now_playing();
         let Some(t) = track else {
-            // The external input has none.
-            return self.player.live.is_none().then(|| self.outside.cover()).flatten();
+            if self.player.live.is_some() {
+                return self.live_cover(ctx);
+            }
+            return self.outside.cover();
         };
         let album = &self.library.albums[self.library.album_of[t as usize] as usize];
         self.library_view.covers.get(ctx, &self.library, album)
+    }
+
+    /// The cover its program gives of what plays into the external input,
+    /// made a texture once for each.
+    fn live_cover(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let playing = self.player.live_playing();
+        let Some((revision, image)) =
+            playing.and_then(|p| Some((p.revision, p.cover?)))
+        else {
+            self.live_cover = None;
+            return None;
+        };
+        if self.live_cover.as_ref().is_none_or(|(r, _, _)| *r != revision) {
+            let colours = palette::cover_colours(&image.pixels);
+            let options = egui::TextureOptions::LINEAR
+                .with_mipmap_mode(Some(egui::TextureFilter::Linear));
+            let texture = ctx.load_texture("live_cover", (*image).clone(), options);
+            self.live_cover = Some((revision, texture, colours));
+        }
+        self.live_cover.as_ref().map(|(_, t, _)| t.clone())
     }
 
     /// The colours of the cover `playing_cover` shows: `Some(None)` when
     /// it has none, `None` while its thumbnail is not made yet.
     fn playing_cover_colours(&self) -> Option<Option<[egui::Color32; 3]>> {
         let (_, _, track) = self.now_playing();
+        if self.player.live.is_some() {
+            return Some(self.live_cover.as_ref().and_then(|(_, _, c)| *c));
+        }
         match track {
             Some(t) => {
                 let album = &self.library.albums[self.library.album_of[t as usize] as usize];
@@ -794,9 +835,12 @@ impl App {
         let ctx = ui.ctx().clone();
         let (title, artist, _) = self.now_playing();
         let path = self.playing_or_current_path();
-        let cover = self
-            .mini_cover
-            .of(&ctx, path.as_deref(), self.settings.cover_priority);
+        let cover = if self.player.live.is_some() {
+            self.live_cover(&ctx)
+        } else {
+            self.mini_cover
+                .of(&ctx, path.as_deref(), self.settings.cover_priority)
+        };
         let icon = crate::ui::app_icon(&ctx, 128.0, &mut self.mini_icon);
         let now = self.now_shown(&title, &artist, cover);
         let look = crate::ui::mini::Look {
@@ -836,7 +880,11 @@ impl App {
             .map(|i| format!("{}. ", i + 1));
         let heading = match track {
             Some(t) => crate::title_format::line(&self.settings.playlist_format, t),
-            None => title.to_owned(),
+            // What plays into the external input: "Artist – Title".
+            None => match self.player.live_playing() {
+                Some(p) if !p.artist.is_empty() => format!("{} – {}", p.artist, p.title),
+                _ => title.to_owned(),
+            },
         };
         let heading = format!("{}{heading}", number.unwrap_or_default());
         crate::ui::player_bar::NowPlaying {
@@ -1262,6 +1310,7 @@ impl App {
         let artist = self
             .shown_track()
             .map(|t| t.artist.clone())
+            .or_else(|| self.player.live_playing().map(|p| p.artist))
             .filter(|a| !a.is_empty());
         match artist {
             Some(a) => format!("{a} – {title} — {}", crate::APP_NAME),
@@ -2152,6 +2201,9 @@ impl App {
         use crate::player::Status as Player;
         use crate::smtc::Status;
         let status = match self.player.status {
+            // The program playing into it has its own session: not shown
+            // twice in Windows' flyout, nor its media keys taken.
+            _ if self.player.live.is_some() => Status::Closed,
             Player::Stopped if self.player.queue.is_empty() => Status::Closed,
             Player::Stopped => Status::Stopped,
             Player::Paused => Status::Paused,
