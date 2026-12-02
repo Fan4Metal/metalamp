@@ -46,6 +46,9 @@ pub struct App {
     /// The cover of what plays into the external input (`sessions.rs`):
     /// the session's revision it was made for, the texture, its colours.
     live_cover: Option<(u64, egui::TextureHandle, Option<[egui::Color32; 3]>)>,
+    /// That cover shown large over the window (a click on the player
+    /// bar's), while it is there.
+    live_zoom: bool,
     /// Where the frames heard ended last and when that last changed: a
     /// pause still plays what the device holds and the fade out (about
     /// 90 ms), which the visualization follows to its end.
@@ -280,6 +283,7 @@ impl App {
             heard: Vec::new(),
             heard_side: Vec::new(),
             live_cover: None,
+            live_zoom: false,
             heard_moved: (0, Instant::now()),
             player_area: egui::Rect::NOTHING,
             about,
@@ -898,6 +902,35 @@ impl App {
         self.live_cover.as_ref().map(|(_, t, _)| t.clone())
     }
 
+    /// The external input's cover large over the window (`live_zoom`), its
+    /// album (else its title) and its size under it; it follows the
+    /// program's track, and goes when there is no cover any more.
+    fn show_live_zoom(&mut self, ctx: &egui::Context) {
+        if !self.live_zoom {
+            return;
+        }
+        let texture = match self.player.live {
+            Some(_) => self.live_cover(ctx),
+            None => None,
+        };
+        let Some(texture) = texture else {
+            self.live_zoom = false;
+            return;
+        };
+        let [w, h] = texture.size();
+        let what = self.player.live_playing().map(|p| {
+            let named = if p.album.is_empty() { p.title } else { p.album };
+            if p.artist.is_empty() { named } else { format!("{} — {named}", p.artist) }
+        });
+        let note = match what {
+            Some(what) => format!("{what} · {w} × {h}"),
+            None => format!("{w} × {h}"),
+        };
+        if crate::ui::cover_zoom(ctx, "live_zoom", &texture, Some(&note), false, true) {
+            self.live_zoom = false;
+        }
+    }
+
     /// The colours of the cover `playing_cover` shows: `Some(None)` when
     /// it has none, `None` while its thumbnail is not made yet.
     fn playing_cover_colours(&self) -> Option<Option<[egui::Color32; 3]>> {
@@ -992,6 +1025,7 @@ impl App {
                 None => true,
             },
             wandering: self.player.live.is_some() && self.player.duration_ms() == 0,
+            external: self.player.live.is_some(),
             remaining: self.settings.time_remaining,
             volume: self.player.volume,
             mute: self.player.mute,
@@ -1092,6 +1126,7 @@ impl App {
                 }
                 BarCmd::Seek(ms) => self.player.seek(ms),
                 BarCmd::Info => self.info_request = self.playing_or_current_path(),
+                BarCmd::Cover => self.live_zoom = true,
                 BarCmd::TimeMode => {
                     self.settings.time_remaining = !self.settings.time_remaining;
                     self.place_changed = Some(Instant::now());
@@ -2935,6 +2970,7 @@ impl eframe::App for App {
         if let Some(path) = self.info_request.take() {
             self.file_info.open(&ctx, vec![path], false);
         }
+        self.show_live_zoom(&ctx);
         crate::ui::paint_dragged_tracks(&ctx);
         // The equalizer's window, under the modals.
         let before = (

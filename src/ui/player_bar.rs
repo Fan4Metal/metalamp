@@ -55,6 +55,8 @@ pub enum BarCmd {
     Seek(u64),
     /// The cover clicked: the file info window.
     Info,
+    /// The external input's cover clicked: shown large.
+    Cover,
     /// The time clicked: the time played or the time left.
     TimeMode,
     /// The display clicked, or one chosen in its menu.
@@ -98,6 +100,9 @@ pub struct NowPlaying<'a> {
     /// tell where it is): the seek bar shows a piece wandering to and fro
     /// (`wandering`), by `position_ms`.
     pub wandering: bool,
+    /// The external input plays: no file to show the info of; a click on
+    /// the cover shows it large.
+    pub external: bool,
     /// The time shown counts down to the end.
     pub remaining: bool,
     pub volume: u8,
@@ -190,7 +195,7 @@ fn full(
         painter.galley(at, g1, palette::text_bright());
         painter.galley(at + vec2(0.0, 20.0), g2, palette::text_weak());
         painter.galley(at + vec2(0.0, 37.0), g3, palette::text_weak());
-        info_on_double_click(ui, names, "names", cut.as_deref(), cmds);
+        info_on_double_click(ui, names, "names", cut.as_deref(), now.external, cmds);
     }
 
     // The seek bar, the length at its end.
@@ -498,7 +503,7 @@ fn winamp(
         } else {
             painter.galley(pos2(clip.left(), y), galley, colour);
         }
-        info_on_double_click(ui, field, "winamp_title", cut.then_some(text.as_str()), cmds);
+        info_on_double_click(ui, field, "winamp_title", cut.then_some(text.as_str()), now.external, cmds);
         let facts = line(ui, &facts(now), 11.5, palette::text_weak(), right.width());
         painter.galley(
             pos2(right.left() + 2.0, field.bottom() + 8.0),
@@ -574,7 +579,7 @@ fn classic(
         let (names, cut) = names_area(at, &[(&g1, 0.0, now.title), (&g2, 21.0, now.artist)]);
         painter.galley(at, g1, palette::text_bright());
         painter.galley(at + vec2(0.0, 21.0), g2, palette::text_weak());
-        info_on_double_click(ui, names, "names", cut.as_deref(), cmds);
+        info_on_double_click(ui, names, "names", cut.as_deref(), now.external, cmds);
     }
 
     // The seek bar across the bottom, the times at its ends.
@@ -680,16 +685,24 @@ fn running_at(t: f64, period: f32) -> (f32, f64) {
 }
 
 /// The names of the track in `rect`: a double click opens the file info,
-/// the tip tells so, after the whole text (`cut`) when it is cut. Senses
-/// clicks only, so the bar's drag goes on under it.
+/// the tip tells so, after the whole text (`cut`) when it is cut; the
+/// external input's (`external`) have no file, only the whole text.
+/// Senses clicks only, so the bar's drag goes on under it.
 fn info_on_double_click(
     ui: &mut Ui,
     rect: Rect,
     id: &str,
     cut: Option<&str>,
+    external: bool,
     cmds: &mut Vec<BarCmd>,
 ) {
     let resp = ui.interact(rect, ui.id().with(id), Sense::click());
+    if external {
+        if let Some(text) = cut {
+            resp.on_hover_text(text);
+        }
+        return;
+    }
     let hint = tr!(
         "A double click: file info",
         "Двойной щелчок: сведения о файле"
@@ -745,7 +758,8 @@ fn line(
 }
 
 /// The cover in `cover`: a click opens the file info while there is a
-/// track.
+/// track; the external input's cover, when its program gives one, is
+/// shown large.
 fn cover_button(
     ui: &mut Ui,
     painter: &egui::Painter,
@@ -753,7 +767,19 @@ fn cover_button(
     now: &NowPlaying<'_>,
     cmds: &mut Vec<BarCmd>,
 ) {
-    if now.has_track() {
+    if now.external {
+        if now.cover.is_some() {
+            let resp = ui
+                .interact(cover, ui.id().with("cover"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp
+                .on_hover_text(tr!("The cover, large", "Обложка крупно"))
+                .clicked()
+            {
+                cmds.push(BarCmd::Cover);
+            }
+        }
+    } else if now.has_track() {
         let resp = ui
             .interact(cover, ui.id().with("cover"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1185,6 +1211,7 @@ mod tests {
                     duration_ms: 0,
                     seekable: false,
                     wandering: true,
+                    external: true,
                     remaining: false,
                     volume: 60,
                     mute: false,
@@ -1214,6 +1241,88 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+
+    /// A click on the cover, in a headless frame: the file info for a
+    /// track, the cover large for the external input's, nothing for the
+    /// external input without one.
+    #[test]
+    fn the_covers_click_asks_for_what_there_is() {
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture(
+            "cover",
+            egui::ColorImage::filled([4, 4], Color32::RED),
+            egui::TextureOptions::LINEAR,
+        );
+        // egui's time only goes on, across the clicks too.
+        let clock = std::cell::Cell::new(0.0f64);
+        let click = |external: bool, cover: Option<egui::TextureHandle>| {
+            let now = NowPlaying {
+                layout: BarLayout::Full,
+                visual: Visual::default(),
+                status: Status::Playing,
+                title: "Title",
+                artist: "Artist",
+                bitrate: 0,
+                sample_rate: 0,
+                channels: 0,
+                position_ms: 0,
+                duration_ms: 0,
+                seekable: false,
+                wandering: false,
+                external,
+                remaining: false,
+                volume: 60,
+                mute: false,
+                shuffle: false,
+                repeat: Repeat::Off,
+                visual_enabled: false,
+                visual_click: false,
+                look: crate::palette::Look::default(),
+                eq: false,
+                enhancer: false,
+                stop_after: false,
+                playlist: None,
+                cover,
+                heading: String::new(),
+            };
+            let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(COVER, COVER));
+            let mut cmds = Vec::new();
+            for events in [
+                vec![egui::Event::PointerMoved(rect.center())],
+                vec![
+                    egui::Event::PointerButton {
+                        pos: rect.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: rect.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ] {
+                clock.set(clock.get() + 0.05);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0))),
+                    time: Some(clock.get()),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let painter = ui.painter().clone();
+                    cover_button(ui, &painter, rect, &now, &mut cmds);
+                });
+                out.textures_delta.clear();
+            }
+            cmds
+        };
+        assert_eq!(click(false, None), vec![BarCmd::Info]);
+        assert_eq!(click(true, Some(texture)), vec![BarCmd::Cover]);
+        assert_eq!(click(true, None), vec![]);
     }
 
     #[test]
