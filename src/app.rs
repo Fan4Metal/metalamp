@@ -630,6 +630,19 @@ impl App {
                 online: self.settings.lyrics_online,
                 lrclib_first: true,
             });
+            // The track's length, once told, stays what it was asked with:
+            // a program may refine it (a browser), and each change would
+            // be asked anew. Told after the title, it is asked once more.
+            let ask = ask.map(|mut ask| {
+                if let Some(before) = self
+                    .lyrics
+                    .asked()
+                    .filter(|b| b.path == ask.path && b.duration_ms != 0)
+                {
+                    ask.duration_ms = before.duration_ms;
+                }
+                ask
+            });
             match ask {
                 Some(ask) => self.lyrics.follow(ctx, Some(ask)),
                 None => self.lyrics.clear(),

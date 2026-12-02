@@ -215,6 +215,11 @@ impl Lyrics {
         &self.state
     }
 
+    /// What was asked last, while it stands.
+    pub fn asked(&self) -> Option<&Ask> {
+        self.asked.as_ref()
+    }
+
     /// Looks for the lyrics of `ask` when it is not what was asked last
     /// (`None`: nothing new to look for), and takes the answers.
     pub fn follow(&mut self, ctx: &egui::Context, ask: Option<Ask>) {
