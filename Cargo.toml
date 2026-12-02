@@ -51,7 +51,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",             # WNDCLASSW (one instance)
     "Win32_Security",                 # CreateMutexW's attributes (one instance)
     "Win32_System_DataExchange",      # WM_COPYDATA (one instance)
-    "Win32_System_LibraryLoader",     # GetModuleHandleW (one instance, the volume keys' hook)
+    "Win32_System_LibraryLoader",     # GetModuleHandleW (one instance, the tray, notices)
     "Win32_System_Registry",          # file associations (assoc.rs)
     "Win32_System_Threading",         # CreateMutexW (one instance)
     "Win32_Storage_FileSystem",       # change notifications (watching the folders)

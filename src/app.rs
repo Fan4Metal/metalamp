@@ -67,8 +67,8 @@ pub struct App {
     /// `smtc_failed`: Windows has none, not asked again.
     smtc: Option<crate::smtc::Smtc>,
     smtc_failed: bool,
-    /// The volume keys' low-level hook, while they are the player's;
-    /// `volume_hook_failed`: Windows refused it, not asked again until the
+    /// The volume keys' hot keys thread, while they are the player's;
+    /// `volume_hook_failed`: it could not start, not tried again until the
     /// setting is turned off and on.
     volume_hook: Option<crate::volume_keys::Hook>,
     volume_hook_failed: bool,
@@ -2251,7 +2251,8 @@ impl App {
         }
     }
 
-    /// The volume keys' hook made or dropped as the settings want it.
+    /// The volume keys' hot keys thread made or dropped as the settings
+    /// want it.
     fn follow_volume_keys(&mut self) {
         use crate::settings::VolumeKeys;
         let wanted = self.settings.volume_keys;
@@ -2265,7 +2266,7 @@ impl App {
                 self.volume_hook_failed = self.volume_hook.is_none();
             }
         }
-        // The window's WM_APPCOMMAND too, while the hook takes the keys.
+        // The window's WM_APPCOMMAND too, while the hot keys take the keys.
         win::set_volume_keys(self.volume_hook.is_some());
     }
 
@@ -3145,7 +3146,7 @@ fn same_press(
 
 /// Volume key `key` at `at`, come by `via`, is the press `last` was, come
 /// again the other way: with the window in front, Windows sends the
-/// window `WM_APPCOMMAND` besides the key the hook takes. The caller
+/// window `WM_APPCOMMAND` besides the key the hot key takes. The caller
 /// forgets `last` once it is matched, so a held key, which may repeat one
 /// way only, goes on.
 fn same_volume_press(

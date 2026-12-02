@@ -818,7 +818,7 @@ pub enum MediaKey {
     Previous,
 }
 
-/// A volume key of a keyboard or a headset, taken by the low-level hook
+/// A volume key of a keyboard or a headset, taken as a hot key
 /// (`volume_keys.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VolumeKey {
@@ -845,8 +845,9 @@ pub enum Via {
 pub enum Hooked {
     /// A media key and the way it came.
     Media(MediaKey, Via),
-    /// A volume key and the way it came: the hook's key (`volume_keys.rs`)
-    /// or the window's `WM_APPCOMMAND`; one press may come both ways.
+    /// A volume key and the way it came: a hot key (`volume_keys.rs`) or
+    /// a key the window got, or its `WM_APPCOMMAND`; one press may come
+    /// more than one way.
     Volume(VolumeKey, Via),
     /// The taskbar button exists (`TaskbarButtonCreated`): the thumbnail
     /// buttons can be added (`taskbar.rs`).
@@ -950,14 +951,14 @@ pub fn hook_media(key: MediaKey) {
     hook(Hooked::Media(key, Via::Controls));
 }
 
-/// A volume key pressed (the low-level hook, `volume_keys.rs`), queued as
-/// one of the window's.
+/// A volume key pressed (a hot key, `volume_keys.rs`), queued as one of
+/// the window's.
 pub fn hook_volume(key: VolumeKey) {
     hook(Hooked::Volume(key, Via::Key));
 }
 
-/// Whether the window takes the volume keys' `WM_APPCOMMAND` (while the
-/// hook of `volume_keys.rs` takes the keys).
+/// Whether the window takes the volume keys and their `WM_APPCOMMAND`
+/// (while `volume_keys.rs` takes the keys as hot keys).
 pub fn set_volume_keys(on: bool) {
     VOLUME_KEYS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1073,9 +1074,10 @@ unsafe extern "system" fn window_proc(
         }
         return 0;
     }
-    // A volume key the hook never saw: posted to the window by a program
-    // (seen on a PC whose keys come through one, while the window is in
-    // front), not typed. Taken here too while the hook takes the keys.
+    // A volume key posted to the window by a program (seen on a PC whose
+    // keys come through one, while the window is in front: the low-level
+    // hook tried first never saw it), not typed. Taken here too while the
+    // hot keys take the keys.
     if msg == WM_KEYDOWN
         && let Some(key) = volume_vk(wparam as u32)
     {
@@ -1189,7 +1191,7 @@ unsafe extern "system" fn window_proc(
                 return 1;
             }
             // A volume key comes this way too while the window is in
-            // front, besides the hook's key: let go, `DefWindowProc` hands
+            // front, besides the hot key: let go, `DefWindowProc` hands
             // it to Explorer, which sets the system's volume.
             if VOLUME_KEYS.load(std::sync::atomic::Ordering::Relaxed)
                 && let Some(key) = volume_command(command)
