@@ -264,6 +264,72 @@ pub fn no_cover(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
     icons::paint(painter, Icon::Notes, rect.center(), size, mark, ground);
 }
 
+/// A cover large over the window (the modal `id`): the picture fit to the
+/// window, a small one at most twice its size when `own_size` (else it
+/// is a preview and fills the room), `note` under it, a spinner while
+/// `reading`. True when a click, Esc, Enter or Space closes it. The file
+/// info's (a click on its cover) and the external input's (a click on
+/// the player bar's).
+pub fn cover_zoom(
+    ctx: &egui::Context,
+    id: &str,
+    texture: &egui::TextureHandle,
+    note: Option<&str>,
+    reading: bool,
+    own_size: bool,
+) -> bool {
+    use egui::{Key, vec2};
+    let room = ctx.content_rect().size() * 0.9 - vec2(0.0, 24.0);
+    let natural = texture.size_vec2() / ctx.pixels_per_point();
+    let most = if own_size { natural * 2.0 } else { room };
+    let scale = (room.x / natural.x)
+        .min(room.y / natural.y)
+        .min(most.x / natural.x)
+        .max(0.01);
+    let size = natural * scale;
+    let modal = egui::Modal::new(egui::Id::new(id))
+        .frame(egui::Frame::NONE)
+        .backdrop_color(egui::Color32::from_black_alpha(225))
+        .show(ctx, |ui| {
+            // The caption's centred layout otherwise keeps the area's
+            // previous width, leaving a resized image off-centre.
+            ui.set_width(size.x);
+            let image = ui.add(
+                egui::Image::new((texture.id(), size))
+                    .corner_radius(8.0)
+                    .sense(egui::Sense::click()),
+            );
+            if reading {
+                egui::Spinner::new().size(28.0).paint_at(
+                    ui,
+                    egui::Rect::from_center_size(image.rect.center(), vec2(28.0, 28.0)),
+                );
+            }
+            ui.vertical_centered(|ui| {
+                ui.add_space(8.0);
+                if let Some(note) = note {
+                    egui::Frame::NONE
+                        .fill(egui::Color32::from_black_alpha(180))
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(note)
+                                    .color(egui::Color32::from_white_alpha(220)),
+                            );
+                        });
+                }
+            });
+            image.clicked()
+        });
+    let keys = ctx.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, Key::Escape)
+            | i.consume_key(egui::Modifiers::NONE, Key::Enter)
+            | i.consume_key(egui::Modifiers::NONE, Key::Space)
+    });
+    modal.inner || modal.backdrop_response.clicked() || keys
+}
+
 /// Tracks dragged from the library (egui's drag and drop payload), for
 /// the playlist to take where they are let go.
 pub struct DraggedTracks(pub Vec<std::path::PathBuf>);

@@ -1410,60 +1410,9 @@ impl InfoView {
         };
         let note = zoom.big.as_ref().map(|(_, n)| n.clone());
         let reading = zoom.job.is_some();
-        let room = ctx.content_rect().size() * 0.9 - vec2(0.0, 24.0);
-        let natural = texture.size_vec2() / ctx.pixels_per_point();
         // The preview is small: its picture's own size is not known yet.
-        let most = if zoom.big.is_some() {
-            natural * 2.0
-        } else {
-            room
-        };
-        let scale = (room.x / natural.x)
-            .min(room.y / natural.y)
-            .min(most.x / natural.x)
-            .max(0.01);
-        let size = natural * scale;
-        let modal = egui::Modal::new(egui::Id::new("file_info_zoom"))
-            .frame(egui::Frame::NONE)
-            .backdrop_color(egui::Color32::from_black_alpha(225))
-            .show(ctx, |ui| {
-                // The caption's centred layout otherwise keeps the area's
-                // previous width, leaving a resized image off-centre.
-                ui.set_width(size.x);
-                let image = ui.add(
-                    egui::Image::new((texture.id(), size))
-                        .corner_radius(8.0)
-                        .sense(egui::Sense::click()),
-                );
-                if reading {
-                    egui::Spinner::new().size(28.0).paint_at(
-                        ui,
-                        egui::Rect::from_center_size(image.rect.center(), vec2(28.0, 28.0)),
-                    );
-                }
-                ui.vertical_centered(|ui| {
-                    ui.add_space(8.0);
-                    if let Some(note) = note {
-                        egui::Frame::NONE
-                            .fill(egui::Color32::from_black_alpha(180))
-                            .corner_radius(6.0)
-                            .inner_margin(egui::Margin::symmetric(10, 4))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(note)
-                                        .color(egui::Color32::from_white_alpha(220)),
-                                );
-                            });
-                    }
-                });
-                image.clicked()
-            });
-        let keys = ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, Key::Escape)
-                | i.consume_key(egui::Modifiers::NONE, Key::Enter)
-                | i.consume_key(egui::Modifiers::NONE, Key::Space)
-        });
-        if modal.inner || modal.backdrop_response.clicked() || keys {
+        let own_size = zoom.big.is_some();
+        if super::cover_zoom(ctx, "file_info_zoom", &texture, note.as_deref(), reading, own_size) {
             self.zoom = None;
         }
     }
