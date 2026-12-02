@@ -1,7 +1,9 @@
 //! The track notice, Winamp's: a small card by the notification area
 //! naming each track as it starts (its place in the playlist, the title
 //! with its length, the artist, the album) with its cover, for a few
-//! seconds (`settings.track_notice`, `track_notice_seconds`).
+//! seconds (`settings.track_notice`, `track_notice_seconds`). While the
+//! external input plays, each track its program says it plays (`Told`:
+//! "External input" in the place's stead, the program's cover).
 //!
 //! A window of its own on a "notice" thread, not an egui viewport: a
 //! minimized eframe window runs a frame only when one is due, which would
@@ -56,8 +58,11 @@ const TIMER: usize = 1;
 pub struct Notice {
     pub path: PathBuf,
     /// The library's track (or the file's as read); `None`: its tags are
-    /// read on the notice's thread.
+    /// read on the notice's thread (unless `told`).
     pub track: Option<Track>,
+    /// What the program playing into the external input says it plays:
+    /// no file, nothing read (`path` is empty).
+    pub told: Option<Told>,
     /// Its place in the playlist and the playlist's length.
     pub place: Option<(usize, usize)>,
     /// The length as the player has it (0: not known yet).
@@ -65,6 +70,15 @@ pub struct Notice {
     pub priority: CoverPriority,
     /// How long it stays before it fades.
     pub seconds: u32,
+}
+
+/// A track of the external input, as its program tells it
+/// (`sessions::Playing`).
+pub struct Told {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub cover: Option<Arc<ColorImage>>,
 }
 
 enum Msg {
@@ -139,6 +153,17 @@ struct Card {
 
 impl Card {
     fn of(notice: &Notice, track: Option<&Track>) -> Card {
+        let length = |ms: u64| if ms > 0 { crate::format::time(ms) } else { String::new() };
+        if let Some(told) = &notice.told {
+            return Card {
+                place: tr!("External input", "Внешний вход").to_owned(),
+                heading: tr!("Now playing", "Сейчас играет").to_owned(),
+                title: told.title.clone(),
+                length: length(notice.length_ms),
+                artist: told.artist.clone(),
+                album: told.album.clone(),
+            };
+        }
         let place = match notice.place {
             Some((i, n)) => format!("{i} {} {n}", tr!("of", "из")),
             None => "MetalAMP".to_owned(),
@@ -180,11 +205,7 @@ impl Card {
             place,
             heading: tr!("Now playing", "Сейчас играет").to_owned(),
             title,
-            length: if length_ms > 0 {
-                crate::format::time(length_ms)
-            } else {
-                String::new()
-            },
+            length: length(length_ms),
             artist,
             album,
         }
@@ -364,13 +385,22 @@ fn layered(
     out
 }
 
-/// The cover read for the card: its middle square at `side` pixels.
+/// The cover for the card: its middle square at `side` pixels; the one
+/// the program told, else the file's.
 fn cover_of(notice: &Notice, side: u32) -> Option<ColorImage> {
+    if let Some(told) = &notice.told {
+        return square(told.cover.as_deref()?, side);
+    }
     let path = &notice.path;
     let image = crate::guard::catch(path, || {
         crate::covers::large(path, side.max(256) * 2, notice.priority)
     })
     .flatten()?;
+    square(&image, side)
+}
+
+/// The middle square of `image` at `side` pixels.
+fn square(image: &ColorImage, side: u32) -> Option<ColorImage> {
     let [w, h] = image.size;
     let n = w.min(h);
     if n == 0 {
@@ -667,6 +697,7 @@ fn show(state: &mut State, notice: &Notice) {
     let read;
     let track = match &notice.track {
         Some(t) => Some(t),
+        None if notice.told.is_some() => None,
         None => {
             read = crate::guard::catch(&notice.path, || {
                 crate::library::outside::read_track(&notice.path)
@@ -814,6 +845,7 @@ mod tests {
         Notice {
             path: PathBuf::from(r"D:\Music\Lacrimosa\(1995) Inferno\04 - No Blind Eyes Can See.mp3"),
             track,
+            told: None,
             place: Some((4, 8)),
             length_ms: 556_000,
             priority: CoverPriority::Tags,
@@ -846,6 +878,41 @@ mod tests {
         let card = Card::of(&notice(None), None);
         assert_eq!(card.title, "04 - No Blind Eyes Can See");
         assert_eq!(card.album, "");
+        // The external input: what its program tells, no file.
+        let told = Notice {
+            path: PathBuf::new(),
+            told: Some(Told {
+                title: "Kabinett der Sinne".into(),
+                artist: "Lacrimosa".into(),
+                album: String::new(),
+                cover: None,
+            }),
+            place: None,
+            length_ms: 0,
+            ..notice(None)
+        };
+        let card = Card::of(&told, None);
+        assert_eq!(card.place, "External input");
+        assert_eq!((card.title.as_str(), card.artist.as_str()), ("Kabinett der Sinne", "Lacrimosa"));
+        assert_eq!((card.length.as_str(), card.album.as_str()), ("", ""));
+    }
+
+    /// The program's cover is cut to its middle square for the card.
+    #[test]
+    fn a_told_cover_is_squared() {
+        let wide = ColorImage::filled([300, 150], Color32::RED);
+        let told = Notice {
+            told: Some(Told {
+                title: "t".into(),
+                artist: String::new(),
+                album: String::new(),
+                cover: Some(Arc::new(wide)),
+            }),
+            ..notice(None)
+        };
+        let cover = cover_of(&told, 64).expect("a cover");
+        assert_eq!(cover.size, [64, 64]);
+        assert_eq!(cover.pixels[0], Color32::RED);
     }
 
     #[test]

@@ -26,6 +26,10 @@ const PAINTED_TO_SHOW: u64 = 3;
 /// this long: more than the audio thread takes to the pause (a poll of
 /// 10 ms) and between its reports of what is heard (2 ms during the fade).
 const HEARD_REST: Duration = Duration::from_millis(150);
+/// How long the notice of the external input's track waits for its cover
+/// (a program may tell it a moment after the title: `sessions` asks again
+/// every 0.5 s); then it shows without.
+const LIVE_COVER_WAIT: Duration = Duration::from_millis(1500);
 /// How long the window must rest after a move or resize before its place
 /// is saved: not at every frame of a drag, and not only at exit, which a
 /// crash or a logoff may skip.
@@ -161,6 +165,10 @@ pub struct App {
     off_taskbar: bool,
     /// The track notice by the notification area (`notice.rs`).
     notifier: crate::notice::Notifier,
+    /// The external input's track (title, artist, album) last noticed, or
+    /// first heard (`notify_live_track`); one waiting for its cover.
+    live_noticed: Option<(String, String, String)>,
+    live_pending: Option<((String, String, String), Instant)>,
     /// The equalizer's window (the player bar's button).
     eq_window: crate::ui::eq_window::EqWindow,
     /// The own scheme's panel (`ui/scheme_window.rs`).
@@ -318,6 +326,8 @@ impl App {
             tray: None,
             off_taskbar: false,
             notifier: crate::notice::Notifier::default(),
+            live_noticed: None,
+            live_pending: None,
             applied_modes: None,
             layout_after_mini: false,
             mini_cover: Default::default(),
@@ -1930,8 +1940,31 @@ impl App {
     /// settings want one now (the window minimized, or not active) and
     /// Windows lets it show (no full-screen program).
     fn notify_track(&mut self) {
+        if !self.notice_wanted() {
+            return;
+        }
+        let Some(path) = self.player.playing_path().cloned() else {
+            return;
+        };
+        let queue = &self.player.queue;
+        let notice = crate::notice::Notice {
+            track: self.shown_track().cloned(),
+            told: None,
+            place: queue.current().map(|i| (i + 1, queue.len())),
+            length_ms: self.player.duration_ms(),
+            priority: self.settings.cover_priority,
+            seconds: self.settings.notice_seconds(),
+            path,
+        };
+        self.notifier.show(notice);
+    }
+
+    /// Whether a track's notice shows now: the settings want one (the
+    /// window minimized, or not active) and Windows lets it show (no
+    /// full-screen program).
+    fn notice_wanted(&self) -> bool {
         use crate::settings::TrackNotice;
-        let Some(hwnd) = self.hwnd else { return };
+        let Some(hwnd) = self.hwnd else { return false };
         let minimized = win::is_minimized(hwnd);
         let wanted = match self.settings.track_notice {
             TrackNotice::Off => false,
@@ -1941,22 +1974,65 @@ impl App {
                 minimized || !self.settings.mini && !win::is_foreground(hwnd)
             }
         };
-        if !wanted || !crate::notice::may_show() {
+        wanted && crate::notice::may_show()
+    }
+
+    /// The external input's program went on to another track: its notice,
+    /// as a track of the playlist has one, once its cover is there or
+    /// after `LIVE_COVER_WAIT` (a program tells the title first and its
+    /// cover a moment later). The track playing when the external input
+    /// starts has none: it was just chosen.
+    fn notify_live_track(&mut self, ctx: &egui::Context) {
+        let playing = self.player.live.as_ref().and(self.player.live_playing());
+        let Some(p) = playing else {
+            if self.player.live.is_none() {
+                self.live_noticed = None;
+            }
+            self.live_pending = None;
+            return;
+        };
+        let key = (p.title.clone(), p.artist.clone(), p.album.clone());
+        let Some(noticed) = &self.live_noticed else {
+            // The first one heard.
+            self.live_noticed = Some(key);
+            return;
+        };
+        if *noticed == key {
+            self.live_pending = None;
             return;
         }
-        let Some(path) = self.player.playing_path().cloned() else {
-            return;
+        let since = match &self.live_pending {
+            Some((k, at)) if *k == key => *at,
+            _ => {
+                let now = Instant::now();
+                self.live_pending = Some((key.clone(), now));
+                now
+            }
         };
-        let queue = &self.player.queue;
-        let notice = crate::notice::Notice {
-            track: self.shown_track().cloned(),
-            place: queue.current().map(|i| (i + 1, queue.len())),
-            length_ms: self.player.duration_ms(),
+        let waited = since.elapsed();
+        if p.cover.is_none() && waited < LIVE_COVER_WAIT {
+            ctx.request_repaint_after(LIVE_COVER_WAIT - waited);
+            return;
+        }
+        self.live_noticed = Some(key);
+        self.live_pending = None;
+        if !self.notice_wanted() {
+            return;
+        }
+        self.notifier.show(crate::notice::Notice {
+            path: PathBuf::new(),
+            track: None,
+            told: Some(crate::notice::Told {
+                title: p.title,
+                artist: p.artist,
+                album: p.album,
+                cover: p.cover,
+            }),
+            place: None,
+            length_ms: p.timeline.map_or(0, |t| t.length_ms),
             priority: self.settings.cover_priority,
             seconds: self.settings.notice_seconds(),
-            path,
-        };
-        self.notifier.show(notice);
+        });
     }
 
     /// Whether Previous does something: a track before the current one,
@@ -2459,6 +2535,7 @@ impl eframe::App for App {
         if changes.started {
             self.notify_track();
         }
+        self.notify_live_track(ctx);
         self.count_play();
         // The visualization moves: 50 frames a second while playing, and
         // after a stop while it falls; paused, it stands once the sound
