@@ -2578,6 +2578,49 @@ mod tests {
         engine.send(Cmd::Stop);
     }
 
+    /// `cargo test --release engine_plays_the_line_in -- --ignored
+    /// --nocapture`: the external input from VB-Audio's CABLE Output,
+    /// silent (gain 0): it starts, its time goes on and the visualizations
+    /// have its samples. Records from the cable: the antivirus asks first.
+    #[test]
+    #[ignore = "records from VB-Audio's cable"]
+    fn engine_plays_the_line_in() {
+        use windows::Win32::Media::Audio::eCapture;
+        // RUST_LOG=metalamp=debug shows the engine's turns.
+        let _ = env_logger::builder().is_test(true).try_init();
+        let input = endpoint_named(eCapture, "CABLE Output").expect("VB-Audio's CABLE Output");
+        let engine = Engine::start(
+            egui::Context::default(),
+            String::new(),
+            dsp::DspSettings::default(),
+        );
+        engine.set_gain(0.0);
+        engine.send(Cmd::Live {
+            id: 1,
+            device: input,
+        });
+        let mut started = false;
+        let mut samples = Vec::new();
+        for turn in 0..25 {
+            std::thread::sleep(Duration::from_millis(200));
+            for e in engine.poll() {
+                println!("{e:?}");
+                assert!(!matches!(e, Event::Failed { .. }), "{e:?}");
+                started |= matches!(e, Event::Started { id: 1 });
+            }
+            let heard = engine.heard_samples(2048, &mut samples);
+            println!(
+                "{} ms: at {} ms, the visualizations {}",
+                (turn + 1) * 200,
+                engine.position_ms(),
+                if heard.is_some() { "fed" } else { "empty" }
+            );
+        }
+        assert!(started);
+        assert!(engine.position_ms() >= 4000, "{} ms", engine.position_ms());
+        assert!(engine.heard_samples(2048, &mut samples).is_some());
+    }
+
     /// A track chosen while paused plays (the pause used to stay on in the
     /// engine: silence, the UI saying "playing"). `METALAMP_SAMPLE` as
     /// above.

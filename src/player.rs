@@ -44,6 +44,13 @@ pub struct Player {
     pub live: Option<String>,
     /// The token of the external input's play.
     live_token: u64,
+    /// When it was asked for, until its sound is heard (its device opens
+    /// on a thread of the engine's; an antivirus may hold a program's
+    /// first recording for minutes).
+    live_opening: Option<std::time::Instant>,
+    /// Why the external input asked for last could not play (the device's
+    /// name and the error), until another play or a stop.
+    pub live_failed: Option<(String, String)>,
     /// What the program playing into the external input says it plays
     /// (`sessions.rs`), while the external input plays.
     sessions: Option<crate::sessions::Watcher>,
@@ -113,6 +120,8 @@ impl Player {
             playing: None,
             live: None,
             live_token: 0,
+            live_opening: None,
+            live_failed: None,
             sessions: None,
             ctx: ctx.clone(),
             tokens: HashMap::new(),
@@ -191,6 +200,7 @@ impl Player {
         let token = self.token_for(entry.id);
         self.last_play = token;
         self.live = None;
+        self.live_failed = None;
         self.sessions = None;
         self.preloaded = None;
         let gain = self.gain_for(&entry.path);
@@ -230,6 +240,8 @@ impl Player {
         self.playing = None;
         self.tokens.clear();
         self.live = Some(name.to_owned());
+        self.live_opening = Some(std::time::Instant::now());
+        self.live_failed = None;
         self.sessions = Some(crate::sessions::Watcher::start(
             self.ctx.clone(),
             device.to_owned(),
@@ -382,6 +394,7 @@ impl Player {
         self.status = Status::Stopped;
         self.playing = None;
         self.live = None;
+        self.live_failed = None;
         self.sessions = None;
         self.preloaded = None;
         // A Started already on its way is of nothing now.
@@ -582,6 +595,7 @@ impl Player {
                         continue;
                     }
                     if self.live.is_some() && token == self.live_token {
+                        self.live_opening = None;
                         changes.track = true;
                         continue;
                     }
@@ -620,7 +634,9 @@ impl Player {
                     {
                         log::warn!("cannot play the external input {name}: {message}");
                         self.sessions = None;
+                        self.live_opening = None;
                         self.error = Some(format!("{name}: {message}"));
+                        self.live_failed = Some((name, message));
                         self.status = Status::Stopped;
                         changes.track = true;
                         continue;
@@ -693,6 +709,14 @@ impl Player {
 
     pub fn finish_loudness_save(&self) {
         self.loudness.finish_save();
+    }
+
+    /// How long the external input has been opening, while its sound is
+    /// not heard yet.
+    pub fn live_opening(&self) -> Option<std::time::Duration> {
+        self.live_opening
+            .filter(|_| self.live.is_some())
+            .map(|t| t.elapsed())
     }
 
     /// What the program playing into the external input says it plays,

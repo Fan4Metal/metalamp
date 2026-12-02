@@ -668,6 +668,27 @@ impl App {
     /// else the playlist's current one; from the library or the file's
     /// tags, else the file's name.
     fn now_playing(&self) -> (String, String, Option<crate::library::TrackId>) {
+        let external = || tr!("External input", "Внешний вход").to_owned();
+        // The external input that could not play: why, until another play.
+        if let Some((name, message)) = &self.player.live_failed {
+            let why = tr!(
+                format!("{name}: not opened ({message}). An antivirus or Windows' privacy settings (the microphone) may forbid MetalAMP to record"),
+                format!("{name}: не открылся ({message}). Возможно, запись запретил антивирус или параметры конфиденциальности Windows (микрофон)")
+            );
+            return (external(), why, None);
+        }
+        // Opening: the device, or after a while what may hold it.
+        if let (Some(name), Some(waited)) = (&self.player.live, self.player.live_opening()) {
+            let second = if waited < Duration::from_secs(2) {
+                tr!(format!("{name}: opening…"), format!("{name}: открывается…"))
+            } else {
+                tr!(
+                    format!("{name}: waiting to record; an antivirus may be asking to allow MetalAMP"),
+                    format!("{name}: ждёт разрешения на запись; возможно, антивирус спрашивает, разрешить ли MetalAMP")
+                )
+            };
+            return (external(), second, None);
+        }
         // The external input: what its program says it plays, else
         // "External input" and the device's name.
         if let Some(name) = &self.player.live {
@@ -681,7 +702,7 @@ impl App {
                     };
                     (p.title, second, None)
                 }
-                None => (tr!("External input", "Внешний вход").to_owned(), name.clone(), None),
+                None => (external(), name.clone(), None),
             };
         }
         let path = self
