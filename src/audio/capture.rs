@@ -218,14 +218,17 @@ pub fn loops_back(input: &str, output: &str) -> bool {
         && virtual_device(&output)
 }
 
-/// The ids of the outputs that play into the input `input` (`loops_back`:
-/// a virtual cable's other end). COM must be up on this thread.
-pub fn outputs_into(input: &str) -> Vec<String> {
+/// The ids of the active outputs, each with whether it plays into the
+/// input `input` (`loops_back`: a virtual cable's other end). COM must be
+/// up on this thread.
+pub fn outputs_into(input: &str) -> Vec<(String, bool)> {
     endpoints(eRender)
         .unwrap_or_default()
         .into_iter()
-        .filter(|o| loops_back(input, &o.id))
-        .map(|o| o.id)
+        .map(|o| {
+            let into = loops_back(input, &o.id);
+            (o.id, into)
+        })
         .collect()
 }
 
