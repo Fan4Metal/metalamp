@@ -55,6 +55,7 @@ impl Part {
 
 #[derive(Default)]
 pub struct LicensesView {
+    /// The part shown: the program's own license by default.
     part: Part,
     /// The lines of the part shown, wrapped to `columns`.
     lines: Vec<Cow<'static, str>>,
@@ -76,6 +77,14 @@ pub struct LicensesView {
 }
 
 impl LicensesView {
+    /// Opened on the libraries' and fonts' licenses.
+    pub fn third_party() -> LicensesView {
+        LicensesView {
+            part: Part::Crates,
+            ..Default::default()
+        }
+    }
+
     /// Draws the window; whether it is to close (the cross, Esc, a click
     /// outside).
     pub fn show(&mut self, ctx: &egui::Context) -> bool {
