@@ -2665,7 +2665,8 @@ impl eframe::App for App {
             || self.file_info.open
             || self.settings_dialog.open
             || self.view_editor.open
-            || self.prepare.open;
+            || self.prepare.open
+            || self.live_zoom;
         // Outside the modals only the search fields keep the focus: a
         // button that Tab focused took every key of the player until a
         // click elsewhere (the keys wait while anything has the focus).
