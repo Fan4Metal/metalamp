@@ -166,7 +166,8 @@ fn opener(asks: &Receiver<(u64, PathBuf, Ask)>, tx: &Sender<Cmd>) {
     // Each file opened when its turn comes, so the ones waiting are not
     // held open (a tagger may want one to itself).
     let mut warming: VecDeque<(PathBuf, Option<std::fs::File>, u64)> = VecDeque::new();
-    // The file read last (begun), not read again for the next track.
+    // The file read last (begun, and not cut short by a track played),
+    // not read again for the next track.
     let mut warmed: Option<PathBuf> = None;
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -211,6 +212,11 @@ fn opener(asks: &Receiver<(u64, PathBuf, Ask)>, tx: &Sender<Cmd>) {
             }
             match ask {
                 Ask::Play => {
+                    // A file whose reading is cut short is not read through:
+                    // read again (an image's next track played at once).
+                    if warming.front().is_some_and(|(_, file, _)| file.is_some()) {
+                        warmed = None;
+                    }
                     warming.clear();
                     warming.push_back((path, None, 0));
                 }
