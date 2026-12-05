@@ -13,13 +13,16 @@ use super::Track;
 
 /// Raised when the meaning of a field changes: an index of another version
 /// is dropped and the library read again.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// Older versions whose tracks are shown until they are read again: 1
 /// took an MP3's later ID3v2 tags over its first (`tags::open`).
 const READ_AGAIN: [u32; 1] = [1];
 /// Older versions whose tracks are kept, the code page of their ID3v1 tags
 /// (`code_page`) taken as Latin-1: 2 read ID3v1 as lofty does.
 const LATIN1_ID3V1: [u32; 1] = [2];
+/// Older versions whose FLACs are read again, the others kept: before 4 the
+/// CUE sheet a FLAC holds was not looked for (`cue::own_tracks`).
+const FLAC_SHEETS_UNREAD: [u32; 2] = [2, 3];
 const FILE: &str = "library.json";
 
 #[derive(Serialize, Deserialize)]
@@ -75,7 +78,8 @@ pub fn load() -> Loaded {
         Ok(index)
             if index.version == VERSION
                 || READ_AGAIN.contains(&index.version)
-                || LATIN1_ID3V1.contains(&index.version) =>
+                || LATIN1_ID3V1.contains(&index.version)
+                || FLAC_SHEETS_UNREAD.contains(&index.version) =>
         {
             index
         }
@@ -96,6 +100,15 @@ pub fn load() -> Loaded {
     if read_in != now {
         let n = read_again_in(&mut tracks, read_in);
         log::debug!("ID3v1 read in {read_in}, now {now}: {n} MP3s to read again");
+    }
+    if FLAC_SHEETS_UNREAD.contains(&index.version) {
+        let flac = |t: &&mut Track| crate::audio::flac::is_flac(&t.path);
+        let mut n = 0;
+        for t in tracks.iter_mut().filter(flac) {
+            t.mtime = 0;
+            n += 1;
+        }
+        log::debug!("index of version {}: {n} FLACs to read again", index.version);
     }
     Loaded {
         tracks,

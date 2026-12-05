@@ -2379,7 +2379,9 @@ mod tests {
             }
             out
         };
-        let numbers: Vec<u16> = cue::read(&sheet).unwrap().tracks.iter().map(|t| t.number).collect();
+        // A .cue, or a FLAC holding its sheet.
+        let numbers: Vec<u16> =
+            cue::tracks_in(&sheet).iter().map(|p| cue::split(p).unwrap().1).collect();
         let last = *numbers.last().unwrap();
         let piece = |n| cue::piece(&cue::track_path(&sheet, n)).unwrap();
         let mut image = Decoder::open(&piece(1).file).unwrap();
@@ -2387,7 +2389,8 @@ mod tests {
         let started = std::time::Instant::now();
         let whole = all(&mut image);
         println!("the image: {} s decoded in {:?}", whole.len() / channels / rate as usize, started.elapsed());
-        let at = |cd: u64| (cd * rate / cue::FRAMES) as usize * channels;
+        let per_second = piece(numbers[0]).per_second;
+        let at = |place: u64| (place * rate / per_second) as usize * channels;
         for n in [numbers[0], numbers[1], last] {
             let p = piece(n);
             let mut track = Decoder::open(&cue::track_path(&sheet, n)).unwrap();
@@ -2400,12 +2403,13 @@ mod tests {
             assert!(got == whole[from..to], "track {n}'s samples");
             assert_eq!(duration_ms as usize, (to - from) / channels * 1000 / rate as usize);
         }
-        // A seek 30 s into the second track.
+        // A seek 30 s into the second track (10 s into a short one).
         let p = piece(numbers[1]);
         let mut track = Decoder::open(&cue::track_path(&sheet, numbers[1])).unwrap();
-        track.seek(30 * SECOND).unwrap();
+        let seconds = if track.duration > 40 * SECOND { 30 } else { 10 };
+        track.seek(seconds * SECOND).unwrap();
         let block = track.next().unwrap().unwrap();
-        let from = at(p.start) + 30 * rate as usize * channels;
+        let from = at(p.start) + seconds as usize * rate as usize * channels;
         assert!(block[..] == whole[from..from + block.len()], "the place sought");
     }
 

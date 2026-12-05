@@ -3237,8 +3237,9 @@ fn audio_in_folder(folder: &std::path::Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Playlists and CUE sheets among `files` replaced by their entries; only
-/// audio files and sheets' tracks stay.
+/// Playlists and CUE sheets among `files` replaced by their entries, a
+/// FLAC holding a sheet by its tracks; only audio files and sheets' tracks
+/// stay.
 fn expand_playlists(files: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for f in files {
@@ -3248,6 +3249,8 @@ fn expand_playlists(files: Vec<PathBuf>) -> Vec<PathBuf> {
             }
         } else if crate::library::cue::is_cue(&f) {
             out.extend(crate::library::cue::tracks_in(&f));
+        } else if let Some(tracks) = crate::library::cue::own_tracks_in(&f) {
+            out.extend(tracks);
         } else if crate::library::cue::playable(&f) {
             out.push(f);
         }

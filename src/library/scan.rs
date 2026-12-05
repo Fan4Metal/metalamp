@@ -39,6 +39,7 @@ pub struct Scanned {
 const CHUNK: usize = 500;
 
 /// A file of a supported type found in the folders.
+#[derive(Clone)]
 pub struct Found {
     pub path: PathBuf,
     pub size: u64,
@@ -361,7 +362,8 @@ pub fn walk(folders: &[PathBuf], cancel: &AtomicBool) -> Walked {
     walked
 }
 
-/// The tracks of `found`: those `known` with the same size and time as
+/// The tracks of `found`, a FLAC holding a CUE sheet its sheet's tracks
+/// (`cue::own_tracks`): those `known` with the same size and time as
 /// they are (unless `read_all`; a track read again keeps the day it came
 /// into the library), the others read anew (on up to eight threads: more only queue
 /// on the disk). Also how many were read. `progress` hears of the reads at
@@ -380,13 +382,35 @@ pub fn read_tracks(
 ) -> (Vec<Track>, usize) {
     let mut tracks = Vec::with_capacity(found.len());
     let mut to_read = Vec::new();
+    // The tracks of the sheets FLACs hold (`cue::own_tracks`), by the FLAC:
+    // unchanged when of its time and adding up to its size.
+    let mut own: HashMap<PathBuf, Vec<&Track>> = HashMap::new();
+    for t in known.values() {
+        if let Some((file, _)) = super::cue::split(&t.path)
+            && !super::cue::is_cue(&file)
+        {
+            own.entry(file).or_default().push(t);
+        }
+    }
     for f in found {
         match known.get(f.path.as_path()) {
             Some(t) if !read_all && t.size == f.size && t.mtime == f.mtime => {
                 tracks.push((*t).clone());
+                continue;
             }
-            _ => to_read.push(f),
+            Some(_) => {}
+            None => {
+                if let Some(was) = own.get(&f.path)
+                    && !read_all
+                    && was.iter().all(|t| t.mtime == f.mtime)
+                    && was.iter().map(|t| t.size).sum::<u64>() == f.size
+                {
+                    tracks.extend(was.iter().map(|t| (*t).clone()));
+                    continue;
+                }
+            }
         }
+        to_read.push(f);
     }
     let total = to_read.len();
     if total == 0 {
@@ -406,21 +430,44 @@ pub fn read_tracks(
     // library's first scan (nothing known) its own time stands in.
     let now = now();
     let first_scan = known.is_empty();
-    let read = |f: &&Found| -> Option<Track> {
+    // A FLAC holding a sheet is its tracks; one that cannot be read now
+    // keeps what was known of it, its tracks or itself.
+    let read = |f: &&Found| -> Vec<Track> {
         if cancel.load(Relaxed) {
-            return None;
+            return Vec::new();
         }
-        let track = crate::guard::catch(&f.path, || tags::read(&f.path, f.size, f.mtime))
-            .flatten()
-            .map(|mut t| {
-                t.added = match known.get(f.path.as_path()) {
-                    Some(old) => old.added_or_mtime(),
-                    None if first_scan => f.mtime,
-                    None => now,
+        let read = crate::guard::catch(&f.path, || tags::read(&f.path, f.size, f.mtime)).flatten();
+        let track: Vec<Track> = match read {
+            Some(file) => {
+                let tracks = if crate::audio::flac::is_flac(&f.path) {
+                    super::cue::own_tracks(f, file)
+                } else {
+                    vec![file]
                 };
-                t
-            })
-            .or_else(|| known.get(f.path.as_path()).map(|t| (*t).clone()));
+                tracks
+                    .into_iter()
+                    .map(|mut t| {
+                        // A track of a sheet the FLAC was not known to
+                        // hold came into the library with the FLAC.
+                        let old = known
+                            .get(t.path.as_path())
+                            .or_else(|| known.get(f.path.as_path()));
+                        t.added = match old {
+                            Some(old) => old.added_or_mtime(),
+                            None if first_scan => f.mtime,
+                            None => now,
+                        };
+                        t
+                    })
+                    .collect()
+            }
+            None => match known.get(f.path.as_path()) {
+                Some(t) => vec![(*t).clone()],
+                None => own
+                    .get(&f.path)
+                    .map_or_else(Vec::new, |w| w.iter().map(|t| (*t).clone()).collect()),
+            },
+        };
         let n = done.fetch_add(1, Relaxed) + 1;
         if let Ok(mut last) = last_report.try_lock()
             && last.elapsed() >= Duration::from_millis(100)
@@ -436,17 +483,19 @@ pub fn read_tracks(
         .build()
         .ok();
     let mut read_count = 0;
+    let mut files_read = 0;
     for chunk in to_read.chunks(CHUNK) {
         let new: Vec<Track> = match &pool {
-            Some(pool) => pool.install(|| chunk.par_iter().filter_map(read).collect()),
-            None => chunk.iter().filter_map(read).collect(),
+            Some(pool) => pool.install(|| chunk.par_iter().flat_map_iter(read).collect()),
+            None => chunk.iter().flat_map(read).collect(),
         };
         read_count += new.len();
+        files_read += chunk.len();
         tracks.extend(new);
         if cancel.load(Relaxed) {
             break;
         }
-        if total > CHUNK && read_count < total {
+        if total > CHUNK && files_read < total {
             partial(&tracks);
         }
     }
@@ -493,5 +542,36 @@ mod tests {
             ["B.M3U8", "sub/c.m3u"]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A FLAC known as the tracks of the sheet it holds is taken as they
+    /// were while it is unchanged, read again when it changed (not there:
+    /// what was known of it is kept).
+    #[test]
+    fn a_flac_known_by_its_tracks() {
+        let flac = PathBuf::from(r"Q:\metalamp-none\Album.flac");
+        let known_tracks: Vec<Track> = [(1, 600), (2, 400)]
+            .map(|(n, size)| Track {
+                path: crate::library::cue::track_path(&flac, n),
+                size,
+                mtime: 5,
+                ..Track::default()
+            })
+            .into();
+        let known: HashMap<&Path, &Track> =
+            known_tracks.iter().map(|t| (t.path.as_path(), t)).collect();
+        let read = |size: u64, mtime: u64| {
+            let found = [Found {
+                path: flac.clone(),
+                size,
+                mtime,
+            }];
+            read_tracks(&found, &known, false, &AtomicBool::new(false), &|_, _| {}, &|_| {})
+        };
+        assert_eq!(read(1000, 5), (known_tracks.clone(), 0));
+        let (tracks, _) = read(1000, 6);
+        assert_eq!(tracks, known_tracks);
+        let (tracks, _) = read(999, 5);
+        assert_eq!(tracks, known_tracks);
     }
 }

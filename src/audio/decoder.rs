@@ -80,17 +80,16 @@ impl Decoder {
             return Err(windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult().into());
         };
         let mut decoder = Decoder::open_file(&piece.file)?;
-        decoder.cut(piece.start, piece.end)?;
+        decoder.cut(piece.start, piece.end, piece.per_second)?;
         Ok(decoder)
     }
 
-    /// Only the samples from `start` to `end` (CD frames, `cue::FRAMES` a
-    /// second; none: to the end) are given, from the first.
-    fn cut(&mut self, start: u64, end: Option<u64>) -> Result<()> {
+    /// Only the samples from `start` to `end` (`per_second` units a second:
+    /// CD frames or samples; none: to the end) are given, from the first.
+    fn cut(&mut self, start: u64, end: Option<u64>, per_second: u64) -> Result<()> {
         let rate = u64::from(self.rate);
-        let frames = |cd: u64| {
-            (u128::from(cd) * u128::from(rate) / u128::from(crate::library::cue::FRAMES)) as u64
-        };
+        let frames =
+            |at: u64| (u128::from(at) * u128::from(rate) / u128::from(per_second.max(1))) as u64;
         let from = frames(start);
         let time = |frames: u64| {
             (i128::from(frames) * i128::from(SECOND) / i128::from(rate.max(1))) as i64
