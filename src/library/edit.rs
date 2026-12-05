@@ -239,7 +239,7 @@ fn standard_for(kind: Kind) -> Vec<(Group, ItemKey)> {
 pub fn writable(path: &Path) -> bool {
     matches!(
         FileType::from_path(path),
-        Some(FileType::Mpeg | FileType::Wav | FileType::Flac | FileType::Mp4)
+        Some(FileType::Mpeg | FileType::Wav | FileType::Flac | FileType::Vorbis | FileType::Mp4)
     )
 }
 
@@ -1014,36 +1014,15 @@ fn with_tag<R>(
             for (picture, info) in file.pictures() {
                 let _ = tag.insert_picture(picture.clone(), Some(*info));
             }
-            // lofty gives the vendor string, which every FLAC has, as the
-            // encoder's field when there is none: it is no field of the
-            // tag, cannot be removed, and the preparation listed it as
-            // removed again and again. It is taken aside while `f` looks.
-            let vendor_only = tag.get("ENCODER").is_none();
-            let read = vorbis_numbers_read(&tag);
-            let kind = of(TagType::VorbisComments);
-            edit(
-                tag,
-                move |t| {
-                    let vendor: Vec<TagItem> = if vendor_only {
-                        t.take(ItemKey::EncoderSoftware).collect()
-                    } else {
-                        Vec::new()
-                    };
-                    let out = f(t, kind, Vec::new());
-                    for item in vendor {
-                        t.push_unchecked(item);
-                    }
-                    out
-                },
-                save,
-                path,
-                write,
-                |t| {
-                    if let Some(changes) = changes {
-                        keep_vorbis_numbers(t, changes, &read);
-                    }
-                },
-            )
+            edit_vorbis(tag, f, changes, path)
+        }
+        Some(FileType::Vorbis) => {
+            // An Ogg's pictures are comments of its tag
+            // (METADATA_BLOCK_PICTURE): they go along with it.
+            let options = { options }.implicit_conversions(false);
+            let file = lofty::ogg::VorbisFile::read_from(&mut reader, options).map_err(err)?;
+            drop(reader);
+            edit_vorbis(file.vorbis_comments().clone(), f, changes, path)
         }
         Some(FileType::Mp4) => {
             let file = lofty::mp4::Mp4File::read_from(&mut reader, options).map_err(err)?;
@@ -1091,6 +1070,49 @@ fn seeded(others: impl IntoIterator<Item = Tag>) -> lofty::id3::v2::Id3v2Tag {
         tag.insert_text(ItemKey::RecordingDate, year);
     }
     tag.into()
+}
+
+/// A FLAC's or an Ogg's Vorbis comments given to `f` and, with `changes`,
+/// written: `with_tag` for those.
+fn edit_vorbis<R>(
+    tag: lofty::ogg::tag::VorbisComments,
+    f: impl FnOnce(&mut Tag, Kind, Vec<Item>) -> Result<R, String>,
+    changes: Option<&Changes>,
+    path: &Path,
+) -> Result<R, String> {
+    // lofty gives the vendor string, which every such tag has, as the
+    // encoder's field when there is none: it is no field of the tag,
+    // cannot be removed, and the preparation listed it as removed again
+    // and again. It is taken aside while `f` looks.
+    let vendor_only = tag.get("ENCODER").is_none();
+    let read = vorbis_numbers_read(&tag);
+    let kind = Kind {
+        tag: TagType::VorbisComments,
+        id3v23: false,
+    };
+    edit(
+        tag,
+        move |t| {
+            let vendor: Vec<TagItem> = if vendor_only {
+                t.take(ItemKey::EncoderSoftware).collect()
+            } else {
+                Vec::new()
+            };
+            let out = f(t, kind, Vec::new());
+            for item in vendor {
+                t.push_unchecked(item);
+            }
+            out
+        },
+        changes.is_some(),
+        path,
+        WriteOptions::default(),
+        |t| {
+            if let Some(changes) = changes {
+                keep_vorbis_numbers(t, changes, &read);
+            }
+        },
+    )
 }
 
 /// `tag` split, its common fields given to `f`, merged back, `fix`ed and,
@@ -1257,7 +1279,7 @@ fn vorbis_numbers_read(tag: &lofty::ogg::tag::VorbisComments) -> Vec<(&'static s
         .collect()
 }
 
-/// lofty writes a FLAC's numbers as numbers (`01` as `1`, so a prepared
+/// lofty writes Vorbis comments' numbers as numbers (`01` as `1`, so a prepared
 /// album was to be prepared again): those changed are put back as typed,
 /// the others as they were read.
 fn keep_vorbis_numbers(tag: &mut lofty::ogg::tag::VorbisComments, changes: &Changes, read: &[(&'static str, String)]) {
@@ -1705,6 +1727,47 @@ mod tests {
         assert_eq!(comments.get("TRACKTOTAL"), Some("12"));
         drop(f);
         assert_eq!(pictures(&file), 1, "the cover is lost");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An Ogg Vorbis's comments are written, numbers as typed, its cover
+    /// (a comment of the tag) kept, and it decodes as before.
+    #[test]
+    fn ogg_vorbis_tags_written() {
+        let dir = std::env::temp_dir().join(format!("metalamp_ogg_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("chirp.ogg");
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.ogg");
+        std::fs::copy(sample, &file).unwrap();
+        assert!(writable(&file));
+        let comments = |path: &Path| {
+            let mut f = std::fs::File::open(path).unwrap();
+            let raw = ParseOptions::new().implicit_conversions(false);
+            lofty::ogg::VorbisFile::read_from(&mut f, raw).unwrap().vorbis_comments().clone()
+        };
+        let mut tag = comments(&file);
+        tag.insert_picture(picture(PictureType::CoverFront, b"\xFF\xD8 a cover"), None)
+            .unwrap();
+        tag.save_to_path(&file, WriteOptions::default()).unwrap();
+        let mut changes: Changes = Default::default();
+        changes.main[Key::Title as usize] = Some("Чирп".into());
+        changes.main[Key::Genre as usize] = Some("Metal".into());
+        changes.main[Key::Track as usize] = Some("03/12".into());
+        write(&file, &changes, WriteTags::default()).unwrap();
+        let main = read(&file, Id3Version::default()).unwrap().main;
+        assert_eq!(main[Key::Title as usize], "Чирп");
+        assert_eq!(main[Key::Genre as usize], "Metal");
+        assert_eq!(main[Key::Track as usize], "03/12");
+        let tag = comments(&file);
+        assert_eq!(tag.get("TRACKNUMBER"), Some("03"));
+        assert_eq!(tag.get("TRACKTOTAL"), Some("12"));
+        assert_eq!(tag.pictures().len(), 1, "the cover is lost");
+        let mut sym = crate::audio::sym::Sym::open(&file).unwrap();
+        let mut frames = 0;
+        while let Some(block) = sym.next().unwrap() {
+            frames += block.len() / 2;
+        }
+        assert_eq!(frames, 66150);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
