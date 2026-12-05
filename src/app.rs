@@ -1499,18 +1499,38 @@ impl App {
             Ask::Lyrics => self.file_info.lyrics_from(path),
             Ask::Spectrum => self.file_info.spectrum_to(path),
             Ask::PrepareFolder => {
-                let files = audio_in_folder(&path);
-                let title = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
                 if let Some(ctx) = self.wake.get().cloned() {
-                    let known = crate::library::prepare::known(&self.library, &files);
-                    let side = self.prepare_side();
-                    self.prepare.open(&ctx, files, title, known, side);
+                    self.prepare_folder(&path, &ctx);
                 }
             }
         }
+    }
+
+    /// Opens the preparation of the album in `folder` (its audio files),
+    /// unless it holds an album ripped as one file with a CUE sheet: as the
+    /// album's menu, its tracks are no files to tag and rename, and the
+    /// preparation would rename the image away from its sheet's `FILE` or
+    /// take the `.cue` away as an extra file.
+    fn prepare_folder(&mut self, folder: &std::path::Path, ctx: &egui::Context) {
+        if holds_image(folder) {
+            log::info!("{}: holds a CUE image, not prepared", folder.display());
+            win::error_box(
+                crate::APP_NAME,
+                tr!(
+                    "The folder holds an album ripped as one file with a CUE sheet: such an album is not prepared (its file would be renamed or its sheet removed).",
+                    "В папке альбом, записанный одним файлом с листом CUE: такой альбом не подготавливается (его файл был бы переименован или лист удалён)."
+                ),
+            );
+            return;
+        }
+        let files = audio_in_folder(folder);
+        let title = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let known = crate::library::prepare::known(&self.library, &files);
+        let side = self.prepare_side();
+        self.prepare.open(ctx, files, title, known, side);
     }
 
     /// Opens the preparation of the library's album (all its tracks,
@@ -2644,15 +2664,7 @@ impl eframe::App for App {
         if let Some(folder) = std::env::var_os("METALAMP_PREPARE")
             && ctx.cumulative_frame_nr() == 1
         {
-            let folder = PathBuf::from(folder);
-            let title = folder
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let files = audio_in_folder(&folder);
-            let known = crate::library::prepare::known(&self.library, &files);
-            let side = self.prepare_side();
-            self.prepare.open(&ctx, files, title, known, side);
+            self.prepare_folder(&PathBuf::from(folder), &ctx);
         }
         if self.env_view_editor && self.loaded {
             self.env_view_editor = false;
@@ -3237,6 +3249,15 @@ fn audio_in_folder(folder: &std::path::Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Whether `folder` or its subfolders hold an album ripped as one file:
+/// a file a CUE sheet beside it splits into tracks, or a FLAC holding its
+/// own sheet.
+fn holds_image(folder: &std::path::Path) -> bool {
+    expand_playlists(tracks_in_folder(folder))
+        .iter()
+        .any(|p| crate::library::cue::is_track(p))
+}
+
 /// Playlists and CUE sheets among `files` replaced by their entries, a
 /// FLAC holding a sheet by its tracks; only audio files and sheets' tracks
 /// stay.
@@ -3370,6 +3391,12 @@ mod drop_tests {
                 "Album/10 - Ten.mp3"
             ]
         );
+        assert!(!holds_image(&root.join("Album")));
+        // An image and its sheet in a subfolder: not prepared.
+        let sheet = "FILE \"a.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 01:00:00\n";
+        std::fs::write(root.join("Album/CD1/a.cue"), sheet).unwrap();
+        std::fs::write(root.join("Album/CD1/a.flac"), b"").unwrap();
+        assert!(holds_image(&root.join("Album")));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
