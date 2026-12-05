@@ -618,6 +618,10 @@ fn found(text: &str, source: Source, own: Option<Source>, note: Note) -> State {
 
 /// `<name>.lrc` beside the track, read as the file info reads one.
 fn lrc_beside(path: &Path) -> Option<String> {
+    // A CUE sheet's track has no file of its own to be named after.
+    if crate::library::cue::is_track(path) {
+        return None;
+    }
     let lrc = path.with_extension("lrc");
     let meta = std::fs::metadata(&lrc).ok()?;
     if !meta.is_file() || meta.len() > LRC_MOST {
@@ -630,6 +634,10 @@ fn lrc_beside(path: &Path) -> Option<String> {
 /// The lyrics of the file's main tag, if any.
 fn tag_lyrics(path: &Path) -> Option<String> {
     use lofty::prelude::*;
+    // A CUE sheet's track: its image's tag is the whole album's.
+    if crate::library::cue::is_track(path) {
+        return None;
+    }
     let file =
         crate::library::tags::open(path, lofty::config::ParseOptions::new().read_properties(false))
             .ok()?;

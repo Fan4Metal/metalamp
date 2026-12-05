@@ -1582,7 +1582,7 @@ impl App {
     fn open_files(&mut self, ctx: &egui::Context) {
         let make = || {
             let mut extensions: Vec<&str> = crate::filetypes::AUDIO_EXTENSIONS.to_vec();
-            extensions.extend(["m3u8", "m3u"]);
+            extensions.extend(["m3u8", "m3u", "cue"]);
             rfd::FileDialog::new()
                 .set_title(tr!("Open files", "Открыть файлы"))
                 .add_filter(tr!("Audio and playlists", "Аудио и плейлисты"), &extensions)
@@ -3192,7 +3192,7 @@ fn files_of_dropped(dropped: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for path in dropped {
         if path.is_dir() {
-            files.extend(audio_in_folder(&path));
+            files.extend(tracks_in_folder(&path));
         } else {
             files.push(path);
         }
@@ -3204,6 +3204,19 @@ fn files_of_dropped(dropped: Vec<PathBuf>) -> Vec<PathBuf> {
 /// in each folder its subfolders first, then its files, each by name with
 /// numbers by value (`CD1` before `CD2`, `2 - …` before `10 - …`). The
 /// playlists in it are left out: their entries are files of the folder.
+/// An album ripped whole is its CUE sheet's tracks (`cue::with_images`).
+fn tracks_in_folder(folder: &std::path::Path) -> Vec<PathBuf> {
+    let cues: Vec<PathBuf> = walkdir::WalkDir::new(folder)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file() && crate::library::cue::is_cue(e.path()))
+        .map(walkdir::DirEntry::into_path)
+        .collect();
+    crate::library::cue::with_images(audio_in_folder(folder), &cues)
+}
+
+/// The audio files in `folder` and its subfolders, as `tracks_in_folder`
+/// orders them, each file as it is (an album's preparation).
 fn audio_in_folder(folder: &std::path::Path) -> Vec<PathBuf> {
     walkdir::WalkDir::new(folder)
         .sort_by(|a, b| {
@@ -3224,20 +3237,18 @@ fn audio_in_folder(folder: &std::path::Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Playlists among `files` replaced by their entries; only audio files
-/// stay.
+/// Playlists and CUE sheets among `files` replaced by their entries; only
+/// audio files and sheets' tracks stay.
 fn expand_playlists(files: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for f in files {
-        let ext = f
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        if ext == "m3u8" || ext == "m3u" {
+        if crate::filetypes::is_playlist(&f) {
             if let Some(paths) = crate::playlists::tracks_in(&f) {
                 out.extend(paths);
             }
-        } else if crate::filetypes::is_audio(&f) {
+        } else if crate::library::cue::is_cue(&f) {
+            out.extend(crate::library::cue::tracks_in(&f));
+        } else if crate::library::cue::playable(&f) {
             out.push(f);
         }
     }

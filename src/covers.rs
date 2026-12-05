@@ -363,7 +363,11 @@ fn cover(job: &Job, dir: Option<&Path>) -> Option<egui::ColorImage> {
     let Some(picture) = picture else {
         // Known to have none only when both places could be looked at: a
         // disk not plugged in yet is looked at again next time.
-        let looked = job.folder.is_dir() && job.tagged.as_deref().is_none_or(|t| t.is_file());
+        let looked = job.folder.is_dir()
+            && job
+                .tagged
+                .as_deref()
+                .is_none_or(|t| crate::library::cue::real_file(t).is_file());
         if looked && let Some(none) = none {
             let _ = std::fs::write(none, b"");
         }

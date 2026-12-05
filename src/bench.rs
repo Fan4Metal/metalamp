@@ -158,11 +158,26 @@ fn bench_render(args: &[String], out: &mut impl Write) {
 fn bench_scan(folders: &[PathBuf], out: &mut impl Write) {
     let cancel = AtomicBool::new(false);
     let t = Instant::now();
-    let found = scan::walk(folders, &cancel).found;
+    let walked = scan::walk(folders, &cancel);
     let walk = t.elapsed();
     let t = Instant::now();
-    let (tracks, read) =
+    // Albums ripped whole: their CUE sheets' tracks in place of the files.
+    let images = crate::library::cue::images(&walked.cues, &walked.found);
+    let in_images: std::collections::HashSet<&std::path::Path> = images
+        .iter()
+        .flat_map(|i| i.files.iter().map(|(_, f)| f.path.as_path()))
+        .collect();
+    let found: Vec<scan::Found> = walked
+        .found
+        .into_iter()
+        .filter(|f| !in_images.contains(f.path.as_path()))
+        .collect();
+    let (image_tracks, image_read) =
+        crate::library::cue::read_images(&images, &HashMap::new(), false, true, 0);
+    let (mut tracks, read) =
         scan::read_tracks(&found, &HashMap::new(), false, &cancel, &|_, _| {}, &|_| {});
+    tracks.extend(image_tracks);
+    let read = read + image_read;
     let tags = t.elapsed();
     let t = Instant::now();
     let library = Library::new(tracks);
@@ -177,7 +192,23 @@ fn bench_scan(folders: &[PathBuf], out: &mut impl Write) {
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
     let count =
         |f: &dyn Fn(&crate::library::Track) -> bool| library.tracks.iter().filter(|t| f(t)).count();
-    let _ = writeln!(out, "files:      {} ({read} read)", found.len());
+    let _ = writeln!(
+        out,
+        "files:      {} and {} CUE images ({read} tracks read)",
+        found.len(),
+        images.len()
+    );
+    for album in &library.albums {
+        let _ = writeln!(
+            out,
+            "album:      {} - {} ({}), {} tracks, {}",
+            album.artist,
+            album.title,
+            album.year,
+            album.tracks.len(),
+            crate::format::time(album.length_ms)
+        );
+    }
     let _ = writeln!(out, "walk:       {:.0} ms", ms(walk));
     let _ = writeln!(
         out,

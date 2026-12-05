@@ -21,6 +21,9 @@ python tools/notices.py          # licenses\THIRD_PARTY_NOTICES.txt after the de
 RUST_LOG=metalamp=debug          # debug log (index and scan timings); METALAMP_SCAN_THREADS=n sets the tag readers (default min(cores, 8))
 cargo test reads_a_real_file -- --ignored   # with METALAMP_SAMPLE=<an mp3>: lofty reads its tags
 cargo test decoder_opens_sample -- --ignored   # METALAMP_SAMPLE: Media Foundation decodes it and seeks
+cargo test --release decoder_seeks_where_asked -- --ignored --nocapture   # METALAMP_SAMPLE: a seek's first samples found among the whole file's, in frames from the place asked for; exact for FLAC (Symphonia) and WAV, an MP3's first 1-2 thousand frames after a seek are its decoder's warming up (none found), then 1-2 frames off
+cargo test --release cue_tracks_meet_sample_for_sample -- --ignored --nocapture   # METALAMP_CUE=<a .cue with its image>: the first two tracks and the last are the image's samples from each start to the next, every one once, and a seek 30 s into a track lands on its sample (measured 2026-12-05 on G:\Torrents\Whitesnake - Greatest Hits, 68 min of FLAC decoded in 4.4 s)
+.\target\release\metalamp.exe --bench scan <folder>   # also lists the albums found, a CUE image's among them
 cargo test engine_goes_on_without_a_gap -- --ignored --nocapture   # METALAMP_SAMPLE and the next file of its folder: plays ~3 s quietly on the default device
 cargo test play_while_paused_plays -- --ignored --nocapture   # METALAMP_SAMPLE: a Play after a Pause plays (~2 s quietly)
 cargo test --release engine_crossfades_into_a_track_chosen -- --ignored --nocapture   # a track chosen while another plays crossfades into it (generated sines, gain 0: silent)

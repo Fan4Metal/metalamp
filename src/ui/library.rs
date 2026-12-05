@@ -1748,7 +1748,7 @@ fn albums_table(
             resp.area.as_ref(),
             resp.secondary.is_some(),
             "albums",
-            album_extras(view, menu_album),
+            album_extras(library, view, menu_album),
         ),
         &settings.library_folders,
         actions,
@@ -1846,23 +1846,32 @@ fn album_menu(
 }
 
 /// An album's menu goes to its artist, stars it or takes its star away,
-/// prepares it and shows its tracks' info; the menu of every album shown,
-/// none of them.
-fn album_extras(view: &View, album: Option<AlbumId>) -> &'static [MenuChoice] {
-    match album {
-        Some(a) if view.is_favorite(a) => &[
+/// prepares it (not an album of a CUE sheet, whose tracks are no files to
+/// tag and rename) and shows its tracks' info; the menu of every album
+/// shown, none of them.
+fn album_extras(library: &Library, view: &View, album: Option<AlbumId>) -> &'static [MenuChoice] {
+    let Some(a) = album else { return &[] };
+    let of_sheet = library.albums.get(a as usize).is_some_and(|album| {
+        album
+            .tracks
+            .iter()
+            .any(|&t| crate::library::cue::is_track(&library.tracks[t as usize].path))
+    });
+    match (view.is_favorite(a), of_sheet) {
+        (true, false) => &[
             MenuChoice::GoToArtist,
             MenuChoice::Unstar,
             MenuChoice::Prepare,
             MenuChoice::Info,
         ],
-        Some(_) => &[
+        (false, false) => &[
             MenuChoice::GoToArtist,
             MenuChoice::Star,
             MenuChoice::Prepare,
             MenuChoice::Info,
         ],
-        None => &[],
+        (true, true) => &[MenuChoice::GoToArtist, MenuChoice::Unstar, MenuChoice::Info],
+        (false, true) => &[MenuChoice::GoToArtist, MenuChoice::Star, MenuChoice::Info],
     }
 }
 
@@ -2251,7 +2260,7 @@ fn albums_grid(
             Some(&out.inner),
             secondary,
             "albums_grid",
-            album_extras(view, menu_album),
+            album_extras(library, view, menu_album),
         ),
         &settings.library_folders,
         actions,

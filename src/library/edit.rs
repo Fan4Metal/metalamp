@@ -718,6 +718,28 @@ pub enum CoverChange {
 /// the ID3v2 version it would be written in, which decides the fields
 /// that can be added.
 pub fn read(path: &Path, version: Id3Version) -> Result<Values, String> {
+    // A CUE sheet's track: what its sheet says (not written here).
+    if super::cue::is_track(path) {
+        let t = super::cue::read_track(path).ok_or("the CUE sheet's file cannot be read")?;
+        let number = |n: u16| if n > 0 { n.to_string() } else { String::new() };
+        let mut main: [String; MAIN] = Default::default();
+        for (key, value) in [
+            (Key::Title, t.title),
+            (Key::Artist, t.artist),
+            (Key::Album, t.album),
+            (Key::AlbumArtist, t.album_artist),
+            (Key::Year, number(t.year)),
+            (Key::Genre, t.genre),
+            (Key::Track, number(t.track)),
+            (Key::Disc, number(t.disc)),
+        ] {
+            main[key as usize] = value;
+        }
+        return Ok(Values {
+            main,
+            ..Values::default()
+        });
+    }
     with_tag(
         path,
         |tag, kind, _| {

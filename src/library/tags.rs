@@ -19,6 +19,10 @@ use super::Track;
 /// that cannot be opened or read now (gone, locked by a tagger, a network
 /// share away) is `None`, not kept with its names for good.
 pub fn read(path: &Path, size: u64, mtime: u64) -> Option<Track> {
+    // A sheet's track: its sheet and its image say what it is.
+    if super::cue::is_track(path) {
+        return super::cue::read_track(path);
+    }
     let mut track = Track {
         path: path.to_path_buf(),
         size,
@@ -68,7 +72,14 @@ fn read_tagged(path: &Path) -> Result<TaggedFile, FileParseError> {
 /// wrote a new tag in front of an old one leaves the old one's album
 /// behind it (an album that split in two). An ID3v1 tag's text is read in
 /// the code page chosen (`id3v1::read_in_code_page`), not as lofty's Latin-1.
+///
+/// A sheet's track (`cue`) is read as its image: its pictures and
+/// properties are the image's (only read: `first_tag_view`, which the
+/// writing starts from, does not take it).
 pub fn open(path: &Path, options: ParseOptions) -> Result<TaggedFile, FileParseError> {
+    if let Some(piece) = super::cue::piece(path) {
+        return open(&piece.file, options);
+    }
     let (holed, file_type) = first_tag_view(path)?;
     let probe = Probe::new(BufReader::new(holed));
     let probe = match file_type {
@@ -194,7 +205,7 @@ fn clean(s: &str) -> String {
 }
 
 /// What the tag lacked, from the file's name and its folders.
-fn fill_from_names(track: &mut Track) {
+pub(super) fn fill_from_names(track: &mut Track) {
     let album_dir = track.path.parent();
     let artist_dir = album_dir.and_then(Path::parent);
     let name = |p: Option<&Path>| {

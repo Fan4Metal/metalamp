@@ -195,6 +195,9 @@ impl Loose {
 
 /// The track at `path` as its tags give it (the track notice's too).
 pub fn read_track(path: &Path) -> Option<Track> {
+    if super::cue::is_track(path) {
+        return super::cue::read_track(path);
+    }
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
         .modified()

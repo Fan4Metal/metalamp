@@ -166,6 +166,7 @@ fn run(asked: Asked, cancel: &AtomicBool, tx: &Sender<ScanMsg>, wake: &Wake) {
     let started = Instant::now();
     let Walked {
         found,
+        cues,
         mut playlists,
         unreadable,
     } = walk(&folders, cancel);
@@ -178,6 +179,30 @@ fn run(asked: Asked, cancel: &AtomicBool, tx: &Sender<ScanMsg>, wake: &Wake) {
         .as_deref()
         .map(|l| l.tracks.iter().map(|t| (t.path.as_path(), t)).collect())
         .unwrap_or_default();
+    // An album ripped whole: its sheet's tracks in place of its file.
+    let images = super::cue::images(&cues, &found);
+    let in_images: std::collections::HashSet<&Path> = images
+        .iter()
+        .flat_map(|i| i.files.iter().map(|(_, f)| f.path.as_path()))
+        .collect();
+    let found: Vec<Found> = if in_images.is_empty() {
+        found
+    } else {
+        found
+            .into_iter()
+            .filter(|f| !in_images.contains(f.path.as_path()))
+            .collect()
+    };
+    let (image_tracks, images_read) = super::cue::read_images(
+        &images,
+        &known,
+        read_all,
+        known.is_empty(),
+        now(),
+    );
+    if cancel.load(Relaxed) {
+        return;
+    }
     // A folder that could not be read (a disk not plugged in, a network
     // share away) keeps its tracks as they were, rather than lose them
     // until it is read whole again.
@@ -186,8 +211,11 @@ fn run(asked: Asked, cancel: &AtomicBool, tx: &Sender<ScanMsg>, wake: &Wake) {
         && let Some(previous) = &previous
     {
         log::warn!("folders not read, their tracks kept: {unreadable:?}");
-        let listed: std::collections::HashSet<&Path> =
-            found.iter().map(|f| f.path.as_path()).collect();
+        let listed: std::collections::HashSet<&Path> = found
+            .iter()
+            .map(|f| f.path.as_path())
+            .chain(image_tracks.iter().map(|t| t.path.as_path()))
+            .collect();
         kept = previous
             .tracks
             .iter()
@@ -222,6 +250,7 @@ fn run(asked: Asked, cancel: &AtomicBool, tx: &Sender<ScanMsg>, wake: &Wake) {
             // program goes on from there next time.
             let mut saved = so_far.to_vec();
             saved.extend(kept.iter().cloned());
+            saved.extend(image_tracks.iter().cloned());
             index::save(&saved, &playlists, code_page, number);
             send(ScanMsg::Loaded(Arc::new(
                 Library::new(saved).with_playlists(playlists.clone()),
@@ -232,6 +261,8 @@ fn run(asked: Asked, cancel: &AtomicBool, tx: &Sender<ScanMsg>, wake: &Wake) {
         return;
     }
     tracks.extend(kept);
+    tracks.extend(image_tracks);
+    let read = read + images_read;
     // Fewer kept than known: files were deleted or their folder dropped.
     let removed = tracks.len() - read < known.len();
     let library = Arc::new(Library::new(tracks).with_playlists(playlists));
@@ -254,6 +285,8 @@ fn run(asked: Asked, cancel: &AtomicBool, tx: &Sender<ScanMsg>, wake: &Wake) {
 pub struct Walked {
     /// The files of supported types.
     pub found: Vec<Found>,
+    /// The CUE sheets (`cue::images` takes those of images).
+    pub cues: Vec<Found>,
     /// The M3U and M3U8 playlists, in natural order of their paths.
     pub playlists: Vec<PathBuf>,
     /// The folders (a library folder itself among them) and files that
@@ -267,6 +300,7 @@ pub fn walk(folders: &[PathBuf], cancel: &AtomicBool) -> Walked {
     let mut seen = std::collections::HashSet::new();
     let mut walked = Walked {
         found: Vec::new(),
+        cues: Vec::new(),
         playlists: Vec::new(),
         unreadable: Vec::new(),
     };
@@ -293,7 +327,8 @@ pub fn walk(folders: &[PathBuf], cancel: &AtomicBool) -> Walked {
                 }
                 continue;
             }
-            if !crate::filetypes::is_audio(entry.path()) {
+            let cue = super::cue::is_cue(entry.path());
+            if !cue && !crate::filetypes::is_audio(entry.path()) {
                 continue;
             }
             if !seen.insert(entry.path().to_path_buf()) {
@@ -308,11 +343,16 @@ pub fn walk(folders: &[PathBuf], cancel: &AtomicBool) -> Walked {
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_secs());
-            walked.found.push(Found {
+            let found = Found {
                 path: entry.into_path(),
                 size: meta.len(),
                 mtime,
-            });
+            };
+            if cue {
+                walked.cues.push(found);
+            } else {
+                walked.found.push(found);
+            }
         }
     }
     walked
@@ -364,9 +404,7 @@ pub fn read_tracks(
     let last_report = std::sync::Mutex::new(Instant::now());
     // A file read again keeps when it came; a new one came now, but on a
     // library's first scan (nothing known) its own time stands in.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let now = now();
     let first_scan = known.is_empty();
     let read = |f: &&Found| -> Option<Track> {
         if cancel.load(Relaxed) {
@@ -413,6 +451,13 @@ pub fn read_tracks(
         }
     }
     (tracks, read_count)
+}
+
+/// Unix seconds now.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

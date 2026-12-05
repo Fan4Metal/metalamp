@@ -30,6 +30,7 @@
 pub mod capture;
 pub mod decoder;
 pub mod dsp;
+pub mod flac;
 pub mod mf;
 pub mod mp3gap;
 pub mod output;
@@ -165,6 +166,8 @@ fn opener(asks: &Receiver<(u64, PathBuf, Ask)>, tx: &Sender<Cmd>) {
     // Each file opened when its turn comes, so the ones waiting are not
     // held open (a tagger may want one to itself).
     let mut warming: VecDeque<(PathBuf, Option<std::fs::File>, u64)> = VecDeque::new();
+    // The file read last (begun), not read again for the next track.
+    let mut warmed: Option<PathBuf> = None;
     let mut buf = vec![0u8; 1 << 20];
     loop {
         if queue.is_empty() && warming.is_empty() {
@@ -220,7 +223,15 @@ fn opener(asks: &Receiver<(u64, PathBuf, Ask)>, tx: &Sender<Cmd>) {
             continue;
         };
         if file.is_none() {
-            *file = std::fs::File::open(&*path).ok();
+            // A CUE sheet's track: its image, read once for all its
+            // tracks.
+            let real = crate::library::cue::real_file(path);
+            if warmed.as_ref() == Some(&real) {
+                warming.pop_front();
+                continue;
+            }
+            *file = std::fs::File::open(&real).ok();
+            warmed = Some(real);
         }
         match file.as_mut().map(|f| f.read(&mut buf)) {
             Some(Ok(n)) if n > 0 && *read < WARM_MOST => *read += n as u64,
@@ -2295,6 +2306,107 @@ mod tests {
         assert!(!block.is_empty());
         d.seek(10 * SECOND).unwrap();
         assert!(d.next().unwrap().is_some());
+    }
+
+    /// A seek gives the samples of the place sought, not those of the
+    /// place left (`METALAMP_SAMPLE`): Windows' FLAC source gave four
+    /// blocks it had read ahead first. Where the first block after a seek
+    /// is found among the whole file's samples, in frames from the place
+    /// asked for; exact but for MP3's and AAC's decoders.
+    #[test]
+    #[ignore = "needs METALAMP_SAMPLE, an audio file"]
+    fn decoder_seeks_where_asked() {
+        let path = PathBuf::from(std::env::var("METALAMP_SAMPLE").expect("METALAMP_SAMPLE"));
+        let _com = mf::com_init_mta();
+        let _mf = mf::Mf::start().unwrap();
+        let mut d = Decoder::open(&path).unwrap();
+        let (rate, channels) = (d.rate as usize, usize::from(d.channels));
+        let mut whole = Vec::new();
+        while let Some(block) = d.next().unwrap() {
+            whole.extend(block);
+        }
+        let exact = path.extension().is_some_and(|e| {
+            ["flac", "wav"].iter().any(|x| e.eq_ignore_ascii_case(x))
+        });
+        for seconds in [7usize, 31, 95, 64, 12] {
+            let at = seconds * rate * channels;
+            if at + rate * channels > whole.len() {
+                continue;
+            }
+            let mut d = Decoder::open(&path).unwrap();
+            d.seek(seconds as i64 * SECOND).unwrap();
+            let mut given = Vec::new();
+            while given.len() < 4 * rate * channels / 10 {
+                match d.next().unwrap() {
+                    Some(block) => given.extend(block),
+                    None => break,
+                }
+            }
+            // Each 1024 frames given: where it is found.
+            let mut places = Vec::new();
+            for k in 0..given.len() / (1024 * channels) {
+                let probe = &given[k * 1024 * channels..][..256 * channels];
+                places.push(
+                    (0..whole.len() - probe.len())
+                        .step_by(channels)
+                        .find(|&i| whole[i..i + probe.len()] == *probe)
+                        .map(|i| (i as i64 - at as i64) / channels as i64 - k as i64 * 1024),
+                );
+            }
+            let found = places[0];
+            println!("{seconds} s: found at {places:?} frames");
+            if exact {
+                assert_eq!(found, Some(0), "{seconds} s");
+            }
+        }
+    }
+
+    /// A CUE sheet's tracks (`METALAMP_CUE`, its image beside it) are the
+    /// image's samples from each start to the next, every one once: the
+    /// first two and the last, against the image decoded through, and a
+    /// seek within a track.
+    #[test]
+    #[ignore = "needs METALAMP_CUE, a CUE sheet with its image"]
+    fn cue_tracks_meet_sample_for_sample() {
+        use crate::library::cue;
+        let sheet = PathBuf::from(std::env::var("METALAMP_CUE").expect("METALAMP_CUE"));
+        let _com = mf::com_init_mta();
+        let _mf = mf::Mf::start().unwrap();
+        let all = |d: &mut Decoder| {
+            let mut out = Vec::new();
+            while let Some(block) = d.next().unwrap() {
+                out.extend(block);
+            }
+            out
+        };
+        let numbers: Vec<u16> = cue::read(&sheet).unwrap().tracks.iter().map(|t| t.number).collect();
+        let last = *numbers.last().unwrap();
+        let piece = |n| cue::piece(&cue::track_path(&sheet, n)).unwrap();
+        let mut image = Decoder::open(&piece(1).file).unwrap();
+        let (rate, channels) = (u64::from(image.rate), usize::from(image.channels));
+        let started = std::time::Instant::now();
+        let whole = all(&mut image);
+        println!("the image: {} s decoded in {:?}", whole.len() / channels / rate as usize, started.elapsed());
+        let at = |cd: u64| (cd * rate / cue::FRAMES) as usize * channels;
+        for n in [numbers[0], numbers[1], last] {
+            let p = piece(n);
+            let mut track = Decoder::open(&cue::track_path(&sheet, n)).unwrap();
+            let duration_ms = track.duration * 1000 / SECOND;
+            let got = all(&mut track);
+            let from = at(p.start);
+            let to = p.end.map_or(whole.len(), at);
+            println!("track {n}: {} frames, {duration_ms} ms", got.len() / channels);
+            assert_eq!(got.len(), to - from, "track {n}'s length");
+            assert!(got == whole[from..to], "track {n}'s samples");
+            assert_eq!(duration_ms as usize, (to - from) / channels * 1000 / rate as usize);
+        }
+        // A seek 30 s into the second track.
+        let p = piece(numbers[1]);
+        let mut track = Decoder::open(&cue::track_path(&sheet, numbers[1])).unwrap();
+        track.seek(30 * SECOND).unwrap();
+        let block = track.next().unwrap().unwrap();
+        let from = at(p.start) + 30 * rate as usize * channels;
+        assert!(block[..] == whole[from..from + block.len()], "the place sought");
     }
 
     /// A decoder released and opened again gives the samples it would have

@@ -1302,7 +1302,8 @@ pub fn bring_back(hwnd: isize) {
 /// Open the folder of `file` in Explorer with the file selected
 /// (`SHOpenFolderAndSelectItems`: `explorer /select` leaves the window
 /// behind the app's). On a thread of its own with COM, as the shell may
-/// take a while; the functions are declared by hand to spare features.
+/// take a while; the functions are declared by hand to spare features. A
+/// CUE sheet's track shows its image.
 pub fn show_in_folder(file: &std::path::Path) {
     #[link(name = "shell32")]
     unsafe extern "system" {
@@ -1327,10 +1328,12 @@ pub fn show_in_folder(file: &std::path::Path) {
         fn CoUninitialize();
     }
     const COINIT_APARTMENTTHREADED: u32 = 2;
-    let path = wide(file);
+    let file = file.to_path_buf();
     let spawned = std::thread::Builder::new()
         .name("show in folder".into())
         .spawn(move || unsafe {
+            // A sheet's track: its image (the sheet, when that is gone).
+            let path = wide(crate::library::cue::real_file(&file));
             let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED) >= 0;
             let mut pidl = std::ptr::null_mut();
             let parsed = SHParseDisplayName(

@@ -78,6 +78,9 @@ const ORDER: [ItemKey; 19] = [
 ];
 
 pub fn read(path: &Path) -> Result<Details, String> {
+    if super::cue::is_track(path) {
+        return read_cue_track(path);
+    }
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     let file = super::tags::open(path, ParseOptions::new().read_properties(true))
         .map_err(|e| e.to_string())?;
@@ -153,6 +156,43 @@ pub fn read(path: &Path) -> Result<Details, String> {
         cover,
         tag_cover,
     })
+}
+
+/// A CUE sheet's track: its image's details, with the sheet's fields over
+/// the image's tag (the tag's others kept), its own length and share of
+/// the bytes, and "CUE" first among the tags.
+fn read_cue_track(path: &Path) -> Result<Details, String> {
+    let piece = super::cue::piece(path).ok_or("the CUE sheet or its file cannot be read")?;
+    let track = super::cue::read_track(path).ok_or("the CUE sheet's file cannot be read")?;
+    let mut details = read(&piece.file)?;
+    let number = |n: u16| if n > 0 { n.to_string() } else { String::new() };
+    let sheet = [
+        (ItemKey::TrackNumber, number(track.track)),
+        (ItemKey::DiscNumber, number(track.disc)),
+        (ItemKey::TrackTitle, track.title),
+        (ItemKey::TrackArtist, track.artist),
+        (ItemKey::AlbumTitle, track.album),
+        (ItemKey::Year, number(track.year)),
+        (ItemKey::Genre, track.genre),
+        (ItemKey::AlbumArtist, track.album_artist),
+    ];
+    for (key, value) in sheet {
+        details
+            .fields
+            .retain(|(k, _)| *k != key && !(key == ItemKey::Year && *k == ItemKey::RecordingDate));
+        if !value.is_empty() {
+            details.fields.push((key, value));
+        }
+    }
+    // In the usual order again, the rest after them as they were.
+    details
+        .fields
+        .sort_by_key(|(k, _)| ORDER.iter().position(|o| o == k).unwrap_or(ORDER.len()));
+    details.tags.insert(0, "CUE".into());
+    details.path = path.to_path_buf();
+    details.size = track.size;
+    details.duration_ms = u64::from(track.duration_ms);
+    Ok(details)
 }
 
 /// A tag's name as taggers show it; an ID3v2 tag at the file's start with

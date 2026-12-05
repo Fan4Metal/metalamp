@@ -48,6 +48,14 @@ pub struct Decoder {
     carry: Option<Vec<f32>>,
     /// The external input instead of a file (`Decoder::live`).
     live: Option<super::capture::Capture>,
+    /// A FLAC, decoded by Symphonia instead of the reader (`flac.rs`);
+    /// none while released.
+    flac: Option<Box<super::flac::Flac>>,
+}
+
+/// An error of Symphonia's as Media Foundation's are.
+fn failed(message: String) -> windows::core::Error {
+    windows::core::Error::new(E_FAIL, message)
 }
 
 /// The frames `Decoder::tail` keeps.
@@ -61,8 +69,75 @@ const LOOK_FOR: usize = 12;
 const STREAM: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
 impl Decoder {
-    /// Media Foundation must be started on this thread (`mf::Mf`).
+    /// Media Foundation must be started on this thread (`mf::Mf`). A CUE
+    /// sheet's track (`library::cue`) is its piece of its image: from its
+    /// start to the next track's, its time and length its own.
     pub fn open(path: &Path) -> Result<Decoder> {
+        if !crate::library::cue::is_track(path) {
+            return Decoder::open_file(path);
+        }
+        let Some(piece) = crate::library::cue::piece(path) else {
+            return Err(windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult().into());
+        };
+        let mut decoder = Decoder::open_file(&piece.file)?;
+        decoder.cut(piece.start, piece.end)?;
+        Ok(decoder)
+    }
+
+    /// Only the samples from `start` to `end` (CD frames, `cue::FRAMES` a
+    /// second; none: to the end) are given, from the first.
+    fn cut(&mut self, start: u64, end: Option<u64>) -> Result<()> {
+        let rate = u64::from(self.rate);
+        let frames = |cd: u64| {
+            (u128::from(cd) * u128::from(rate) / u128::from(crate::library::cue::FRAMES)) as u64
+        };
+        let from = frames(start);
+        let time = |frames: u64| {
+            (i128::from(frames) * i128::from(SECOND) / i128::from(rate.max(1))) as i64
+        };
+        // The file's music: an MP3's without the encoder's delay and
+        // padding, which the piece's place is counted in.
+        let music = self.trim.unwrap_or(super::mp3gap::Trim {
+            start: 0,
+            length: u64::MAX / 4,
+        });
+        let length = match end {
+            Some(end) => frames(end).saturating_sub(from),
+            None => music.length.saturating_sub(from),
+        };
+        self.duration = match end {
+            Some(_) => time(length),
+            None => (self.duration - time(from)).max(0),
+        };
+        self.trim = Some(super::mp3gap::Trim {
+            start: music.start + from,
+            length,
+        });
+        self.seek(0)
+    }
+
+    fn open_file(path: &Path) -> Result<Decoder> {
+        if super::flac::is_flac(path) {
+            let flac = Box::new(super::flac::Flac::open(path).map_err(failed)?);
+            let (rate, channels) = (flac.rate, flac.channels);
+            let duration = flac.frames.map_or(0, |n| {
+                (i128::from(n) * i128::from(SECOND) / i128::from(rate)) as i64
+            });
+            return Ok(Decoder {
+                reader: None,
+                rate,
+                channels,
+                duration,
+                skip_to: None,
+                trim: None,
+                at: 0,
+                pending: None,
+                tail: VecDeque::new(),
+                carry: None,
+                live: None,
+                flac: Some(flac),
+            });
+        }
         let url = crate::win::wide(path);
         let reader = unsafe { MFCreateSourceReaderFromURL(PCWSTR(url.as_ptr()), None)? };
         unsafe {
@@ -121,6 +196,7 @@ impl Decoder {
             tail: VecDeque::new(),
             carry: None,
             live: None,
+            flac: None,
         })
     }
 
@@ -139,6 +215,7 @@ impl Decoder {
             tail: VecDeque::new(),
             carry: None,
             live: Some(capture),
+            flac: None,
         }
     }
 
@@ -151,11 +228,15 @@ impl Decoder {
         self.live.is_some()
     }
 
-    /// The reader's time of the music's time `time` (both 100 ns).
+    /// The reader's time of the music's time `time` (both 100 ns). The
+    /// music's start rounded up, so that it is that sample again
+    /// (`next_block`), not the one before: a CUE sheet's track starts on
+    /// its first sample.
     fn reader_time(&self, time: i64) -> i64 {
         match self.trim {
             Some(t) if self.rate > 0 => {
-                time + (i128::from(t.start) * i128::from(SECOND) / i128::from(self.rate)) as i64
+                let rate = i128::from(self.rate);
+                time + ((i128::from(t.start) * i128::from(SECOND) + rate - 1) / rate) as i64
             }
             _ => time,
         }
@@ -165,6 +246,7 @@ impl Decoder {
     /// and the last samples given kept; nothing is read until `reacquire`.
     pub fn release(&mut self) {
         self.reader = None;
+        self.flac = None;
         // Not given yet: read again with the rest.
         self.pending = None;
         self.skip_to = None;
@@ -172,7 +254,44 @@ impl Decoder {
     }
 
     pub fn released(&self) -> bool {
-        self.reader.is_none() && self.live.is_none()
+        self.reader.is_none() && self.flac.is_none() && self.live.is_none()
+    }
+
+    /// The music's time `time` (100 ns) in frames, to the nearest.
+    fn frames_at(&self, time: i64) -> u64 {
+        ((i128::from(time.max(0)) * i128::from(self.rate) + i128::from(SECOND / 2))
+            / i128::from(SECOND)) as u64
+    }
+
+    /// The next block read from the file, with the reader's time of its
+    /// first sample (none from a FLAC, whose seek is exact).
+    fn read_raw(&mut self) -> Result<Option<(Vec<f32>, Option<i64>)>> {
+        if let Some(flac) = &mut self.flac {
+            return Ok(flac.next().map_err(failed)?.map(|floats| (floats, None)));
+        }
+        let Some(reader) = &self.reader else {
+            return Err(E_FAIL.into());
+        };
+        Ok(read(reader)?.map(|(floats, time)| (floats, Some(time))))
+    }
+
+    /// The file read on from about the music's time `time` (100 ns): a
+    /// FLAC from its frame (`at` set), the reader near it.
+    fn place(&mut self, time: i64) -> Result<()> {
+        if self.flac.is_some() {
+            let frame = self.trim.map_or(0, |t| t.start) + self.frames_at(time);
+            if let Some(flac) = &mut self.flac {
+                flac.seek(frame).map_err(failed)?;
+            }
+            self.at = frame;
+            return Ok(());
+        }
+        let Some(reader) = &self.reader else {
+            return Err(E_FAIL.into());
+        };
+        let position = PROPVARIANT::from(self.reader_time(time.max(0)));
+        unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &position)? };
+        Ok(())
     }
 
     /// The file at `path` opened again, going on where the decoder was
@@ -206,9 +325,9 @@ impl Decoder {
     /// came within `LOOK_FOR` seconds.
     fn find(&mut self, frames: u64, tail: &[f32]) -> Result<bool> {
         let channels = usize::from(self.channels.max(1));
-        let Some(reader) = self.reader.clone() else {
+        if self.reader.is_none() && self.flac.is_none() {
             return Ok(false);
-        };
+        }
         // Too few to be sure of the place (just after a seek), or silence,
         // which any silence would match.
         if tail.len() < 256 * channels || tail.iter().all(|x| x.abs() <= 1e-6) {
@@ -218,8 +337,7 @@ impl Decoder {
         let back = back as i64 - LOOK_BACK * SECOND;
         let mut buf: Vec<f32> = self.pending.take().unwrap_or_default();
         if back > 0 {
-            let position = PROPVARIANT::from(self.reader_time(back));
-            unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &position)? };
+            self.place(back)?;
             buf.clear();
         }
         let limit = LOOK_FOR * self.rate as usize * channels;
@@ -247,7 +365,7 @@ impl Decoder {
                     None => false,
                 });
             }
-            match read(&reader)? {
+            match self.read_raw()? {
                 Some((floats, _)) => buf.extend(floats),
                 None => return Ok(false),
             }
@@ -256,13 +374,10 @@ impl Decoder {
 
     /// The next samples come from `time` (100 ns) on.
     pub fn seek(&mut self, time: i64) -> Result<()> {
-        let Some(reader) = &self.reader else {
-            return Err(E_FAIL.into());
-        };
-        let time = self.reader_time(time.max(0));
-        let position = PROPVARIANT::from(time);
-        unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &position)? };
-        self.skip_to = Some(time);
+        self.place(time)?;
+        // The reader starts at the block that holds the time: what is
+        // before it is dropped. A FLAC's seek is exact.
+        self.skip_to = self.flac.is_none().then(|| self.reader_time(time.max(0)));
         self.pending = None;
         self.carry = None;
         self.tail.clear();
@@ -302,14 +417,11 @@ impl Decoder {
         if let Some(block) = self.pending.take() {
             return Ok(Some(block));
         }
-        let Some(reader) = self.reader.clone() else {
-            return Err(E_FAIL.into());
-        };
         loop {
             let (mut floats, time) = match self.carry.take() {
                 Some(carried) => (carried, None),
-                None => match read(&reader)? {
-                    Some((floats, time)) => (floats, Some(time)),
+                None => match self.read_raw()? {
+                    Some(read) => read,
                     None => return Ok(None),
                 },
             };
@@ -318,10 +430,15 @@ impl Decoder {
             {
                 // What comes before the time sought, in the block that
                 // holds it.
+                // Times to samples to the nearest: the times are whole
+                // 100 ns, a sample's a fraction off (a CUE sheet's tracks
+                // meet without a sample lost or doubled).
                 let channels = usize::from(self.channels.max(1));
-                let skip = ((to - time).max(0) as i128 * i128::from(self.rate) / i128::from(SECOND))
-                    as usize
-                    * channels;
+                let samples = |time: i64| {
+                    ((i128::from(time) * i128::from(self.rate) + i128::from(SECOND / 2))
+                        / i128::from(SECOND)) as u64
+                };
+                let skip = samples((to - time).max(0)) as usize * channels;
                 if skip >= floats.len() {
                     continue;
                 }
@@ -329,8 +446,7 @@ impl Decoder {
                 self.skip_to = None;
                 // The first sample kept: the one sought, or the block's first
                 // when the reader came out past it.
-                self.at =
-                    (i128::from(to.max(time)) * i128::from(self.rate) / i128::from(SECOND)) as u64;
+                self.at = samples(to.max(time));
             }
             let Some(trim) = self.trim else {
                 return Ok(Some(floats));
@@ -455,3 +571,4 @@ fn read_with(
         return Ok(Some((floats, time)));
     }
 }
+

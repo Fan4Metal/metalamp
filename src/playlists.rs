@@ -97,7 +97,7 @@ pub fn tracks_in(path: &Path) -> Option<Vec<PathBuf>> {
     let text = crate::queue::m3u_text(&bytes);
     let dir = path.parent()?;
     let mut paths = crate::queue::m3u_paths(&text, dir);
-    paths.retain(|p| crate::filetypes::is_audio(p));
+    paths.retain(|p| crate::library::cue::playable(p));
     Some(paths)
 }
 

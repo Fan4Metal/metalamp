@@ -928,7 +928,7 @@ impl InfoView {
         }
         self.open = true;
         self.fresh = true;
-        self.editing = edit;
+        self.editing = edit && sheet_track(&paths).is_none();
         self.then = None;
         self.cover_note = None;
         // The cover shown large was another file's.
@@ -1179,7 +1179,7 @@ impl InfoView {
             }
             None => {
                 let Some(form) = &mut self.form else { return };
-                if form.state != State::Ready {
+                if form.state != State::Ready || sheet_track(&self.paths).is_some() {
                     return;
                 }
                 form.reset();
@@ -2086,10 +2086,13 @@ fn tab_row(
                         (Tab::Lyrics, Some(form)) => lyrics_tools(ui, form, acts),
                         _ => {
                             if !editing {
-                                let why_not = (!edit::writable(&d.path)).then_some(tr!(
-                                    "Tags of this format cannot be written",
-                                    "Теги этого формата записать нельзя"
-                                ));
+                                let why_not = sheet_track(std::slice::from_ref(&d.path))
+                                    .or_else(|| {
+                                        (!edit::writable(&d.path)).then_some(tr!(
+                                            "Tags of this format cannot be written",
+                                            "Теги этого формата записать нельзя"
+                                        ))
+                                    });
                                 edit_button(ui, why_not, acts);
                                 ui.add_space(8.0);
                             }
@@ -2724,7 +2727,8 @@ fn body_all(
     section(ui, tr!("Main", "Основное"), |ui| {
         if !editing {
             let reading = form.state != State::Ready;
-            edit_button(ui, reading.then_some(tr!("Reading…", "Чтение…")), acts);
+            let why_not = sheet_track(paths).or(reading.then_some(tr!("Reading…", "Чтение…")));
+            edit_button(ui, why_not, acts);
         }
     });
     // Until the files are read, empty boxes of the same size.
@@ -3372,6 +3376,18 @@ fn boxed(ui: &mut Ui, text: &str, hint: &str, rows: Option<usize>, width: Option
     let fill = ui.visuals().extreme_bg_color;
     ui.painter()
         .set(ground, egui::epaint::RectShape::filled(resp.rect, radius, fill));
+}
+
+/// Why the tags of `paths` are not edited, when one is a CUE sheet's
+/// track: it has no tag of its own, and its image's is the whole album's.
+fn sheet_track(paths: &[PathBuf]) -> Option<&'static str> {
+    paths
+        .iter()
+        .any(|p| crate::library::cue::is_track(p))
+        .then_some(tr!(
+            "The tracks of a CUE sheet are not tagged here",
+            "Теги треков из CUE здесь не редактируются"
+        ))
 }
 
 /// "Edit" in a section's heading, disabled with `why_not`.

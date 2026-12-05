@@ -4,7 +4,7 @@ Guidance for Claude Code in this repository. The details are in `docs/dev/`; rea
 
 ## Project
 
-MetalAMP is a Windows-only audio player in Rust with egui/eframe 0.36 (glow), built around a media library: artists, a grid of album covers, tracks, the player bar on top, the playlist on the right. Media Foundation decodes (MP3, AAC/M4A, FLAC, WMA, WAV), WASAPI plays. Priorities: start-up speed, a library shown at once and smooth with thousands of tracks, gapless playback, no external runtime or DLLs. The plan agreed with the user is `local/PLAN.md`, deferred work `local/TODO.md` (neither in the repository). `README.md` / `README.ru.md` are the user-facing docs: kept in sync, both languages, cross-linked, formal tone, no imperatives. `docs/enhancer.md` / `docs/enhancer.ru.md` change with the enhancer's law, its measurements or its output stage.
+MetalAMP is a Windows-only audio player in Rust with egui/eframe 0.36 (glow), built around a media library: artists, a grid of album covers, tracks, the player bar on top, the playlist on the right. Media Foundation decodes (MP3, AAC/M4A, WMA, WAV), Symphonia FLAC (`audio/flac.rs`: Media Foundation's FLAC seeks wrongly), WASAPI plays; CUE sheets' tracks are paths `X.cue#03` (`library/cue.rs`). Priorities: start-up speed, a library shown at once and smooth with thousands of tracks, gapless playback, no external runtime or DLLs. The plan agreed with the user is `local/PLAN.md`, deferred work `local/TODO.md` (neither in the repository). `README.md` / `README.ru.md` are the user-facing docs: kept in sync, both languages, cross-linked, formal tone, no imperatives. `docs/enhancer.md` / `docs/enhancer.ru.md` change with the enhancer's law, its measurements or its output stage.
 
 The name is `MetalAMP` wherever people read it (UI, window title, READMEs, installer, folders) and `metalamp` wherever it is an identifier (Cargo package, `metalamp.exe`, the GitHub repo `Fan4Metal/metalamp`).
 
@@ -16,7 +16,7 @@ The name is `MetalAMP` wherever people read it (UI, window title, READMEs, insta
 - `docs/dev/keys.md`: the default keys.
 - `docs/dev/conventions.md`: the conventions below in full, the toolchain and the release steps.
 
-Map: `main.rs` (arguments, start), `app.rs` (the eframe `App`), `settings.rs`, `palette.rs`, `win.rs` (Win32 helpers), `library/` (scan, index, tags, edit, prepare, filter, watch), `audio/` (engine, decoder, output, `dsp/`), `ui/` (panels, windows, visualizations), `player.rs` + `queue.rs` (the playlist and the engine), `covers.rs`, `stats.rs`, `loudness.rs`, `lyrics.rs`, `sessions.rs` (what another program plays, for the external input).
+Map: `main.rs` (arguments, start), `app.rs` (the eframe `App`), `settings.rs`, `palette.rs`, `win.rs` (Win32 helpers), `library/` (scan, index, tags, cue, edit, prepare, filter, watch), `audio/` (engine, decoder, output, `dsp/`), `ui/` (panels, windows, visualizations), `player.rs` + `queue.rs` (the playlist and the engine), `covers.rs`, `stats.rs`, `loudness.rs`, `lyrics.rs`, `sessions.rs` (what another program plays, for the external input).
 
 ## Commands
 
