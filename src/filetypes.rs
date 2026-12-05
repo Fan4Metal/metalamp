@@ -1,6 +1,7 @@
 //! The audio file types MetalAMP plays: those Media Foundation decodes on
-//! Windows 10 (MP3, AAC in MP4 or ADTS, FLAC from 1607, WMA, WAV), and the
-//! M3U playlists. The library scan takes the audio extensions; `assoc.rs`
+//! Windows 10 (MP3, AAC in MP4 or ADTS, WMA, WAV), FLAC (Symphonia), the
+//! M3U playlists and CUE sheets. The library scan takes the audio
+//! extensions; `assoc.rs`
 //! registers every type in Windows with its own icon (`type_icon.rs`,
 //! metalmpv's design: a white page with a note or a list and the format's
 //! name on a band). Dependency-free: `build.rs` includes this file to draw
@@ -65,6 +66,10 @@ const AMBER: Colors = Colors {
     band: [0xc2, 0x7c, 0x0e],
     light: [0xf2, 0xbe, 0x5a],
 };
+const SLATE: Colors = Colors {
+    band: [0x4a, 0x55, 0x68],
+    light: [0x9a, 0xa6, 0xb8],
+};
 
 const fn audio(
     id: &'static str,
@@ -114,6 +119,16 @@ pub const FILE_TYPES: &[FileType] = &[
         name_en: "M3U Playlist",
         name_ru: "Плейлист M3U",
         colors: AMBER,
+        kind: Kind::Playlist,
+    },
+    // An album's CUE sheet: its tracks (`library::cue`), a list too.
+    FileType {
+        id: "cue",
+        label: "CUE",
+        extensions: &["cue"],
+        name_en: "CUE Sheet",
+        name_ru: "CUE-файл",
+        colors: SLATE,
         kind: Kind::Playlist,
     },
 ];

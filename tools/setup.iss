@@ -54,8 +54,8 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [CustomMessages]
 english.AssocGroup=File types:
 russian.AssocGroup=Типы файлов:
-english.AssocTask=Register MetalAMP for audio files and playlists (MP3, FLAC, M4A, AAC, WAV, WMA, M3U)
-russian.AssocTask=Зарегистрировать MetalAMP для аудиофайлов и плейлистов (MP3, FLAC, M4A, AAC, WAV, WMA, M3U)
+english.AssocTask=Register MetalAMP for audio files and playlists (MP3, FLAC, M4A, AAC, WAV, WMA, M3U, CUE)
+russian.AssocTask=Зарегистрировать MetalAMP для аудиофайлов и плейлистов (MP3, FLAC, M4A, AAC, WAV, WMA, M3U, CUE)
 english.AssocStatus=Registering file types...
 russian.AssocStatus=Регистрация типов файлов...
 english.ChooseDefault=Choose MetalAMP as the default player (opens Windows Settings)

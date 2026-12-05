@@ -46,7 +46,7 @@ MetalAMP is an audio player for Windows built around a media library: the music 
 
 The installer and the portable archive are on the [Releases](https://github.com/Fan4Metal/metalamp/releases) page. Windows 10 version 1607 or later is required. The executables are not code-signed, so Windows SmartScreen may warn about an unknown publisher on first launch.
 
-- **Installer**, `MetalAMP_<version>_Setup.exe`: needs no administrator rights; the program is placed in `%LOCALAPPDATA%\Programs\MetalAMP` and keeps its data in `%APPDATA%\MetalAMP\config`. It can register MetalAMP for audio files and playlists (MP3, FLAC, M4A, AAC, WAV, WMA, M3U), each type with its own icon; Windows lets only the user choose the default program, so the last page offers to open the Default apps settings. When the program is uninstalled, the uninstaller asks whether to delete its data as well.
+- **Installer**, `MetalAMP_<version>_Setup.exe`: needs no administrator rights; the program is placed in `%LOCALAPPDATA%\Programs\MetalAMP` and keeps its data in `%APPDATA%\MetalAMP\config`. It can register MetalAMP for audio files and playlists (MP3, FLAC, M4A, AAC, WAV, WMA, M3U, CUE), each type with its own icon; Windows lets only the user choose the default program, so the last page offers to open the Default apps settings. When the program is uninstalled, the uninstaller asks whether to delete its data as well.
 - **Portable archive**, `MetalAMP_<version>_portable.zip`: the program in a `MetalAMP` folder, run without installation; its data is kept next to it, so it can be carried on a removable drive.
 
 <details>
