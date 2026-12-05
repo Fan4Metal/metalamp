@@ -30,10 +30,10 @@
 pub mod capture;
 pub mod decoder;
 pub mod dsp;
-pub mod flac;
 pub mod mf;
 pub mod mp3gap;
 pub mod output;
+pub mod sym;
 pub mod track_spectrum;
 pub mod vis;
 
@@ -2312,7 +2312,8 @@ mod tests {
     /// place left (`METALAMP_SAMPLE`): Windows' FLAC source gave four
     /// blocks it had read ahead first. Where the first block after a seek
     /// is found among the whole file's samples, in frames from the place
-    /// asked for; exact but for MP3's and AAC's decoders.
+    /// asked for; exact for FLAC, Ogg Vorbis and WAV, not for MP3's and
+    /// AAC's decoders.
     #[test]
     #[ignore = "needs METALAMP_SAMPLE, an audio file"]
     fn decoder_seeks_where_asked() {
@@ -2326,7 +2327,7 @@ mod tests {
             whole.extend(block);
         }
         let exact = path.extension().is_some_and(|e| {
-            ["flac", "wav"].iter().any(|x| e.eq_ignore_ascii_case(x))
+            ["flac", "ogg", "wav"].iter().any(|x| e.eq_ignore_ascii_case(x))
         });
         for seconds in [7usize, 31, 95, 64, 12] {
             let at = seconds * rate * channels;
@@ -2342,15 +2343,17 @@ mod tests {
                     None => break,
                 }
             }
-            // Each 1024 frames given: where it is found.
+            // Each 1024 frames given: where it is found, the place nearest
+            // to where it should be (silence is found anywhere).
             let mut places = Vec::new();
             for k in 0..given.len() / (1024 * channels) {
                 let probe = &given[k * 1024 * channels..][..256 * channels];
                 places.push(
                     (0..whole.len() - probe.len())
                         .step_by(channels)
-                        .find(|&i| whole[i..i + probe.len()] == *probe)
-                        .map(|i| (i as i64 - at as i64) / channels as i64 - k as i64 * 1024),
+                        .filter(|&i| whole[i..i + probe.len()] == *probe)
+                        .map(|i| (i as i64 - at as i64) / channels as i64 - k as i64 * 1024)
+                        .min_by_key(|off| off.abs()),
                 );
             }
             let found = places[0];

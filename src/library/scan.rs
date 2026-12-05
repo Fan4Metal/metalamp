@@ -447,7 +447,7 @@ pub fn read_tracks(
         let read = crate::guard::catch(&f.path, || tags::read(&f.path, f.size, f.mtime)).flatten();
         let track: Vec<Track> = match read {
             Some(file) => {
-                let tracks = if crate::audio::flac::is_flac(&f.path) {
+                let tracks = if crate::audio::sym::is_flac(&f.path) {
                     super::cue::own_tracks(f, file)
                 } else {
                     vec![file]

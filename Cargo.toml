@@ -42,7 +42,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 # FLAC decoded in pure Rust (audio/flac.rs), not by Media Foundation, whose
 # FLAC source gives blocks of the place left after a seek: a CUE sheet's
 # track must start on its sample. Only the formats used are turned on.
-symphonia = { version = "0.6.1", default-features = false, features = ["flac"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "ogg", "vorbis"] }
 
 [target.'cfg(windows)'.dependencies]
 # Keep the feature list minimal; add a feature only for an API that is used.

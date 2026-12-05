@@ -1,7 +1,7 @@
 //! A file decoded to interleaved 32-bit float by Media Foundation's source
 //! reader (qrec's `trim::Sound`, for audio files): Windows' own decoders
-//! for MP3, AAC (MP4 and ADTS), FLAC, WMA and WAV, the reader converting
-//! their output to float.
+//! for MP3, AAC (MP4 and ADTS), WMA and WAV, the reader converting their
+//! output to float. FLAC and Ogg Vorbis are Symphonia's (`sym.rs`).
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -48,9 +48,9 @@ pub struct Decoder {
     carry: Option<Vec<f32>>,
     /// The external input instead of a file (`Decoder::live`).
     live: Option<super::capture::Capture>,
-    /// A FLAC, decoded by Symphonia instead of the reader (`flac.rs`);
-    /// none while released.
-    flac: Option<Box<super::flac::Flac>>,
+    /// A FLAC or an Ogg, decoded by Symphonia instead of the reader
+    /// (`sym.rs`); none while released.
+    sym: Option<Box<super::sym::Sym>>,
 }
 
 /// An error of Symphonia's as Media Foundation's are.
@@ -116,10 +116,10 @@ impl Decoder {
     }
 
     fn open_file(path: &Path) -> Result<Decoder> {
-        if super::flac::is_flac(path) {
-            let flac = Box::new(super::flac::Flac::open(path).map_err(failed)?);
-            let (rate, channels) = (flac.rate, flac.channels);
-            let duration = flac.frames.map_or(0, |n| {
+        if super::sym::decodes(path) {
+            let sym = Box::new(super::sym::Sym::open(path).map_err(failed)?);
+            let (rate, channels) = (sym.rate, sym.channels);
+            let duration = sym.frames.map_or(0, |n| {
                 (i128::from(n) * i128::from(SECOND) / i128::from(rate)) as i64
             });
             return Ok(Decoder {
@@ -134,7 +134,7 @@ impl Decoder {
                 tail: VecDeque::new(),
                 carry: None,
                 live: None,
-                flac: Some(flac),
+                sym: Some(sym),
             });
         }
         let url = crate::win::wide(path);
@@ -195,7 +195,7 @@ impl Decoder {
             tail: VecDeque::new(),
             carry: None,
             live: None,
-            flac: None,
+            sym: None,
         })
     }
 
@@ -214,7 +214,7 @@ impl Decoder {
             tail: VecDeque::new(),
             carry: None,
             live: Some(capture),
-            flac: None,
+            sym: None,
         }
     }
 
@@ -245,7 +245,7 @@ impl Decoder {
     /// and the last samples given kept; nothing is read until `reacquire`.
     pub fn release(&mut self) {
         self.reader = None;
-        self.flac = None;
+        self.sym = None;
         // Not given yet: read again with the rest.
         self.pending = None;
         self.skip_to = None;
@@ -253,7 +253,7 @@ impl Decoder {
     }
 
     pub fn released(&self) -> bool {
-        self.reader.is_none() && self.flac.is_none() && self.live.is_none()
+        self.reader.is_none() && self.sym.is_none() && self.live.is_none()
     }
 
     /// The music's time `time` (100 ns) in frames, to the nearest.
@@ -263,10 +263,10 @@ impl Decoder {
     }
 
     /// The next block read from the file, with the reader's time of its
-    /// first sample (none from a FLAC, whose seek is exact).
+    /// first sample (none from Symphonia, whose seek is exact).
     fn read_raw(&mut self) -> Result<Option<(Vec<f32>, Option<i64>)>> {
-        if let Some(flac) = &mut self.flac {
-            return Ok(flac.next().map_err(failed)?.map(|floats| (floats, None)));
+        if let Some(sym) = &mut self.sym {
+            return Ok(sym.next().map_err(failed)?.map(|floats| (floats, None)));
         }
         let Some(reader) = &self.reader else {
             return Err(E_FAIL.into());
@@ -275,12 +275,12 @@ impl Decoder {
     }
 
     /// The file read on from about the music's time `time` (100 ns): a
-    /// FLAC from its frame (`at` set), the reader near it.
+    /// FLAC or an Ogg from its frame (`at` set), the reader near it.
     fn place(&mut self, time: i64) -> Result<()> {
-        if self.flac.is_some() {
+        if self.sym.is_some() {
             let frame = self.trim.map_or(0, |t| t.start) + self.frames_at(time);
-            if let Some(flac) = &mut self.flac {
-                flac.seek(frame).map_err(failed)?;
+            if let Some(sym) = &mut self.sym {
+                sym.seek(frame).map_err(failed)?;
             }
             self.at = frame;
             return Ok(());
@@ -324,7 +324,7 @@ impl Decoder {
     /// came within `LOOK_FOR` seconds.
     fn find(&mut self, frames: u64, tail: &[f32]) -> Result<bool> {
         let channels = usize::from(self.channels.max(1));
-        if self.reader.is_none() && self.flac.is_none() {
+        if self.reader.is_none() && self.sym.is_none() {
             return Ok(false);
         }
         // Too few to be sure of the place (just after a seek), or silence,
@@ -375,8 +375,8 @@ impl Decoder {
     pub fn seek(&mut self, time: i64) -> Result<()> {
         self.place(time)?;
         // The reader starts at the block that holds the time: what is
-        // before it is dropped. A FLAC's seek is exact.
-        self.skip_to = self.flac.is_none().then(|| self.reader_time(time.max(0)));
+        // before it is dropped. Symphonia's seek is exact.
+        self.skip_to = self.sym.is_none().then(|| self.reader_time(time.max(0)));
         self.pending = None;
         self.carry = None;
         self.tail.clear();

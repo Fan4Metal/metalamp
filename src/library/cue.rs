@@ -176,7 +176,7 @@ fn close(sheet: &mut Sheet) {
 /// for another file, or one without.
 pub fn embedded(flac: &Path) -> Option<Sheet> {
     use std::io::{Read, Seek, SeekFrom};
-    if !crate::audio::flac::is_flac(flac) {
+    if !crate::audio::sym::is_flac(flac) {
         return None;
     }
     let mut file = std::fs::File::open(flac).ok()?;

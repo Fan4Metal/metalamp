@@ -26,7 +26,7 @@ MetalAMP is an audio player for Windows built around a media library: the music 
 - **A media library**: artists with their numbers of albums and tracks, a grid of album covers (or a table), the tracks; choosing an artist narrows the albums, an album the tracks; views narrow the library by rules, a genre or a folder, as Winamp's smart views (see [The library](#the-library) and [Views](#views)).
 - **Fast**: a library of 4942 tracks is shown from its index in about 12 ms at start-up, and a check of its folders that finds nothing changed takes about 26 ms; a search narrows every pane in under a millisecond.
 - **Gapless playback**: the next track is opened before the current one ends, and MP3 files are cut to their music by their LAME tags (see [Playback](#playback)).
-- **Formats of Windows**: MP3, AAC (M4A), WMA and WAV, decoded by Media Foundation, and FLAC; M3U and M3U8 playlists.
+- **Formats**: MP3, AAC (M4A), WMA and WAV, decoded by Media Foundation, as well as FLAC and Ogg Vorbis; M3U and M3U8 playlists.
 - **CUE sheets**: an album ripped as one file with a `.cue` beside it or inside a FLAC is shown and played as its tracks, without a gap between them (see [The library](#the-library)).
 - **Sound processing**: the same loudness for every track, a ten-band equalizer, an enhancer, crossfade and a limiter, all off by default (see [Sound processing](#sound-processing)).
 - **External input**: what a streaming app plays into a virtual cable, heard through the sound processing and the visualizations, as Winamp's line in (see [External input](#external-input)).
@@ -46,7 +46,7 @@ MetalAMP is an audio player for Windows built around a media library: the music 
 
 The installer and the portable archive are on the [Releases](https://github.com/Fan4Metal/metalamp/releases) page. Windows 10 version 1607 or later is required. The executables are not code-signed, so Windows SmartScreen may warn about an unknown publisher on first launch.
 
-- **Installer**, `MetalAMP_<version>_Setup.exe`: needs no administrator rights; the program is placed in `%LOCALAPPDATA%\Programs\MetalAMP` and keeps its data in `%APPDATA%\MetalAMP\config`. It can register MetalAMP for audio files and playlists (MP3, FLAC, M4A, AAC, WAV, WMA, M3U, CUE), each type with its own icon; Windows lets only the user choose the default program, so the last page offers to open the Default apps settings. When the program is uninstalled, the uninstaller asks whether to delete its data as well.
+- **Installer**, `MetalAMP_<version>_Setup.exe`: needs no administrator rights; the program is placed in `%LOCALAPPDATA%\Programs\MetalAMP` and keeps its data in `%APPDATA%\MetalAMP\config`. It can register MetalAMP for audio files and playlists (MP3, FLAC, OGG, M4A, AAC, WAV, WMA, M3U, CUE), each type with its own icon; Windows lets only the user choose the default program, so the last page offers to open the Default apps settings. When the program is uninstalled, the uninstaller asks whether to delete its data as well.
 - **Portable archive**, `MetalAMP_<version>_portable.zip`: the program in a `MetalAMP` folder, run without installation; its data is kept next to it, so it can be carried on a removable drive.
 
 <details>
@@ -507,7 +507,7 @@ MetalAMP is built on the following open-source projects:
 
 - [egui / eframe](https://github.com/emilk/egui): the user interface and the window;
 - [lofty](https://github.com/Serial-ATA/lofty-rs): reading tags and audio properties;
-- [Symphonia](https://github.com/pdeljanov/Symphonia): decoding FLAC;
+- [Symphonia](https://github.com/pdeljanov/Symphonia): decoding FLAC and Ogg Vorbis;
 - [image](https://github.com/image-rs/image): decoding covers and writing their thumbnails;
 - [walkdir](https://github.com/BurntSushi/walkdir) and [rayon](https://github.com/rayon-rs/rayon): walking the folders and reading tags in parallel;
 - [serde](https://serde.rs) and [serde_json](https://github.com/serde-rs/json): the settings and the library index;

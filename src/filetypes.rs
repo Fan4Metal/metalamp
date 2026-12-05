@@ -1,6 +1,6 @@
 //! The audio file types MetalAMP plays: those Media Foundation decodes on
-//! Windows 10 (MP3, AAC in MP4 or ADTS, WMA, WAV), FLAC (Symphonia), the
-//! M3U playlists and CUE sheets. The library scan takes the audio
+//! Windows 10 (MP3, AAC in MP4 or ADTS, WMA, WAV), FLAC and Ogg Vorbis
+//! (Symphonia), the M3U playlists and CUE sheets. The library scan takes the audio
 //! extensions; `assoc.rs`
 //! registers every type in Windows with its own icon (`type_icon.rs`,
 //! metalmpv's design: a white page with a note or a list and the format's
@@ -70,6 +70,10 @@ const SLATE: Colors = Colors {
     band: [0x4a, 0x55, 0x68],
     light: [0x9a, 0xa6, 0xb8],
 };
+const VIOLET: Colors = Colors {
+    band: [0x6a, 0x3d, 0x9a],
+    light: [0xb0, 0x92, 0xd4],
+};
 
 const fn audio(
     id: &'static str,
@@ -131,10 +135,11 @@ pub const FILE_TYPES: &[FileType] = &[
         colors: SLATE,
         kind: Kind::Playlist,
     },
+    audio("ogg", "OGG", &["ogg"], "Ogg Vorbis Audio", "Аудио Ogg Vorbis", VIOLET),
 ];
 
 /// Lower-case audio extensions without the dot: the library's files.
-pub const AUDIO_EXTENSIONS: [&str; 6] = ["mp3", "flac", "m4a", "aac", "wav", "wma"];
+pub const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "flac", "m4a", "aac", "wav", "wma", "ogg"];
 
 /// Whether `path` has one of [`AUDIO_EXTENSIONS`], in any case (`.MP3`).
 pub fn is_audio(path: &Path) -> bool {

@@ -102,7 +102,7 @@ pub fn load() -> Loaded {
         log::debug!("ID3v1 read in {read_in}, now {now}: {n} MP3s to read again");
     }
     if FLAC_SHEETS_UNREAD.contains(&index.version) {
-        let flac = |t: &&mut Track| crate::audio::flac::is_flac(&t.path);
+        let flac = |t: &&mut Track| crate::audio::sym::is_flac(&t.path);
         let mut n = 0;
         for t in tracks.iter_mut().filter(flac) {
             t.mtime = 0;
