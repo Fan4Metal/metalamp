@@ -200,6 +200,8 @@ fn run(asked: Asked, cancel: &AtomicBool, tx: &Sender<ScanMsg>, wake: &Wake) {
         read_all,
         known.is_empty(),
         now(),
+        cancel,
+        &|done, total| send(ScanMsg::Progress { done, total }),
     );
     if cancel.load(Relaxed) {
         return;

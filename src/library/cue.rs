@@ -619,17 +619,23 @@ fn mtime_of(meta: &std::fs::Metadata) -> u64 {
 /// read anew (its files' tags and properties), each keeping the day it
 /// came into the library (`now` for a new one; its stamp on a library's
 /// first scan, `first_scan`). An image whose files cannot be read now
-/// keeps what was known of it. Also how many tracks were read.
+/// keeps what was known of it. Also how many tracks were read. `progress`
+/// hears of the images read (done, of how many), at most ten times a
+/// second; once
+/// `cancel` is set, the rest are not read (what is given is then not
+/// used).
 pub fn read_images(
     images: &[Image],
     known: &HashMap<&Path, &Track>,
     read_all: bool,
     first_scan: bool,
     now: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &dyn Fn(usize, usize),
 ) -> (Vec<Track>, usize) {
     let mut tracks = Vec::new();
     let mut read = 0;
-    for image in images {
+    let was_of = |image: &Image| -> (Vec<&Track>, bool) {
         let paths: Vec<PathBuf> = image
             .sheet
             .tracks
@@ -643,11 +649,27 @@ pub fn read_images(
         let unchanged = was.len() == paths.len()
             && was.iter().all(|t| t.mtime == image.stamp)
             && was.iter().map(|t| t.size).sum::<u64>() == image.bytes();
-        if unchanged && !read_all {
+        (was, unchanged && !read_all)
+    };
+    let total = images.iter().filter(|i| !was_of(i).1).count();
+    let mut done = 0;
+    let mut last_report = std::time::Instant::now();
+    for image in images {
+        let (was, unchanged) = was_of(image);
+        if unchanged {
             tracks.extend(was.into_iter().cloned());
             continue;
         }
-        match tracks_of(image) {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let new = tracks_of(image);
+        done += 1;
+        if last_report.elapsed() >= std::time::Duration::from_millis(100) {
+            last_report = std::time::Instant::now();
+            progress(done, total);
+        }
+        match new {
             Some(new) => {
                 read += new.len();
                 tracks.extend(new.into_iter().map(|mut t| {
@@ -1189,7 +1211,9 @@ FILE "Whitesnake - Greatest Hits.flac" WAVE
         assert_eq!(tracks.iter().map(|t| t.size).sum::<u64>(), 1_000_000);
         // Known as they are: taken without reading; another stamp: read.
         let known: HashMap<&Path, &Track> = tracks.iter().map(|t| (t.path.as_path(), t)).collect();
-        let (kept, read) = read_images(std::slice::from_ref(&image), &known, false, false, 9);
+        let none = std::sync::atomic::AtomicBool::new(false);
+        let (kept, read) =
+            read_images(std::slice::from_ref(&image), &known, false, false, 9, &none, &|_, _| {});
         assert_eq!((kept.len(), read), (3, 0));
     }
 }

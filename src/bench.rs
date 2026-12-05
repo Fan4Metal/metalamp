@@ -173,7 +173,7 @@ fn bench_scan(folders: &[PathBuf], out: &mut impl Write) {
         .filter(|f| !in_images.contains(f.path.as_path()))
         .collect();
     let (image_tracks, image_read) =
-        crate::library::cue::read_images(&images, &HashMap::new(), false, true, 0);
+        crate::library::cue::read_images(&images, &HashMap::new(), false, true, 0, &cancel, &|_, _| {});
     let (mut tracks, read) =
         scan::read_tracks(&found, &HashMap::new(), false, &cancel, &|_, _| {}, &|_| {});
     tracks.extend(image_tracks);
