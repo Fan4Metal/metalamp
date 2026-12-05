@@ -383,15 +383,23 @@ pub fn read_tracks(
     let mut tracks = Vec::with_capacity(found.len());
     let mut to_read = Vec::new();
     // The tracks of the sheets FLACs hold (`cue::own_tracks`), by the FLAC:
-    // unchanged when of its time and adding up to its size.
-    let mut own: HashMap<PathBuf, Vec<&Track>> = HashMap::new();
+    // unchanged when of its time and adding up to its size. In the sheet's
+    // order: `known` gives them in no order of its own.
+    let mut own: HashMap<PathBuf, Vec<(u16, &Track)>> = HashMap::new();
     for t in known.values() {
-        if let Some((file, _)) = super::cue::split(&t.path)
+        if let Some((file, number)) = super::cue::split(&t.path)
             && !super::cue::is_cue(&file)
         {
-            own.entry(file).or_default().push(t);
+            own.entry(file).or_default().push((number, t));
         }
     }
+    let own: HashMap<PathBuf, Vec<&Track>> = own
+        .into_iter()
+        .map(|(file, mut tracks)| {
+            tracks.sort_by_key(|&(number, _)| number);
+            (file, tracks.into_iter().map(|(_, t)| t).collect())
+        })
+        .collect();
     for f in found {
         match known.get(f.path.as_path()) {
             Some(t) if !read_all && t.size == f.size && t.mtime == f.mtime => {
