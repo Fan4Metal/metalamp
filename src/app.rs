@@ -1221,11 +1221,11 @@ impl App {
                 }
                 crate::ui::playlist::PlaylistAction::OpenFile(path) => {
                     // Only what plays, as a playlist opened from Explorer.
-                    if let Some(paths) = crate::playlists::tracks_in(&path) {
-                        let paths = paths
-                            .into_iter()
-                            .map(|p| self.library.path_as_known(p))
-                            .collect();
+                    let paths: Vec<PathBuf> = expand_playlists(vec![path])
+                        .into_iter()
+                        .map(|p| self.library.path_as_known(p))
+                        .collect();
+                    if !paths.is_empty() {
                         self.player.play_paths(paths, 0);
                     }
                 }
@@ -3265,18 +3265,26 @@ fn expand_playlists(files: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for f in files {
         if crate::filetypes::is_playlist(&f) {
-            if let Some(paths) = crate::playlists::tracks_in(&f) {
-                out.extend(paths);
+            // A playlist's entries as files given (not playlists again).
+            for entry in crate::playlists::tracks_in(&f).unwrap_or_default() {
+                expand_file(entry, &mut out);
             }
-        } else if crate::library::cue::is_cue(&f) {
-            out.extend(crate::library::cue::tracks_in(&f));
-        } else if let Some(tracks) = crate::library::cue::own_tracks_in(&f) {
-            out.extend(tracks);
-        } else if crate::library::cue::playable(&f) {
-            out.push(f);
+        } else {
+            expand_file(f, &mut out);
         }
     }
     out
+}
+
+/// A file given (not a playlist) as what plays of it, put to `out`.
+fn expand_file(f: PathBuf, out: &mut Vec<PathBuf>) {
+    if crate::library::cue::is_cue(&f) {
+        out.extend(crate::library::cue::tracks_in(&f));
+    } else if let Some(tracks) = crate::library::cue::own_tracks_in(&f) {
+        out.extend(tracks);
+    } else if crate::library::cue::playable(&f) {
+        out.push(f);
+    }
 }
 
 /// Media key `key` at `at`, come by `via`, is the press `last` was, come

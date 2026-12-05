@@ -91,14 +91,23 @@ pub fn save(name: &str, text: &str) -> std::io::Result<()> {
 }
 
 /// The playable tracks of the M3U or M3U8 file at `path` (a saved playlist or one
-/// in the library's folders), relative paths from its folder.
+/// in the library's folders), relative paths from its folder; a CUE sheet
+/// listed as its tracks. A FLAC holding its own sheet stays one entry (its
+/// tracks are read where it plays, `app::expand_playlists`: here that would
+/// open every FLAC listed to count them).
 pub fn tracks_in(path: &Path) -> Option<Vec<PathBuf>> {
     let bytes = std::fs::read(path).ok()?;
     let text = crate::queue::m3u_text(&bytes);
     let dir = path.parent()?;
-    let mut paths = crate::queue::m3u_paths(&text, dir);
-    paths.retain(|p| crate::library::cue::playable(p));
-    Some(paths)
+    let mut out = Vec::new();
+    for p in crate::queue::m3u_paths(&text, dir) {
+        if crate::library::cue::is_cue(&p) {
+            out.extend(crate::library::cue::tracks_in(&p));
+        } else if crate::library::cue::playable(&p) {
+            out.push(p);
+        }
+    }
+    Some(out)
 }
 
 /// When the file at `path` was last written.
@@ -120,6 +129,31 @@ mod tests {
             assert_eq!(path, &dir.join(format!("{name}.m3u8")));
             assert_eq!(tracks_in(path).unwrap(), vec![sample.clone(); count]);
         }
+    }
+
+    /// A sheet listed is its tracks; an entry neither audio nor a sheet is
+    /// left out.
+    #[test]
+    fn a_sheet_listed_is_its_tracks() {
+        let dir = std::env::temp_dir().join(format!("metalamp_m3u_cue_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sheet = "FILE \"a.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 01:00:00\n";
+        std::fs::write(dir.join("a.cue"), sheet).unwrap();
+        std::fs::write(dir.join("a.flac"), b"").unwrap();
+        std::fs::write(dir.join("b.mp3"), b"").unwrap();
+        std::fs::write(dir.join("list.m3u8"), "b.mp3\na.cue\nnotes.txt\n").unwrap();
+        let cue = dir.join("a.cue");
+        let tracks = tracks_in(&dir.join("list.m3u8")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            tracks,
+            [
+                dir.join("b.mp3"),
+                crate::library::cue::track_path(&cue, 1),
+                crate::library::cue::track_path(&cue, 2)
+            ]
+        );
     }
 
     #[test]
