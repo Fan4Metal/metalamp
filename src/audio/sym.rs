@@ -10,9 +10,11 @@
 //! by bisection and the packet by the granule positions, and marks the
 //! encoder's delay and padding, which its Vorbis decoder cuts (gapless).
 //! Every packet carries the number of its first frame: the frames decoded
-//! before the place sought are dropped here.
+//! before the place sought are dropped here. Symphonia parses the user's
+//! files: it runs under `guard::catch`, a panic on a damaged file is that
+//! file failing, and a damaged frame is skipped, as Media Foundation does.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
@@ -22,22 +24,37 @@ use symphonia::core::units::Timestamp;
 use symphonia::default::formats::{FlacReader, OggReader};
 
 pub struct Sym {
-    reader: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
-    /// The audio stream's id among the file's (an Ogg stream's serial).
-    track: u32,
+    /// The file, named in the log of a panic.
+    path: PathBuf,
     pub rate: u32,
     pub channels: u16,
     /// The frames of the stream, when the file tells them (a FLAC's
     /// STREAMINFO, an Ogg's last granule position).
     pub frames: Option<u64>,
+    stream: Stream,
+}
+
+/// What Symphonia reads with, apart from `Sym::path` (borrowed beside it
+/// by `guard::catch`).
+struct Stream {
+    reader: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    /// The audio stream's id among the file's (an Ogg stream's serial).
+    track: u32,
+    channels: u16,
+    frames: Option<u64>,
     /// The first frame given: those decoded before it (the rest of the
     /// packet holding the place sought, an encoder's frames before the
     /// stream's start) are dropped.
     from: i64,
-    /// Sought to its end: nothing more is given.
+    /// Sought to its end, or broken by a panic: nothing more is given.
     ended: bool,
 }
+
+/// Damaged packets in a row skipped before the file is taken as broken.
+const BAD_IN_A_ROW: u32 = 64;
+
+const PANIC: &str = "symphonia: a panic on a damaged file";
 
 /// Whether the file at `path` is a FLAC (`.flac`).
 pub fn is_flac(path: &Path) -> bool {
@@ -67,6 +84,10 @@ fn text(e: &Error) -> String {
 
 impl Sym {
     pub fn open(path: &Path) -> Result<Sym, String> {
+        crate::guard::catch(path, || Sym::open_unguarded(path)).unwrap_or_else(|| Err(PANIC.into()))
+    }
+
+    fn open_unguarded(path: &Path) -> Result<Sym, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
         let reader: Box<dyn FormatReader> = if is_ogg(path) {
@@ -93,20 +114,44 @@ impl Sym {
             return Err("symphonia: no rate or channels".into());
         }
         Ok(Sym {
-            reader,
-            decoder,
-            track,
+            path: path.to_path_buf(),
             rate,
             channels,
             frames,
-            from: 0,
-            ended: false,
+            stream: Stream {
+                reader,
+                decoder,
+                track,
+                channels,
+                frames,
+                from: 0,
+                ended: false,
+            },
         })
     }
 
     /// The next frames given start at `frame` (from the stream's start);
     /// at or past its end, nothing more is given.
     pub fn seek(&mut self, frame: u64) -> Result<(), String> {
+        let stream = &mut self.stream;
+        crate::guard::catch(&self.path, || stream.seek(frame)).unwrap_or_else(|| {
+            self.stream.ended = true;
+            Err(PANIC.into())
+        })
+    }
+
+    /// The next frames, interleaved; `None` at the end.
+    pub fn next(&mut self) -> Result<Option<Vec<f32>>, String> {
+        let stream = &mut self.stream;
+        crate::guard::catch(&self.path, || stream.next()).unwrap_or_else(|| {
+            self.stream.ended = true;
+            Err(PANIC.into())
+        })
+    }
+}
+
+impl Stream {
+    fn seek(&mut self, frame: u64) -> Result<(), String> {
         self.decoder.reset();
         self.from = i64::try_from(frame).map_err(|e| e.to_string())?;
         self.ended = self.frames.is_some_and(|n| frame >= n);
@@ -121,9 +166,16 @@ impl Sym {
         Ok(())
     }
 
-    /// The next frames, interleaved; `None` at the end.
-    pub fn next(&mut self) -> Result<Option<Vec<f32>>, String> {
+    fn next(&mut self) -> Result<Option<Vec<f32>>, String> {
         let channels = usize::from(self.channels);
+        let mut bad = 0;
+        // A damaged frame or page skipped (a gap, not the track's end), so
+        // long as the file is not damaged throughout.
+        let mut skip = |e: &Error| {
+            bad += 1;
+            log::warn!("{}; skipped", text(e));
+            if bad >= BAD_IN_A_ROW { Err(text(e)) } else { Ok(()) }
+        };
         loop {
             if self.ended {
                 return Ok(None);
@@ -134,12 +186,25 @@ impl Sym {
                 Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                     return Ok(None);
                 }
+                // A chained Ogg's next stream: not played, the track ends.
+                Err(Error::ResetRequired) => return Ok(None),
+                Err(e @ Error::DecodeError(_)) => {
+                    skip(&e)?;
+                    continue;
+                }
                 Err(e) => return Err(text(&e)),
             };
             if packet.track_id != self.track {
                 continue;
             }
-            let decoded = self.decoder.decode(&packet).map_err(|e| text(&e))?;
+            let decoded = match self.decoder.decode(&packet) {
+                Ok(decoded) => decoded,
+                Err(e @ Error::DecodeError(_)) => {
+                    skip(&e)?;
+                    continue;
+                }
+                Err(e) => return Err(text(&e)),
+            };
             if decoded.frames() == 0 {
                 // A Vorbis decoder's first packet after a reset: it only
                 // primes the overlap.
@@ -214,5 +279,26 @@ mod tests {
         }
         sym.seek(66150).unwrap();
         assert_eq!(sym.next().unwrap(), None);
+    }
+
+    /// The chirp with its last page (from byte 6940, frames 44608 on)
+    /// spoilt plays what it can: the damage is not an error, and nothing
+    /// panics.
+    #[test]
+    fn a_damaged_page_is_skipped() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.ogg");
+        let mut bytes = std::fs::read(source).unwrap();
+        assert_eq!(&bytes[6940..6944], b"OggS");
+        for (i, b) in bytes[7500..7700].iter_mut().enumerate() {
+            *b ^= 0x5a ^ i as u8;
+        }
+        let dir = std::env::temp_dir().join(format!("metalamp_sym_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("damaged.ogg");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut sym = Sym::open(&path).unwrap();
+        let given = all(&mut sym);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(given.len() >= 40_000 * 2, "{} of {}", given.len(), 66150 * 2);
     }
 }
