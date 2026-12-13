@@ -6,7 +6,8 @@
 //! out by `audio::track_spectrum` on a thread, the picture filling from
 //! the left as the file is decoded; drawn at the window's own pixels,
 //! made again when it is resized. The pointer over it reads the time, the
-//! frequency and the level there. Once worked out, it is saved as a PNG
+//! frequency and the level there; while the file is the track heard, a
+//! line marks where it is. Once worked out, it is saved as a PNG
 //! (the button in the heading or Ctrl+S): the heading, the facts, the
 //! picture and its scales drawn by hand (`ui::raster`) at `SAVE_SIZE` on a
 //! thread of its own. Esc or the cross closes it; the window closed, the
@@ -66,6 +67,17 @@ pub struct SpectrumWindow {
     saving: Option<Receiver<Result<PathBuf, String>>>,
     /// What came of the last save: the file written, or why not.
     saved: Option<Result<PathBuf, String>>,
+    /// Where the track heard is, when it is this window's file: a line
+    /// marks it on the picture.
+    heard: Option<Heard>,
+}
+
+/// The track heard, when it is the file shown.
+#[derive(Clone, Copy)]
+struct Heard {
+    ms: u64,
+    /// Playing, not paused: the line moves.
+    playing: bool,
 }
 
 /// The picture as last made: its texture, pixels and the grid's revision.
@@ -111,6 +123,14 @@ impl SpectrumWindow {
         if let Some(job) = self.job.take_if(|j| !j.grid().done) {
             job.cancel();
         }
+    }
+
+    /// The track heard (its path, where it is, whether it plays): the line
+    /// of the position is drawn when it is this window's file.
+    pub fn set_heard(&mut self, heard: Option<(&Path, u64, bool)>) {
+        self.heard = heard
+            .filter(|&(path, ..)| self.open && path == self.path)
+            .map(|(_, ms, playing)| Heard { ms, playing });
     }
 
     /// The window, for the save dialog to be owned by.
@@ -331,6 +351,15 @@ impl SpectrumWindow {
         }
         let grid = job.grid();
         scales(&painter, plot, &grid);
+        if let Some(heard) = self.heard.filter(|_| grid.seconds > 0.0) {
+            position_line(&painter, plot, heard.ms as f64 / 1000.0 / grid.seconds);
+            if heard.playing {
+                // Again when the line has moved by a pixel.
+                let pixels = f64::from(plot.width() * ctx.pixels_per_point()).max(1.0);
+                let every = (grid.seconds / pixels).clamp(1.0 / 60.0, 0.5);
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));
+            }
+        }
         if let Some(at) = ui.ctx().pointer_hover_pos().filter(|p| plot.contains(*p)) {
             readout(&painter, plot, at, &grid);
         }
@@ -714,6 +743,30 @@ fn scales(painter: &egui::Painter, plot: Rect, grid: &Grid) {
     }
 }
 
+/// The line where the track heard is, `across` of the picture's width
+/// from its left: white on a dark edge, seen on any colour, with a small
+/// triangle at its top and bottom.
+fn position_line(painter: &egui::Painter, plot: Rect, across: f64) {
+    let x = plot.left() + across.clamp(0.0, 1.0) as f32 * plot.width();
+    painter.vline(
+        x,
+        plot.y_range(),
+        egui::Stroke::new(3.5, Color32::from_black_alpha(120)),
+    );
+    painter.vline(x, plot.y_range(), egui::Stroke::new(1.5, Color32::WHITE));
+    let (top, bottom) = (plot.top(), plot.bottom());
+    for points in [
+        vec![pos2(x - 5.0, top), pos2(x + 5.0, top), pos2(x, top + 6.0)],
+        vec![pos2(x, bottom - 6.0), pos2(x + 5.0, bottom), pos2(x - 5.0, bottom)],
+    ] {
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            Color32::WHITE,
+            egui::Stroke::new(1.0, Color32::from_black_alpha(120)),
+        ));
+    }
+}
+
 /// A cross over the picture at `at` and a label with the time, the
 /// frequency and the level there.
 fn readout(painter: &egui::Painter, plot: Rect, at: egui::Pos2, grid: &Grid) {
@@ -789,6 +842,22 @@ mod tests {
         assert_eq!(image.pixels[10], Color32::WHITE);
         assert_eq!(image.pixels[49 * 100 + 10], Color32::BLACK);
         assert_eq!(image.pixels[80], Color32::BLACK);
+    }
+
+    #[test]
+    fn the_position_is_marked_only_for_the_file_shown() {
+        let mut window = SpectrumWindow::default();
+        let shown = Path::new("C:/Music/a.mp3");
+        window.set_heard(Some((shown, 1000, true)));
+        assert!(window.heard.is_none(), "closed");
+        window.open = true;
+        window.path = shown.to_path_buf();
+        window.set_heard(Some((Path::new("C:/Music/b.mp3"), 1000, true)));
+        assert!(window.heard.is_none(), "another file");
+        window.set_heard(Some((shown, 1500, false)));
+        assert!(window.heard.is_some_and(|h| h.ms == 1500 && !h.playing));
+        window.set_heard(None);
+        assert!(window.heard.is_none(), "nothing heard");
     }
 
     #[test]

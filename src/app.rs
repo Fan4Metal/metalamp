@@ -3052,6 +3052,13 @@ impl eframe::App for App {
             ape: self.settings.ape,
         };
         self.file_info.set_library(&self.library);
+        self.file_info.set_heard(self.player.playing_path().map(|path| {
+            (
+                path.as_path(),
+                self.player.position_ms(),
+                self.player.status == crate::player::Status::Playing,
+            )
+        }));
         if self.file_info.show(&ctx, self.hwnd, &self.settings.keys) {
             // The files written: their tags read again.
             self.rescan();

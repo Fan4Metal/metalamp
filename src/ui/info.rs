@@ -1287,6 +1287,12 @@ impl InfoView {
         self.spectrum.save_to(path);
     }
 
+    /// The track heard, where it is and whether it plays, for the
+    /// spectrum's line of the position (each frame, before `show`).
+    pub fn set_heard(&mut self, heard: Option<(&Path, u64, bool)>) {
+        self.spectrum.set_heard(heard);
+    }
+
     /// The text file chosen in the dialog `pick_lyrics` asked for.
     pub fn lyrics_from(&mut self, path: PathBuf) {
         self.lyrics_file = Some(path);
