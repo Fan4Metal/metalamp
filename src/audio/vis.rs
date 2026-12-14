@@ -1,6 +1,6 @@
 //! The tap for the visualization: a copy of the samples written to the
 //! device, mixed to mono, by their frame index, with the difference of the
-//! first two channels (the side, for the goniometer), and the device's
+//! first two channels (the side, for the stereo displays), and the device's
 //! clock, so
 //! the UI can take the samples heard at this moment (the device plays
 //! what was written up to half a second ago).

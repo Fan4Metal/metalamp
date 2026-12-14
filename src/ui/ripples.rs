@@ -12,7 +12,7 @@
 use std::f32::consts::TAU;
 
 use egui::epaint::PathStroke;
-use egui::{Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use super::beat::{Beat, Onsets, Rng, glow};
 use crate::palette;
@@ -29,28 +29,24 @@ const NEAREST: f32 = 0.9;
 const FARTHEST: f32 = 0.3;
 /// A drop's rings run `SPEED_BASS` to `SPEED_TREBLE` points a second,
 /// `WAVE_BASS` to `WAVE_TREBLE` points apart, and fade in `LIFE_BASS`
-/// to `LIFE_TREBLE` seconds (a third of their light left at that age).
+/// to `LIFE_TREBLE` seconds.
 const SPEED_BASS: f32 = 55.0;
 const SPEED_TREBLE: f32 = 80.0;
 const WAVE_BASS: f32 = 15.0;
 const WAVE_TREBLE: f32 = 6.0;
-const LIFE_BASS: f32 = 2.2;
-const LIFE_TREBLE: f32 = 0.8;
-/// The crests of a drop.
-const CRESTS: usize = 3;
-/// A beat's wave: from `GREAT_FROM` heights under the top (under the
-/// near shore), `GREAT_SPEED` points a second, its crests `GREAT_WAVE`
-/// apart, fading in `GREAT_LIFE`.
-const GREAT_FROM: f32 = 1.35;
-const GREAT_SPEED: f32 = 280.0;
-const GREAT_WAVE: f32 = 24.0;
-const GREAT_LIFE: f32 = 1.2;
+const LIFE_BASS: f32 = 1.85;
+const LIFE_TREBLE: f32 = 0.85;
+/// The beat's single crest starts just below the near shore. At the
+/// reference height it reaches the visible water in the first 20 ms.
+const GREAT_FROM: f32 = 1.025;
+const GREAT_SPEED: f32 = 440.0;
+const GREAT_LIFE: f32 = 0.84;
 /// A splash stands `SPLASH` points high at full strength and falls in
 /// `SPLASH_S`.
 const SPLASH: f32 = 9.0;
 const SPLASH_S: f32 = 0.28;
-/// At most `MOST` drops at once (the oldest go).
-const MOST: usize = 48;
+/// Leave a splash room to open before another lands next to it.
+const SEPARATION_S: f32 = 0.16;
 /// The surface's streaks.
 const STREAKS: usize = 7;
 
@@ -89,7 +85,7 @@ impl Drop {
     /// and over, where crests add up).
     fn crest(&self, k: usize) -> (f32, f32) {
         let (speed, wave) = if self.great {
-            (GREAT_SPEED, GREAT_WAVE)
+            (GREAT_SPEED, 0.0)
         } else {
             (
                 lerp(SPEED_BASS, SPEED_TREBLE, self.place),
@@ -101,16 +97,16 @@ impl Drop {
         if r <= 0.5 {
             return (r, 0.0);
         }
-        let light = self.strength
-            * (-self.age / self.life()).exp()
-            * (1.0 - 0.3 * k as f32)
-            * (1.0 + r / 40.0).powf(-0.5)
+        let fade = (1.0 - self.age / self.life()).max(0.0);
+        let light = self.strength.sqrt()
+            * fade
+            * (1.0 - 0.28 * k as f32)
             * (r / 3.0).min(1.0);
         (r, light)
     }
 
     fn gone(&self) -> bool {
-        self.age > self.life() * 3.0
+        self.age >= self.life()
     }
 }
 
@@ -147,7 +143,7 @@ impl Ripples {
     /// seconds of sound heard since the frame before (0: paused, all
     /// stands); `None`: nothing is heard, and the rings run out for `dt`
     /// seconds.
-    pub fn feed(&mut self, heard: Option<(&[f32], f32)>, dt: f32) {
+    pub fn feed(&mut self, heard: Option<(&[f32], f32)>, dt: f32, width: f32) {
         let (levels, seconds) = match heard {
             Some((levels, seconds)) => {
                 if seconds <= 0.0 {
@@ -164,25 +160,34 @@ impl Ripples {
             d.age += seconds;
         }
         self.drops.retain(|d| !d.gone());
-        let starts = self.onsets.feed(levels, BANDS, seconds);
-        for (band, &strength) in starts.iter().enumerate() {
-            if strength > 0.0 {
-                let place = band as f32 / (BANDS - 1) as f32;
-                let x = (band as f32 + 0.5 + self.rng.between(-0.35, 0.35)) / BANDS as f32;
-                let y = self.rng.between(FARTHEST, NEAREST);
-                self.add(Drop {
-                    x,
-                    y,
-                    place,
-                    strength,
-                    age: 0.0,
-                    great: false,
-                });
+        let mut starts = self.onsets.feed(levels, BANDS, seconds);
+        // A drum often lights many adjacent bands over several frames.
+        // Pick the strongest starts first, sharing space in a narrow bar.
+        let gap = (68.0 / width.max(1.0)).clamp(0.13, 0.42);
+        let limit = ((width / 30.0) as usize).clamp(6, 24);
+        while let Some((band, &strength)) = starts.iter().enumerate()
+            .filter(|(_, s)| **s > 0.0)
+            .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0)))
+        {
+            starts[band] = 0.0;
+            let place = band as f32 / (BANDS - 1) as f32;
+            if self.drops.iter().any(|d| !d.great && d.age < SEPARATION_S
+                && (d.place - place).abs() < gap) {
+                continue;
             }
+            if self.drops.iter().filter(|d| !d.great).count() >= limit
+                && let Some((i, _)) = self.drops.iter().enumerate().filter(|(_, d)| !d.great)
+                    .max_by(|(_, a), (_, b)| (a.age / a.life()).total_cmp(&(b.age / b.life())))
+            {
+                self.drops.remove(i);
+            }
+            let x = 0.055 + 0.89 * place + self.rng.between(-0.02, 0.02);
+            let y = self.rng.between(FARTHEST, NEAREST);
+            self.drops.push(Drop { x, y, place, strength, age: 0.0, great: false });
         }
         if let Some(strength) = self.beat.feed(levels, seconds) {
             let x = self.rng.between(0.35, 0.65);
-            self.add(Drop {
+            self.drops.push(Drop {
                 x,
                 y: GREAT_FROM,
                 place: 0.0,
@@ -194,13 +199,6 @@ impl Ripples {
         if levels.is_none() && self.drops.is_empty() {
             *self = Ripples::new();
         }
-    }
-
-    fn add(&mut self, drop: Drop) {
-        if self.drops.len() >= MOST {
-            self.drops.remove(0);
-        }
-        self.drops.push(drop);
     }
 
     /// Something still shows: keep repainting.
@@ -244,12 +242,16 @@ impl Ripples {
             painter.add(Shape::line(points, Stroke::new(1.0, colour)));
         }
 
+        let mut splashes = Mesh::default();
+        let scale = (h / 88.0).min(w / 360.0).clamp(0.38, 1.3);
         let mut order: Vec<&Drop> = self.drops.iter().collect();
         order.sort_by(|a, b| a.y.total_cmp(&b.y));
         for d in order {
             let centre = pos2(rect.left() + d.x * w, rect.top() + d.y * h);
-            for k in 0..CRESTS {
-                let (r, light) = d.crest(k);
+            let crests = if d.great || (w < 300.0 && d.place > 0.5) { 1 } else { 2 };
+            for k in 0..crests {
+                let (radius, light) = d.crest(k);
+                let r = radius * scale;
                 if light < 0.015 {
                     continue;
                 }
@@ -264,10 +266,11 @@ impl Ripples {
                         )
                 };
                 let width = if d.great {
-                    2.2
+                    1.2 + 0.8 * scale
                 } else {
-                    1.0 + 0.7 * light.min(1.0)
+                    0.85 + 0.7 * light * scale
                 };
+                let light = (1.2 * light).min(1.0);
                 let points = ellipse(centre, r, r * SQUASH);
                 if dark {
                     painter.add(Shape::closed_line(
@@ -277,19 +280,19 @@ impl Ripples {
                     // Added to what is under it: crossing crests brighten.
                     painter.add(Shape::closed_line(
                         points,
-                        Stroke::new(width, glow(colour, (0.35 + light).min(1.0), true)),
+                        Stroke::new(width, glow(colour, light, true)),
                     ));
                 } else {
                     painter.add(Shape::closed_line(
                         points,
-                        Stroke::new(width, colour.gamma_multiply((0.25 + light).min(1.0))),
+                        Stroke::new(width, colour.gamma_multiply(light)),
                     ));
                 }
             }
             // The splash: a drop jumping up where it fell.
             if !d.great && d.age < SPLASH_S {
                 let t = d.age / SPLASH_S;
-                let tall = SPLASH * d.strength * d.scale() * (1.0 - t) * (t * 4.0).min(1.0);
+                let tall = SPLASH * scale * d.strength * d.scale() * (1.0 - t) * (t * 4.0).min(1.0);
                 let spark = colours.peak(d.place);
                 let light = 1.0 - t;
                 painter.line_segment(
@@ -298,18 +301,17 @@ impl Ripples {
                 );
                 painter.circle_filled(
                     centre - vec2(0.0, tall),
-                    1.3 + d.strength,
+                    (1.3 + d.strength) * scale.sqrt(),
                     spark.gamma_multiply(light),
                 );
                 if dark {
-                    painter.circle_filled(
-                        centre,
-                        4.0 + 6.0 * d.strength * (1.0 - t),
-                        glow(spark, 0.3 * light, true),
-                    );
+                    let r = (5.0 + 7.0 * d.strength * (1.0 - t)) * scale;
+                    super::beat::ellipse(&mut splashes, centre, vec2(r, r * 0.7),
+                        glow(colours.at(1.0, d.place), 0.6 * light, true));
                 }
             }
         }
+        painter.add(splashes);
     }
 }
 
@@ -342,40 +344,58 @@ mod tests {
     fn a_note_drops_where_its_band_lies() {
         let mut r = Ripples::new();
         for _ in 0..20 {
-            r.feed(Some((&quiet(), 0.02)), 0.02);
+            r.feed(Some((&quiet(), 0.02)), 0.02, 760.0);
         }
         assert!(r.drops.is_empty());
         let mut notes = quiet();
         // Above the bands a beat listens to.
         notes[3] = 0.9;
         notes[BANDS - 2] = 0.9;
-        r.feed(Some((&notes, 0.02)), 0.02);
+        r.feed(Some((&notes, 0.02)), 0.02, 760.0);
         assert_eq!(r.drops.len(), 2);
         let (bass, treble) = (r.drops[0], r.drops[1]);
         assert!(bass.x < 0.25 && treble.x > 0.8);
         assert!((FARTHEST..=NEAREST).contains(&bass.y));
         // The bass's rings spread wider and live longer.
-        r.feed(Some((&notes, 0.5)), 0.5);
+        r.feed(Some((&notes, 0.5)), 0.5, 760.0);
         let gap = |d: &Drop| (d.crest(0).0 - d.crest(1).0) / d.scale();
         assert!(gap(&r.drops[0]) > gap(&r.drops[1]));
         assert!(r.drops[0].life() > r.drops[1].life());
         // Held: no more drops; paused: all stands.
         assert_eq!(r.drops.len(), 2);
         let age = r.drops[0].age;
-        r.feed(Some((&notes, 0.0)), 0.5);
+        r.feed(Some((&notes, 0.0)), 0.5, 760.0);
         assert_eq!(r.drops[0].age, age);
+    }
+
+    #[test]
+    fn compact_pond_separates_and_limits_simultaneous_drops() {
+        let mut r = Ripples::new();
+        for _ in 0..8 {
+            for _ in 0..10 {
+                r.feed(Some((&quiet(), 0.02)), 0.02, 164.0);
+            }
+            r.feed(Some((&[1.0; BANDS], 0.02)), 0.02, 164.0);
+            let fresh: Vec<_> = r.drops.iter().filter(|d| !d.great && d.age == 0.0).collect();
+            assert!((1..=3).contains(&fresh.len()));
+            assert!(fresh.windows(2).all(|p| (p[0].place - p[1].place).abs() >= 0.4));
+            assert!(r.drops.iter().filter(|d| !d.great).count() <= 6);
+        }
     }
 
     #[test]
     fn a_beat_sends_a_great_wave() {
         let mut r = Ripples::new();
         for _ in 0..30 {
-            r.feed(Some((&[0.1; BANDS], 0.02)), 0.02);
+            r.feed(Some((&[0.1; BANDS], 0.02)), 0.02, 760.0);
         }
         let mut kick = vec![0.3; BANDS];
         kick[..3].fill(0.95);
-        r.feed(Some((&kick, 0.02)), 0.02);
-        assert!(r.drops.iter().any(|d| d.great));
+        r.feed(Some((&kick, 0.02)), 0.02, 760.0);
+        r.feed(Some((&kick, 0.02)), 0.02, 760.0);
+        let wave = r.drops.iter().find(|d| d.great).unwrap();
+        let (radius, light) = wave.crest(0);
+        assert!(radius * SQUASH > (wave.y - 1.0) * 88.0 && light > 0.5);
     }
 
     #[test]
@@ -399,11 +419,11 @@ mod tests {
     #[test]
     fn stopped_the_rings_run_out_and_the_pond_goes() {
         let mut r = Ripples::new();
-        r.feed(Some((&quiet(), 0.02)), 0.02);
-        r.feed(Some((&[1.0; BANDS], 0.02)), 0.02);
+        r.feed(Some((&quiet(), 0.02)), 0.02, 760.0);
+        r.feed(Some((&[1.0; BANDS], 0.02)), 0.02, 760.0);
         assert!(!r.drops.is_empty());
         for _ in 0..200 {
-            r.feed(None, 0.05);
+            r.feed(None, 0.05, 760.0);
         }
         assert!(!r.active());
     }

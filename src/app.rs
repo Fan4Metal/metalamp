@@ -41,7 +41,7 @@ pub struct App {
     /// The player bar's visualization and the samples it is fed.
     visual: crate::ui::visual::Visualizer,
     heard: Vec<f32>,
-    /// Their side, for the goniometer.
+    /// Their side, for the stereo displays.
     heard_side: Vec<f32>,
     /// The cover of what plays into the external input (`sessions.rs`):
     /// the session's revision it was made for, the texture, its colours.
@@ -1056,10 +1056,12 @@ impl App {
         let mut heard = std::mem::take(&mut self.heard);
         let mut side = std::mem::take(&mut self.heard_side);
         let visual = self.settings.visual_shown();
-        // The side only for the goniometer and the vortex.
+        // Only the stereo displays need the side.
         let at = if matches!(
             visual,
-            crate::settings::Visual::Goniometer | crate::settings::Visual::Vortex
+            crate::settings::Visual::Goniometer
+                | crate::settings::Visual::Vortex
+                | crate::settings::Visual::Mirror
         ) {
             self.player
                 .heard_stereo(crate::ui::visual::FETCH, &mut heard, &mut side)

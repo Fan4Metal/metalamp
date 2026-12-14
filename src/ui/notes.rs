@@ -8,7 +8,6 @@
 //! notes sound, not how loud), and nothing under `CHROMA_GATE_DB`.
 
 use std::f32::consts::PI;
-use std::time::Instant;
 
 /// The window: 8192 frames, 186 ms at 44.1 kHz.
 pub const N: usize = 8192;
@@ -29,10 +28,10 @@ const TILT_REF_HZ: f32 = 500.0;
 /// loudest class's level under which it is taken for silence.
 const CHROMA_RANGE_DB: f32 = 12.0;
 const CHROMA_GATE_DB: f32 = -60.0;
-/// A key's level falls the whole way in this many seconds; a class's
-/// slower, so a chord stays readable between its strokes.
+/// A class falls faster than a piano key so repeated notes leave
+/// separate marks in the history.
 const FALL_S: f32 = 0.45;
-const CHROMA_FALL_S: f32 = 0.7;
+const CHROMA_FALL_S: f32 = 0.18;
 
 /// The pitch classes' names, C first.
 pub const NAMES: [&str; 12] = [
@@ -53,7 +52,6 @@ pub struct Notes {
     pub keys: Vec<f32>,
     /// Each pitch class's level, C first, 0 to 1.
     pub chroma: [f32; 12],
-    last: Instant,
 }
 
 impl Default for Notes {
@@ -80,16 +78,12 @@ impl Notes {
             im: vec![0.0; N],
             keys: vec![0.0; usize::from(HIGHEST - LOWEST) + 1],
             chroma: [0.0; 12],
-            last: Instant::now(),
         }
     }
 
     /// Moves the levels on with the samples heard now (`N` of them at
     /// `rate`; `None`: silence): up at once, down at their speed.
-    pub fn feed(&mut self, samples: Option<&[f32]>, rate: u32) {
-        let now = Instant::now();
-        let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
-        self.last = now;
+    pub fn feed(&mut self, samples: Option<&[f32]>, rate: u32, dt: f32) {
         let (keys, chroma) = match samples {
             Some(s) if s.len() == N && rate > 0 => self.measure(s, rate),
             _ => (vec![0.0; self.keys.len()], [0.0; 12]),
@@ -190,7 +184,7 @@ mod tests {
     fn an_a_lights_its_key_and_its_class() {
         let mut notes = Notes::new();
         let rate = 44100;
-        notes.feed(Some(&tone(&[440.0], rate)), rate);
+        notes.feed(Some(&tone(&[440.0], rate)), rate, 0.02);
         let (loudest, _) = notes
             .keys
             .iter()
@@ -221,6 +215,7 @@ mod tests {
         notes.feed(
             Some(&tone(&[frequency(60), frequency(64), frequency(67)], rate)),
             rate,
+            0.02,
         );
         for c in [0, 4, 7] {
             assert!(notes.chroma[c] > 0.8, "{} at {}", NAMES[c], notes.chroma[c]);
@@ -233,13 +228,12 @@ mod tests {
     #[test]
     fn silence_shows_nothing_and_levels_fall() {
         let mut notes = Notes::new();
-        notes.feed(Some(&vec![0.0; N]), 44100);
+        notes.feed(Some(&vec![0.0; N]), 44100, 0.02);
         assert!(!notes.active());
-        notes.feed(Some(&tone(&[1000.0], 44100)), 44100);
+        notes.feed(Some(&tone(&[1000.0], 44100)), 44100, 0.02);
         assert!(notes.active());
-        notes.last = Instant::now() - std::time::Duration::from_millis(100);
         let before = notes.chroma;
-        notes.feed(None, 0);
+        notes.feed(None, 0, 0.1);
         assert!(notes.chroma.iter().zip(before).all(|(&a, b)| a <= b));
         assert!(notes.active());
         assert!(is_black(1) && !is_black(4) && frequency(69) == 440.0);

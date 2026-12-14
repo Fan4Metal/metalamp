@@ -617,7 +617,7 @@ impl Player {
     }
 
     /// As `heard_samples`, with their side (half the left less the right)
-    /// into `side`, for the goniometer.
+    /// into `side`, for the stereo displays.
     pub fn heard_stereo(
         &self,
         n: usize,

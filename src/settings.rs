@@ -841,7 +841,7 @@ pub enum Visual {
     Led,
     /// The spectrum as a smooth line, filled under it.
     Curve,
-    /// The spectrum's bars up and down from the middle line.
+    /// The left spectrum above the middle line and the right below.
     Mirror,
     /// The spectra of the last moments as lines one behind the other.
     Ridges,
@@ -877,6 +877,8 @@ pub enum Visual {
     /// A pond, drops falling on it as notes start (the bass on the left),
     /// their rings crossing; a great wave on the beats.
     Ripples,
+    /// Grains gather along the nodes of a vibrating plate.
+    Sand,
     /// Three ribbons of light (the bass, the middle, the treble) winding
     /// across, turning, swelling with their bands, bent by the beats.
     Ribbons,
@@ -902,7 +904,7 @@ pub enum Visual {
 
 impl Visual {
     /// As the display's menu and the settings list them, "none" last.
-    pub const ALL: [Visual; 25] = [
+    pub const ALL: [Visual; 26] = [
         Visual::Spectrum,
         Visual::Led,
         Visual::Curve,
@@ -919,6 +921,7 @@ impl Visual {
         Visual::Aurora,
         Visual::Cloth,
         Visual::Ripples,
+        Visual::Sand,
         Visual::Ribbons,
         Visual::Waveform,
         Visual::Scope,
@@ -948,6 +951,7 @@ impl Visual {
             Visual::Aurora => tr!("Aurora", "Северное сияние"),
             Visual::Cloth => tr!("Cloth", "Полотно"),
             Visual::Ripples => tr!("Ripples", "Рябь"),
+            Visual::Sand => tr!("Sound sand", "Звуковой песок"),
             Visual::Ribbons => tr!("Ribbons", "Ленты"),
             Visual::Waveform => tr!("Waveform", "Волна"),
             Visual::Scope => tr!("Oscilloscope", "Осциллограф"),
@@ -1537,6 +1541,7 @@ mod tests {
             (Visual::Aurora, "aurora"),
             (Visual::Cloth, "cloth"),
             (Visual::Ripples, "ripples"),
+            (Visual::Sand, "sand"),
             (Visual::Ribbons, "ribbons"),
             (Visual::Goniometer, "goniometer"),
             (Visual::Strings, "strings"),

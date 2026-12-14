@@ -610,6 +610,15 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xe0f0ff, 0xe0fffb, 0xf2e8ff],
             by_level: false,
         },
+        // A vibrating plate, from copper at the ends to gold in the centre.
+        Visual::Sand => Scheme {
+            rows: &[
+                (0.0, &[0x692416, 0x754508, 0x692416]),
+                (1.0, &[0xff854e, 0xffdc84, 0xff854e]),
+            ],
+            peak: &[0xffecd4, 0xfff9df, 0xffecd4],
+            by_level: false,
+        },
         // Silk ribbons: crimson for the bass, gold, cyan for the treble.
         Visual::Ribbons => Scheme {
             rows: &[
@@ -665,11 +674,11 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffffff],
             by_level: false,
         },
-        // A concert harp: gold on the bass, ivory, silver-blue on the treble.
+        // The harp: copper and gold to aquamarine and violet.
         Visual::Harp => Scheme {
             rows: &[
-                (0.0, &[0x5a3a0a, 0x4a4030, 0x22364e]),
-                (1.0, &[0xffc04a, 0xfff0c8, 0x8fd2ff]),
+                (0.0, &[0x6a2e10, 0x705020, 0x165552, 0x3c3068]),
+                (1.0, &[0xff8445, 0xffdb77, 0x52f6de, 0xbc92ff]),
             ],
             peak: &[0xfff4d8, 0xffffff, 0xe6f6ff],
             by_level: false,

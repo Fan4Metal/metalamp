@@ -1,8 +1,8 @@
 //! The player bar's display: one of the visualizations (`Visual`, a
 //! setting), chosen by the right button on it, the next one by a click.
 //! All of them are fed the samples heard at this moment (`audio::vis::Tap`,
-//! mono): the spectrum analyzer (`spectrum`) painted as bars, as LED
-//! segments, as a smooth curve or mirrored about the middle line; ridges
+//! mid and, for stereo displays, side): the spectrum analyzer (`spectrum`)
+//! as bars, LEDs, a curve or left and right about the middle line; ridges
 //! (the analyzer's levels across the display every
 //! 50 ms, the newest line in front at the bottom and the older ones
 //! behind it, higher, narrower and fainter, each hiding what is behind
@@ -19,7 +19,7 @@
 //! (`vortex`, a picture with feedback as MilkDrop's), strata (`strata`:
 //! a string per band held at a nut on the left, the levels running right
 //! along them as vibrating swells, plucked by the beats), and
-//! the notes (`notes`): the twelve pitch classes as bars (a chromagram)
+//! the notes (`notes`): the twelve pitch classes as trails (a chromagram)
 //! or a piano's keys lit by their notes with a bar over each. The
 //! waveform, the ridges, the strata and the spectrogram count the frames
 //! heard since the frame before (the tap's `end`), so they roll with the
@@ -51,6 +51,7 @@ use crate::ui::lightning::{self, Lightning};
 use crate::ui::notes::{self, Notes};
 use crate::ui::ribbons::{self, Ribbons};
 use crate::ui::ripples::{self, Ripples};
+use crate::ui::sand::{self, Sand};
 use crate::ui::scope::Scope;
 use crate::ui::fireworks::{self, Fireworks};
 use crate::ui::spectrum::{self, Analyzer};
@@ -87,7 +88,10 @@ const GRAM_PITCH: f32 = 2.0;
 /// The spectrogram's colours: a level's place among the ground, the
 /// analyzer's foot, its top and its peaks.
 const GRAM_STOPS: [f32; 4] = [0.0, 0.4, 0.75, 1.0];
-const GRAM_CONTRAST: f32 = 1.8;
+const GRAM_CONTRAST: f32 = 1.62;
+/// The last 3.2 seconds of notes stream up from their names.
+const NOTE_STEP: f32 = 0.04;
+const NOTE_ROWS: usize = 80;
 /// The spectrogram's live spectrum on the right (the bands now, as bars
 /// from the history's edge, which it flows out of): its share of the
 /// width (within `GRAM_EMITTER`), rows a bar (one of them a gap), the
@@ -133,6 +137,7 @@ const PIANO_LIGHT_SPAN: f32 = 0.4;
 pub struct Visualizer {
     analyzer: Analyzer,
     notes: Notes,
+    chroma: VecDeque<[f32; 12]>,
     lightning: Lightning,
     synthwave: Synthwave,
     vortex: Vortex,
@@ -142,6 +147,7 @@ pub struct Visualizer {
     aurora: Aurora,
     cloth: Cloth,
     ripples: Ripples,
+    sand: Sand,
     ribbons: Ribbons,
     goniometer: Goniometer,
     strings: Strings,
@@ -196,6 +202,7 @@ impl Visualizer {
         Visualizer {
             analyzer: Analyzer::new(),
             notes: Notes::new(),
+            chroma: VecDeque::new(),
             lightning: Lightning::new(),
             synthwave: Synthwave::new(),
             vortex: Vortex::new(),
@@ -205,6 +212,7 @@ impl Visualizer {
             aurora: Aurora::new(),
             cloth: Cloth::new(),
             ripples: Ripples::new(),
+            sand: Sand::default(),
             ribbons: Ribbons::new(),
             goniometer: Goniometer::new(),
             strings: Strings::new(),
@@ -233,9 +241,8 @@ impl Visualizer {
     }
 
     /// Moves `visual` on with the `FETCH` frames heard now (`None`:
-    /// nothing is heard) and, for the goniometer and the vortex, their
-    /// side, for a
-    /// display of `size` (`None`: none shown).
+    /// nothing is heard) and, for the stereo displays, their side,
+    /// for a display of `size` (`None`: none shown).
     pub fn feed(
         &mut self,
         visual: Visual,
@@ -268,8 +275,16 @@ impl Visualizer {
             return;
         };
         let rate = heard.map_or(0, |(_, h)| h.rate);
+        let elapsed = if rate == 0 { dt } else { new as f32 / rate as f32 };
         match visual {
-            Visual::Spectrum | Visual::Led | Visual::Curve | Visual::Mirror => {
+            Visual::Mirror => {
+                let mid = heard.map(|(s, _)| &s[s.len() - spectrum::N..]);
+                let side = side.filter(|d| heard.is_some_and(|(s, _)| d.len() == s.len()))
+                    .map(|d| &d[d.len() - spectrum::N..]);
+                let bands = Analyzer::bands_for(size.x, spectrum::BAR_PITCH);
+                self.analyzer.feed_mirror(mid, side, rate, bands, elapsed);
+            }
+            Visual::Spectrum | Visual::Led | Visual::Curve => {
                 let window = heard.map(|(s, _)| &s[s.len() - spectrum::N..]);
                 let bands = match visual {
                     Visual::Led => Analyzer::bands_for(size.x, spectrum::LED_PITCH),
@@ -312,11 +327,33 @@ impl Visualizer {
                 });
                 self.vortex.feed(heard, new > 0, dt_heard, size);
             }
-            Visual::Chroma | Visual::Piano | Visual::Strings => {
+            Visual::Chroma | Visual::Piano | Visual::Strings | Visual::Sand => {
                 let window = heard
                     .filter(|(s, _)| s.len() >= notes::N)
                     .map(|(s, _)| &s[s.len() - notes::N..]);
-                self.notes.feed(window, rate);
+                self.notes.feed(window, rate, elapsed);
+                if visual == Visual::Sand {
+                    let levels = heard.map(|(s, h)| {
+                        self.analyzer.levels(&s[s.len() - spectrum::N..], h.rate, sand::BANDS)
+                    });
+                    let sound = levels.as_deref().map(|l| (l, &self.notes.chroma));
+                    self.sand.feed(sound, elapsed, size);
+                }
+                if visual == Visual::Chroma {
+                    let shown = heard.is_some() || self.notes.active()
+                        || self.chroma.iter().flatten().any(|&v| v > 0.0);
+                    match self.due(rate, new, NOTE_STEP, dt, shown) {
+                        Some(due) => {
+                            for _ in 0..due.min(NOTE_ROWS) {
+                                if self.chroma.len() == NOTE_ROWS {
+                                    self.chroma.pop_front();
+                                }
+                                self.chroma.push_back(self.notes.chroma);
+                            }
+                        }
+                        None => self.chroma.clear(),
+                    }
+                }
                 if visual == Visual::Strings {
                     self.strings
                         .feed(&self.notes.keys, heard.is_none() || new > 0, dt_heard, size.x);
@@ -418,7 +455,7 @@ impl Visualizer {
                     (levels, new as f32 / h.rate as f32)
                 });
                 let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
-                self.ripples.feed(heard, dt);
+                self.ripples.feed(heard, dt, size.x);
             }
             Visual::Cloth => {
                 let levels = heard.map(|(s, h)| {
@@ -555,7 +592,8 @@ impl Visualizer {
             Visual::Vortex => self.vortex.active(),
             Visual::Ridges => !self.ridges.is_empty(),
             Visual::Strata => self.strata.active(),
-            Visual::Chroma | Visual::Piano => self.notes.active(),
+            Visual::Chroma => self.notes.active() || !self.chroma.is_empty(),
+            Visual::Piano => self.notes.active(),
             Visual::Strings => self.strings.active(),
             Visual::Harp => self.harp.active(),
             Visual::Fire => self.fire.active(),
@@ -564,6 +602,7 @@ impl Visualizer {
             Visual::Aurora => self.aurora.active(),
             Visual::Cloth => self.cloth.active(),
             Visual::Ripples => self.ripples.active(),
+            Visual::Sand => self.sand.active(),
             Visual::Ribbons => self.ribbons.active(),
             Visual::Goniometer => self.goniometer.active(),
             Visual::Waveform => self.waveform.active(),
@@ -591,6 +630,7 @@ impl Visualizer {
             Visual::Aurora => self.aurora.paint(painter, rect),
             Visual::Cloth => self.cloth.paint(painter, rect),
             Visual::Ripples => self.ripples.paint(painter, rect),
+            Visual::Sand => self.sand.paint(painter, rect),
             Visual::Ribbons => self.ribbons.paint(painter, rect),
             Visual::Goniometer => self.goniometer.paint(painter, rect),
             Visual::Strings => self.strings.paint(painter, rect),
@@ -691,61 +731,73 @@ impl Visualizer {
         }
     }
 
-    /// The twelve pitch classes as bars, C on the left, each named under
-    /// it, the loudest one's name bright.
+    /// Each pitch leaves a trail above its name. Width and brightness
+    /// show its strength, length shows how long it has been sounding.
     fn paint_chroma(&self, painter: &Painter, rect: Rect) {
-        let labels = rect.height() >= 40.0;
-        let font = FontId::proportional(10.5);
-        let label_h = if labels { 14.0 } else { 0.0 };
-        let floor = rect.bottom() - label_h;
-        let room = floor - rect.top() - 1.0;
+        if rect.width() < 24.0 || rect.height() < 8.0 {
+            return;
+        }
+        let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let pitch = rect.width() / 12.0;
-        let bar_w = (pitch * 0.62).clamp(2.0, 36.0);
+        let compact = pitch < 20.0 || rect.height() < 50.0;
+        let font = FontId::proportional(if compact { 9.5 } else { 12.0 });
+        let labels = pitch >= 12.5 && rect.height() >= 26.0;
+        let label_h = if labels { font.size + 3.0 } else { 0.0 };
+        let floor = rect.bottom() - label_h;
+        let room = floor - rect.top();
         let colours = palette::visual_for(Visual::Chroma);
-        let loudest = self
-            .notes
-            .chroma
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| **l > 0.0)
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .map(|(c, _)| c);
+        let half = (pitch * 0.38).min(23.0);
+        let moved = if self.end.is_some() { self.owed } else { self.idle };
         let mut mesh = Mesh::default();
         for (c, &level) in self.notes.chroma.iter().enumerate() {
             let x = rect.left() + pitch * (c as f32 + 0.5);
             let place = c as f32 / 11.0;
-            if level > 0.0 {
-                let top = floor - room * level;
-                let (tip, foot) = (colours.at(level, place), colours.at(0.0, place));
-                let i = mesh.vertices.len() as u32;
-                mesh.colored_vertex(pos2(x - bar_w / 2.0, top), tip);
-                mesh.colored_vertex(pos2(x + bar_w / 2.0, top), tip);
-                mesh.colored_vertex(pos2(x + bar_w / 2.0, floor), foot);
-                mesh.colored_vertex(pos2(x - bar_w / 2.0, floor), foot);
-                mesh.add_triangle(i, i + 1, i + 2);
-                mesh.add_triangle(i, i + 2, i + 3);
+            let colour = colours.at(1.0, place);
+            let width = |v: f32| half * v * (0.4 + 0.6 * v);
+            let mut last = None;
+            // A short triangular filter rounds the trail without
+            // delaying the leading edge of a fresh note.
+            let rows = std::iter::once((0.0, level)).chain(
+                self.chroma.iter().enumerate().rev().map(|(i, row)| {
+                    let newer = self.chroma.get(i + 1).map_or(level, |r| r[c]);
+                    let older = self.chroma[i.saturating_sub(1)][c];
+                    let age = (self.chroma.len() - 1 - i) as f32 + moved;
+                    (age / NOTE_ROWS as f32, 0.5 * row[c] + 0.25 * (older + newer))
+                })
+            );
+            for (age, v) in rows {
+                let w = width(v);
+                let y = floor - room * age;
+                let ink = colour.gamma_multiply((0.18 + 0.78 * v) * (1.0 - age));
+                if let Some((prev_y, prev_w, prev_ink)) = last
+                    && (w > 0.0 || prev_w > 0.0)
+                {
+                    let i = mesh.vertices.len() as u32;
+                    mesh.colored_vertex(pos2(x - prev_w, prev_y), prev_ink);
+                    mesh.colored_vertex(pos2(x + prev_w, prev_y), prev_ink);
+                    mesh.colored_vertex(pos2(x + w, y), ink);
+                    mesh.colored_vertex(pos2(x - w, y), ink);
+                    mesh.add_triangle(i, i + 1, i + 2);
+                    mesh.add_triangle(i, i + 2, i + 3);
+                }
+                last = Some((y, w, ink));
             }
-        }
-        painter.add(mesh);
-        if labels {
-            for (c, name) in notes::NAMES.iter().enumerate() {
-                let x = rect.left() + pitch * (c as f32 + 0.5);
-                let colour = if loudest == Some(c) {
-                    palette::text_bright()
-                } else if notes::is_black(c) {
-                    palette::text_weak().gamma_multiply(0.7)
-                } else {
-                    palette::text_weak()
-                };
+            // A bright edge and a coloured name mark the notes heard now.
+            let w = width(level).max(half * 0.16);
+            let ink = colour.lerp_to_gamma(colours.peak(place), 0.55 * level);
+            mesh.add_colored_rect(
+                Rect::from_min_max(pos2(x - w, floor - 1.0 - level), pos2(x + w, floor)),
+                ink.gamma_multiply(0.22 + 0.78 * level),
+            );
+            if labels {
+                let text = palette::text_weak().lerp_to_gamma(colour, level * level);
                 painter.text(
                     pos2(x, rect.bottom() - label_h / 2.0),
-                    Align2::CENTER_CENTER,
-                    *name,
-                    font.clone(),
-                    colour,
+                    Align2::CENTER_CENTER, notes::NAMES[c], font.clone(), text,
                 );
             }
         }
+        painter.add(mesh);
     }
 
     /// A piano's keys at the bottom, lit by their notes' levels, and a bar
@@ -1148,6 +1200,11 @@ pub(crate) mod tests {
     /// 20 s of a real file mixed to mono, and its rate (`METALAMP_SAMPLE`,
     /// from `METALAMP_FROM` s, 60 by default).
     pub(crate) fn real_file_mono() -> (Vec<f32>, u32) {
+        let (mid, _, rate) = real_file_stereo();
+        (mid, rate)
+    }
+
+    fn real_file_stereo() -> (Vec<f32>, Vec<f32>, u32) {
         use crate::audio::decoder::{Decoder, SECOND};
         let path = std::env::var_os("METALAMP_SAMPLE").expect("METALAMP_SAMPLE");
         let from: f32 = std::env::var("METALAMP_FROM")
@@ -1160,17 +1217,17 @@ pub(crate) mod tests {
         decoder.seek((from * SECOND as f32) as i64).unwrap();
         let (rate, channels) = (decoder.rate, usize::from(decoder.channels.max(1)));
         let mut mono = Vec::new();
+        let mut side = Vec::new();
         while mono.len() < rate as usize * 20 {
             let Some(block) = decoder.next().unwrap() else {
                 break;
             };
-            mono.extend(
-                block
-                    .chunks_exact(channels)
-                    .map(|f| f.iter().sum::<f32>() / channels as f32),
-            );
+            for f in block.chunks_exact(channels) {
+                mono.push(f.iter().sum::<f32>() / channels as f32);
+                side.push((f[0] - f.get(1).copied().unwrap_or(f[0])) / channels as f32);
+            }
         }
-        (mono, rate)
+        (mono, side, rate)
     }
 
     fn sine(f: f32, rate: u32, n: usize, offset: usize) -> Vec<f32> {
@@ -1216,6 +1273,9 @@ pub(crate) mod tests {
             Visual::Aurora,
             Visual::Cloth,
             Visual::Ripples,
+            Visual::Sand,
+            Visual::Chroma,
+            Visual::Mirror,
             Visual::Ribbons,
             Visual::Goniometer,
             Visual::Strings,
@@ -1256,12 +1316,14 @@ pub(crate) mod tests {
                 );
                 feed += t.elapsed();
                 let mut painted = Duration::ZERO;
-                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     let t = Instant::now();
                     v.paint(ui.painter(), rect);
                     painted = t.elapsed();
                 });
                 paint += painted;
+                // This benchmark ends at tessellation, without a GPU upload.
+                out.textures_delta.clear();
                 let t = Instant::now();
                 let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
                 tess += t.elapsed();
@@ -1469,6 +1531,28 @@ pub(crate) mod tests {
         assert!(v.gram_beat.kick > 0.0);
     }
 
+    #[test]
+    fn a_note_leaves_a_timed_trail_that_freezes_on_pause_and_clears_on_stop() {
+        let mut v = Visualizer::new();
+        let sound = sine(440.0, 48000, FETCH, 0);
+        let size = Some(Vec2::new(164.0, 36.0));
+        for i in 0..=200 {
+            let h = Heard { rate: 48000, end: FETCH as u64 + i * 960 };
+            v.feed(Visual::Chroma, Some((&sound, h)), None, size);
+        }
+        assert_eq!(v.chroma.len(), NOTE_ROWS);
+        assert!(v.chroma.iter().all(|row| row[9] == 1.0));
+        let before = v.chroma.clone();
+        let h = Heard { rate: 48000, end: v.end.unwrap() };
+        v.feed(Visual::Chroma, Some((&sound, h)), None, size);
+        assert_eq!(before, v.chroma);
+        for _ in 0..40 {
+            v.last = Instant::now() - std::time::Duration::from_millis(100);
+            v.feed(Visual::Chroma, None, None, size);
+        }
+        assert!(!v.active());
+    }
+
     /// A few bars of made-up music at 48 kHz, sample `i`: a kick on every
     /// beat (125 a minute), a snare on two and four, hi-hats on the eighths,
     /// a bass line and a chord changing every bar.
@@ -1623,13 +1707,18 @@ pub(crate) mod tests {
         palette::set(look);
         // METALAMP_SAMPLE=<file>: its sound (from METALAMP_FROM s) in place
         // of the made-up music.
-        let (sound, rate) = if std::env::var_os("METALAMP_SAMPLE").is_some() {
-            real_file_mono()
+        let (sound, side, rate) = if std::env::var_os("METALAMP_SAMPLE").is_some() {
+            real_file_stereo()
         } else {
-            ((0..FETCH + 960 * 300).map(music).collect(), 48_000)
+            let len = FETCH + 960 * 401;
+            ((0..len).map(music).collect(), vec![0.0; len], 48_000)
         };
         let step = rate as usize / 50;
-        let size = Vec2::new(760.0, 118.0);
+        let size = match std::env::var("METALAMP_DISPLAY").as_deref() {
+            Ok("narrow") => Vec2::new(164.0, 36.0),
+            Ok("full") => Vec2::new(760.0, 89.0),
+            _ => Vec2::new(760.0, 118.0),
+        };
         let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
         // METALAMP_FRAMES_EVERY=<n>: seven frames n apart (20 ms each; 25
         // by default), to see a quick move such as a lightning's stroke.
@@ -1649,7 +1738,8 @@ pub(crate) mod tests {
             }
             let s = &sound[end as usize - FETCH..end as usize];
             v.last = Instant::now() - Duration::from_millis(20);
-            v.feed(visual, Some((s, Heard { rate, end })), Some(s), Some(size));
+            let d = &side[end as usize - FETCH..end as usize];
+            v.feed(visual, Some((s, Heard { rate, end })), Some(d), Some(size));
             if frame >= 250 && (frame - 250) % every == 0 {
                 frames.push(renderer.frame(rect, palette::list_bg(), |p| v.paint(p, rect)));
             }

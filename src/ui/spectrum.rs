@@ -99,14 +99,49 @@ impl Analyzer {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = now;
-        if self.bars.len() != bands {
-            self.bars = vec![0.0; bands];
-            self.peaks = vec![(0.0, 0.0); bands];
-        }
         let levels = match samples {
             Some(s) if s.len() == N && rate > 0 => self.levels(s, rate, bands),
             _ => vec![0.0; bands],
         };
+        self.update_bars(levels, dt);
+    }
+
+    /// Two spectra, left first. Both share the scale and the elapsed
+    /// time, but the bars and the peak holds of each fall independently.
+    pub fn feed_mirror(
+        &mut self,
+        mid: Option<&[f32]>,
+        side: Option<&[f32]>,
+        rate: u32,
+        bands: usize,
+        dt: f32,
+    ) {
+        let Some(mid) = mid.filter(|m| m.len() == N && rate > 0) else {
+            self.update_bars(vec![0.0; 2 * bands], dt);
+            return;
+        };
+        let levels = if let Some(side) = side.filter(|s| s.len() == N) {
+            let mut channel = [0.0; N];
+            let mut both = Vec::with_capacity(2 * bands);
+            for sign in [1.0, -1.0] {
+                for i in 0..N {
+                    channel[i] = mid[i] + sign * side[i];
+                }
+                both.extend(self.levels(&channel, rate, bands));
+            }
+            both
+        } else {
+            self.levels(mid, rate, bands).repeat(2)
+        };
+        self.update_bars(levels, dt);
+    }
+
+    fn update_bars(&mut self, levels: Vec<f32>, dt: f32) {
+        let bands = levels.len();
+        if self.bars.len() != bands {
+            self.bars = vec![0.0; bands];
+            self.peaks = vec![(0.0, 0.0); bands];
+        }
         for ((bar, (peak, age)), level) in self.bars.iter_mut().zip(&mut self.peaks).zip(levels) {
             let fallen = (*bar - dt / FALL_S).max(0.0);
             *bar = level.max(fallen);
@@ -249,7 +284,7 @@ impl Analyzer {
     /// Paints the bars up and down from the middle line of `rect`, each
     /// half as the plain spectrum's bar, the peaks on both sides.
     pub fn paint_mirror(&self, painter: &Painter, rect: Rect) {
-        let bands = self.bars.len();
+        let bands = self.bars.len() / 2;
         if bands == 0 || rect.height() <= 2.0 * PEAK_HEIGHT + 2.0 {
             return;
         }
@@ -259,11 +294,13 @@ impl Analyzer {
         let room = rect.height() / 2.0 - PEAK_HEIGHT - 0.5;
         let colours = palette::visual_for(crate::settings::Visual::Mirror);
         let mut mesh = Mesh::default();
-        for (b, (&h, &(peak, _))) in self.bars.iter().zip(&self.peaks).enumerate() {
+        for b in 0..bands {
             let x0 = rect.left() + pitch * b as f32 + (pitch - bar_w) / 2.0;
             let x1 = x0 + bar_w;
             let place = b as f32 / (bands - 1).max(1) as f32;
-            for side in [-1.0, 1.0] {
+            for (i, side) in [(b, -1.0), (b + bands, 1.0)] {
+                let h = self.bars[i];
+                let peak = self.peaks[i].0;
                 // From the middle (half a point off it) outwards.
                 let foot = cy + side * 0.5;
                 if h > 0.0 {
@@ -484,6 +521,28 @@ mod tests {
         assert!(silence.iter().all(|&l| l == 0.0));
         a.feed(None, 0, 32);
         assert!(!a.active());
+    }
+
+    #[test]
+    fn mirror_separates_channels_and_keeps_mono_symmetric() {
+        let wave: Vec<_> = (0..N).map(|i| (i as f32 * 0.1).sin() * 0.25).collect();
+        let opposite: Vec<_> = wave.iter().map(|s| -s).collect();
+        for (side, silent) in [(&wave, 1), (&opposite, 0)] {
+            let mut a = Analyzer::new();
+            a.feed_mirror(Some(&wave), Some(side), 48000, 32, 0.02);
+            for (i, channel) in a.bars.chunks(32).enumerate() {
+                assert_eq!(channel.iter().any(|&v| v > 0.7), i != silent);
+                let peaks = &a.peaks[i * 32..(i + 1) * 32];
+                assert_eq!(peaks.iter().any(|p| p.0 > 0.7), i != silent);
+            }
+            for _ in 0..20 {
+                a.feed_mirror(None, None, 0, 32, 0.1);
+            }
+            assert!(!a.active());
+        }
+        let mut a = Analyzer::new();
+        a.feed_mirror(Some(&wave), None, 48000, 32, 0.02);
+        assert_eq!(a.bars[..32], a.bars[32..]);
     }
 
     #[test]

@@ -6,36 +6,37 @@
 //! of its own, and rings as a string does: its first three modes, each
 //! as the pluck's place excites it, the long strings slower and ringing
 //! longer; a band held loud keeps its string shimmering. A spark marks
-//! where it was plucked. On a dark theme the strings ringing glow.
+//! where it was plucked and travels to both ends. The soundboard
+//! carries a pulse from bass to treble on a beat.
 //! Paused, all stands; stopped, the strings ring out and the harp goes.
 
 use std::f32::consts::{PI, TAU};
 
-use egui::epaint::PathStroke;
-use egui::{Painter, Pos2, Rect, Shape, Stroke, pos2};
+use egui::{Color32, Mesh, Painter, Pos2, Rect, vec2};
 
-use super::beat::{ONSET_FROM, Onsets, Rng, glow};
+use super::beat::{Beat, ONSET_FROM, Onsets, Rng, ellipse, glow, ribbon};
 use crate::palette;
 use crate::settings::Visual;
 
 /// A string every `PITCH` points, `FEWEST` to `MOST` of them.
-const PITCH: f32 = 13.0;
-const FEWEST: usize = 12;
-const MOST: usize = 48;
+const PITCH: f32 = 20.0;
+const FEWEST: usize = 10;
+const MOST: usize = 32;
 /// A string swings `HZ_LONG` times a second on the bass to `HZ_SHORT`
 /// on the treble and rings out in `RING_LONG` to `RING_SHORT` seconds.
 const HZ_LONG: f32 = 2.6;
 const HZ_SHORT: f32 = 8.0;
-const RING_LONG: f32 = 1.6;
-const RING_SHORT: f32 = 0.55;
+const RING_LONG: f32 = 0.78;
+const RING_SHORT: f32 = 0.29;
 /// A pluck at full strength swings `SWING` spacings; a band held at full
 /// level shimmers `SHIMMER` of that.
-const SWING: f32 = 1.6;
+const SWING: f32 = 0.32;
 const SHIMMER: f32 = 0.15;
 /// The modes rung.
 const MODES: usize = 3;
 /// A spark fades in `SPARK_S`.
-const SPARK_S: f32 = 0.3;
+const SPARK_S: f32 = 0.32;
+const SWEEP_S: f32 = 0.46;
 /// Points along a string.
 const SEGMENTS: usize = 28;
 /// Under this a string is still.
@@ -56,6 +57,9 @@ struct Wire {
 pub struct Harp {
     wires: Vec<Wire>,
     onsets: Onsets,
+    beat: Beat,
+    sweep: f32,
+    pulse: f32,
     rng: Rng,
     /// Something was heard since the strings last went still.
     shown: bool,
@@ -72,6 +76,9 @@ impl Harp {
         Harp {
             wires: Vec::new(),
             onsets: Onsets::default(),
+            beat: Beat::default(),
+            sweep: 0.0,
+            pulse: 0.0,
             rng: Rng::default(),
             shown: false,
         }
@@ -104,22 +111,32 @@ impl Harp {
             None => return,
         };
         let plucks = self.onsets.feed(levels, n, seconds);
+        self.sweep += seconds / SWEEP_S;
+        if let Some(strength) = self.beat.feed(levels, seconds) {
+            self.sweep = 0.0;
+            self.pulse = strength;
+        }
         for (k, &strength) in plucks.iter().enumerate() {
             let place = k as f32 / (n - 1) as f32;
             let w = &mut self.wires[k];
             w.age += seconds;
             w.swing *= (-seconds / lerp(RING_LONG, RING_SHORT, place)).exp();
-            w.spark = (w.spark - seconds / SPARK_S).max(0.0);
+            w.spark *= (-seconds / 0.19).exp();
             let raw = levels.and_then(|l| l.get(k)).copied().unwrap_or(0.0);
             w.level = ((raw - ONSET_FROM) / (1.0 - ONSET_FROM)).clamp(0.0, 1.0);
+            // A broad attack has one bright centre. The strings either
+            // side resonate more softly, leaving room between the sparks.
             if strength > 0.0 {
-                w.swing = w.swing.max(strength);
+                let strongest = (k == 0 || plucks[k - 1] < strength)
+                    && (k + 1 == n || plucks[k + 1] <= strength);
+                let gain = if strongest { strength } else { strength * 0.32 };
+                w.swing = w.swing.max(gain);
                 w.age = 0.0;
                 w.at = self.rng.between(0.2, 0.8);
-                w.spark = strength;
+                w.spark = gain;
             }
         }
-        if levels.is_none() && self.wires.iter().all(|w| w.swing < STILL && w.spark <= 0.0) {
+        if levels.is_none() && self.wires.iter().all(|w| w.swing < STILL && w.spark < STILL) {
             *self = Harp::new();
         }
     }
@@ -136,9 +153,10 @@ impl Harp {
         let w = &self.wires[k];
         let place = k as f32 / (self.wires.len() - 1).max(1) as f32;
         let hz = lerp(HZ_LONG, HZ_SHORT, place);
-        let excite = |m: f32| (m * PI * w.at).sin() / (m * m);
+        let at = if w.at == 0.0 { 0.5 } else { w.at };
+        let excite = |m: f32| (m * PI * at).sin() / (m * m);
         let norm = (1..=MODES)
-            .map(|m| excite(m as f32) * (m as f32 * PI * w.at).sin())
+            .map(|m| excite(m as f32) * (m as f32 * PI * at).sin())
             .sum::<f32>()
             .max(0.2);
         let shape: f32 = (1..=MODES)
@@ -152,9 +170,16 @@ impl Harp {
         SWING * amount * shape
     }
 
-    /// The frame (the pillar on the left, the soundboard, the neck), then
-    /// each string from its foot to its head, glowing as it rings, and
-    /// the sparks where they were plucked.
+    /// A glint runs up to the neck and down to the soundboard.
+    fn pulses(w: &Wire) -> [f32; 2] {
+        let travel = (w.age / SPARK_S).min(1.0);
+        [w.at * (1.0 - travel), w.at + (1.0 - w.at) * travel]
+    }
+
+    fn sweep_at(&self, place: f32) -> f32 {
+        self.pulse * (1.0 - ((self.sweep - place) / 0.18).abs()).max(0.0).powi(2)
+    }
+
     pub fn paint(&self, painter: &Painter, rect: Rect) {
         let n = self.wires.len();
         if !self.shown || n < 2 || rect.width() < 32.0 || rect.height() < 24.0 {
@@ -163,80 +188,92 @@ impl Harp {
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let colours = palette::visual_for(Visual::Harp);
         let dark = colours.is_dark();
-        let frame = palette::text_weak().gamma_multiply(0.45);
-        let h = rect.height();
-        let left = rect.left() + 10.0;
-        let span = rect.right() - 6.0 - left;
-        let spacing = span / n as f32;
-        // The foot and the head of a string at `place` across.
-        let foot = |place: f32| rect.bottom() - 3.0 - 0.14 * h * place;
-        let head =
-            |place: f32| rect.top() + 3.0 + h * (0.04 + 0.42 * place + 0.06 * (TAU * place).sin());
-        let x_of = |k: usize| left + spacing * (k as f32 + 0.5);
-        let places: Vec<f32> = (0..n).map(|k| k as f32 / (n - 1) as f32).collect();
+        let size = rect.size();
+        let scale = (size.y / 86.0).sqrt().clamp(0.6, 1.4);
+        let spacing = (size.x / n as f32).min(size.y * 0.35);
+        let point = |x, y| rect.min + size * vec2(x, y);
+        // The strings fan out from a double-curved neck. The ends
+        // stay on their pegs even while the soundboard lights up.
+        let foot = |t: f32| point(0.027 + 0.946 * t, 0.92 - 0.18 * t * t);
+        let head = |t: f32| point(0.083 + 0.864 * t,
+            0.10 + 0.30 * t + 0.075 * (TAU * t - 0.7).sin());
+        let mut mesh = Mesh::default();
 
-        // The frame.
-        let line = |a: f32, b: f32, f: &dyn Fn(f32) -> f32| -> Vec<Pos2> {
-            (0..=32)
-                .map(|i| {
-                    let t = a + (b - a) * i as f32 / 32.0;
-                    pos2(left + spacing * (0.5 + t * (n - 1) as f32), f(t))
-                })
-                .collect()
-        };
-        painter.add(Shape::line(
-            line(-0.02, 1.02, &foot),
-            Stroke::new(2.5, frame),
-        ));
-        painter.add(Shape::line(
-            line(-0.02, 1.02, &head),
-            Stroke::new(3.0, frame),
-        ));
-        painter.line_segment(
-            [
-                pos2(left - 4.0, head(0.0) - 2.0),
-                pos2(left - 4.0, foot(0.0) + 2.0),
-            ],
-            Stroke::new(4.0, frame),
-        );
-
-        for (k, &place) in places.iter().enumerate() {
-            let w = &self.wires[k];
-            let (y0, y1) = (foot(place), head(place));
-            let x = x_of(k);
-            let ringing = (w.swing + SHIMMER * w.level * w.level).min(1.0);
-            let points: Vec<Pos2> = (0..=SEGMENTS)
-                .map(|i| {
-                    let s = i as f32 / SEGMENTS as f32;
-                    pos2(x + self.offset(k, s) * spacing, y0 + (y1 - y0) * s)
-                })
-                .collect();
-            let colour = colours
-                .at(0.35 + 0.65 * ringing, place)
-                .lerp_to_gamma(colours.peak(place), w.spark * 0.6);
-            if dark && ringing > 0.02 {
-                painter.add(Shape::line(
-                    points.clone(),
-                    PathStroke::new(4.0 + 3.0 * ringing, glow(colour, 0.3 * ringing, true)),
-                ));
+        // Warm metal, a fine edge and a pulse travelling along the lower rail.
+        for bottom in [false, true] {
+            let path: Vec<Pos2> = (0..=96).map(|i| {
+                let t = i as f32 / 96.0;
+                if bottom { foot(t) } else { head(t) }
+            }).collect();
+            let metal = |i: usize, _: Pos2| {
+                let t = i as f32 / 96.0;
+                let lit = if bottom { self.sweep_at(t) } else { 0.0 };
+                colours.at(0.5 + 0.5 * lit, t).lerp_to_gamma(colours.peak(t), 0.6 * lit)
+            };
+            ribbon(&mut mesh, &path, |_| 2.2 * scale, |i, p| metal(i, p).gamma_multiply(0.52), false);
+            ribbon(&mut mesh, &path, |_| 0.55 * scale, metal, false);
+            if bottom {
+                ribbon(&mut mesh, &path, |_| 10.0 * scale, |i, _| {
+                    let t = i as f32 / 96.0;
+                    glow(colours.at(1.0, t), self.sweep_at(t) * 0.68, dark)
+                }, true);
             }
-            let width = lerp(1.8, 0.9, place) + 0.6 * ringing;
-            painter.add(Shape::line(points, Stroke::new(width, colour)));
-            if w.spark > 0.0 {
-                let at = pos2(x + self.offset(k, w.at) * spacing, y0 + (y1 - y0) * w.at);
-                let spark = colours.peak(place);
-                let r = 2.0 + 5.0 * w.spark;
-                if dark {
-                    painter.circle_filled(at, r * 1.8, glow(spark, 0.35 * w.spark, true));
+        }
+        let pillar: Vec<_> = (0..=24).map(|i| {
+            let t = i as f32 / 24.0;
+            let left = foot(0.0).lerp(point(0.003, 0.17), t);
+            let right = point(0.003, 0.17).lerp(head(0.0), t);
+            left.lerp(right, t)
+        }).collect();
+        let bronze = colours.at(0.65, 0.13);
+        ribbon(&mut mesh, &pillar, |_| 2.2 * scale, |_, _| bronze.gamma_multiply(0.65), false);
+        ribbon(&mut mesh, &pillar, |_| 0.5 * scale, |_, _| bronze, false);
+        for (p, place) in [(head(0.0), 0.0), (foot(0.0), 0.0), (head(1.0), 1.0), (foot(1.0), 1.0)] {
+            ellipse(&mut mesh, p, vec2(5.5, 5.5) * scale, colours.at(1.0, place));
+            ellipse(&mut mesh, p, vec2(2.6, 2.6) * scale, colours.peak(place));
+        }
+
+        for (k, w) in self.wires.iter().enumerate() {
+            let place = (k as f32 + 0.5) / n as f32;
+            let (a, b) = (foot(place), head(place));
+            let hit = self.sweep_at(place);
+            let ringing = (w.swing + 0.38 * w.level * w.level + 0.32 * hit).min(1.0);
+            let peak = colours.peak(place);
+            let tint = colours.at(0.6 + 0.4 * ringing, place);
+            let at = |s: f32| a + (b - a) * s + vec2(self.offset(k, s) * spacing, 0.0);
+            let points: Vec<_> = (0..=SEGMENTS).map(|i| at(i as f32 / SEGMENTS as f32)).collect();
+            let sparks = Self::pulses(w);
+            let light = |i: usize| {
+                let s = i as f32 / SEGMENTS as f32;
+                let distance = (sparks[0] - s).abs().min((sparks[1] - s).abs());
+                (1.0 - 4.0 * distance).max(0.0) * w.spark
+            };
+            // A soft halo around a fine core. The strongest part travels
+            // along the vibrating string.
+            ribbon(&mut mesh, &points, |i| scale * (3.0 + 5.0 * ringing + 4.0 * light(i)),
+                |i, _| glow(tint, 0.33 * ringing * ringing + 0.56 * light(i), dark), true);
+            ribbon(&mut mesh, &points, |_| scale * (0.32 + 0.44 * ringing),
+                |i, _| tint.lerp_to_gamma(peak, (0.38 * ringing + light(i)).min(1.0))
+                    .gamma_multiply(0.44 + 0.56 * ringing), false);
+            for end in [a, b] {
+                ellipse(&mut mesh, end, vec2(3.0, 3.0) * scale, peak.gamma_multiply(0.6 + 0.4 * ringing));
+            }
+            ellipse(&mut mesh, a, vec2(10.0, 7.0) * scale, glow(tint, 0.48 * ringing + hit, dark));
+            if w.spark > 0.05 {
+                for s in sparks {
+                    glint(&mut mesh, at(s), scale, w.spark, tint, peak, dark);
                 }
-                painter.circle_filled(at, r * 0.45, spark.gamma_multiply(w.spark.sqrt()));
             }
         }
-        // The pegs on the neck.
-        for (k, &place) in places.iter().enumerate() {
-            painter.circle_filled(pos2(x_of(k), head(place)), 1.4, frame);
-        }
+        painter.add(mesh);
     }
+}
+
+fn glint(mesh: &mut Mesh, p: Pos2, scale: f32, power: f32, tint: Color32, peak: Color32, dark: bool) {
+    let r = scale * power.sqrt();
+    ellipse(mesh, p, vec2(12.0, 10.0) * r, glow(tint, 0.7 * power, dark));
+    ellipse(mesh, p, vec2(10.0, 1.6) * r, glow(peak, power, dark));
+    ellipse(mesh, p, vec2(3.4, 3.4) * r, peak.gamma_multiply(power.sqrt()));
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -300,6 +337,25 @@ mod tests {
         // Half a swing later it is on the other side.
         h.feed(Some((&note, 0.5 / HZ_LONG)), 0.0, WIDTH);
         assert!(h.offset(0, 0.5) < 0.0, "{}", h.offset(0, 0.5));
+    }
+
+    #[test]
+    fn a_pluck_splits_along_the_string_and_a_beat_lights_the_bridge_in_order() {
+        let mut h = Harp::new();
+        h.feed(Some((&quiet(), 0.02)), 0.02, WIDTH);
+        let mut note = quiet();
+        note[..3].fill(1.0);
+        h.feed(Some((&note, 0.02)), 0.02, WIDTH);
+        let at = h.wires[0].at;
+        assert_eq!(Harp::pulses(&h.wires[0]), [at, at]);
+        assert!(h.sweep_at(0.0) > 0.0 && h.sweep_at(0.5) == 0.0);
+        h.feed(Some((&note, SWEEP_S / 2.0)), 0.02, WIDTH);
+        let [lo, hi] = Harp::pulses(&h.wires[0]);
+        assert!(lo < at && hi > at);
+        assert!(h.sweep_at(0.0) == 0.0 && h.sweep_at(0.5) > 0.0);
+        h.feed(Some((&note, SWEEP_S / 2.0)), 0.02, WIDTH);
+        assert_eq!(Harp::pulses(&h.wires[0]), [0.0, 1.0]);
+        assert!(h.sweep_at(1.0) > 0.0);
     }
 
     #[test]

@@ -26,6 +26,7 @@ pub mod prepare;
 pub mod raster;
 pub mod ribbons;
 pub mod ripples;
+pub mod sand;
 pub mod scheme_window;
 pub mod scope;
 pub mod settings;
