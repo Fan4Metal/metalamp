@@ -489,6 +489,11 @@ impl Visualizer {
                 if self.gram.front().is_some_and(|c| c.len() != rows) {
                     self.gram.clear();
                 }
+                // Nothing new heard (paused, or a frame between two steps
+                // of the device's clock): all stands. The frame's time is
+                // kept in `unspent` and taken by the next one that hears
+                // something (`dt_heard`), so the live spectrum falls and
+                // its peaks hold as long at any frame rate.
                 if heard.is_some() && new == 0 && self.gram_live.len() == rows {
                     return;
                 }
@@ -496,7 +501,7 @@ impl Visualizer {
                 self.gram_live.resize(rows, 0.0);
                 self.gram_peaks.resize(rows, (0.0, 0.0));
                 for l in &mut self.gram_live {
-                    *l = (*l - dt / GRAM_FALL_S).max(0.0);
+                    *l = (*l - dt_heard / GRAM_FALL_S).max(0.0);
                 }
                 let shown = self.gram.iter().any(|c| c.iter().any(|&l| l > 0.0));
                 match self.due(rate, new, COLUMN_S, dt, shown) {
@@ -540,9 +545,9 @@ impl Visualizer {
                     if l >= p.0 {
                         *p = (l, GRAM_HOLD_S);
                     } else if p.1 > 0.0 {
-                        p.1 -= dt;
+                        p.1 -= dt_heard;
                     } else {
-                        p.0 = (p.0 - dt / GRAM_PEAK_FALL_S).max(0.0);
+                        p.0 = (p.0 - dt_heard / GRAM_PEAK_FALL_S).max(0.0);
                     }
                 }
             }
@@ -1529,6 +1534,39 @@ pub(crate) mod tests {
         assert!(v.gram[2].iter().any(|&l| l > 0.5));
         assert!(v.gram[4].iter().all(|&l| l == 0.0));
         assert!(v.gram_beat.kick > 0.0);
+    }
+
+    /// Frames between two steps of the device's clock hear nothing new:
+    /// the live spectrum falls as far at 100 frames a second, every other
+    /// frame such, as at 50.
+    #[test]
+    fn the_live_spectrogram_falls_alike_at_any_frame_rate() {
+        let rate = 48_000;
+        let size = Some(Vec2::new(300.0, 40.0));
+        let tone = sine(70.0, rate, FETCH, 0);
+        let silence = vec![0.0; FETCH];
+        let run = |every_ms: u64, per_step: u64| {
+            let mut v = Visualizer::new();
+            let mut end = FETCH as u64;
+            for _ in 0..2 {
+                v.feed(Visual::Spectrogram, Some((&tone, Heard { rate, end })), None, size);
+                end += 960;
+            }
+            let lit = v.gram_live.iter().copied().fold(0.0, f32::max);
+            // 200 ms of silence, the clock moving 20 ms at a time.
+            for i in 1..=200 / every_ms {
+                if i % per_step == 0 {
+                    end += 960;
+                }
+                v.last = Instant::now() - std::time::Duration::from_millis(every_ms);
+                v.feed(Visual::Spectrogram, Some((&silence, Heard { rate, end })), None, size);
+            }
+            (lit, v.gram_live.iter().copied().fold(0.0, f32::max))
+        };
+        let (lit, at_50) = run(20, 1);
+        let (_, at_100) = run(10, 2);
+        assert!(lit > 0.5 && at_50 > 0.0 && at_50 < lit - 0.3, "{lit} {at_50}");
+        assert!((at_50 - at_100).abs() < 0.03, "{at_50} {at_100}");
     }
 
     #[test]
