@@ -119,7 +119,7 @@ impl Sand {
                 phase: self.rng.unit() * TAU,
                 size: self.rng.between(0.45, 1.0),
                 tone: self.rng.between(-1.0, 1.0),
-                loose: 1.0 + 7.0 * self.rng.unit().powi(3),
+                loose: 1.0 + 7.0 * self.rng.unit().powi(2),
                 corner: Vec2::angled(self.rng.unit() * TAU),
                 narrow: self.rng.between(0.5, 0.95),
             });
@@ -128,7 +128,7 @@ impl Sand {
         let aspect = size.x / size.y;
         let cells = vec2((aspect / 2.05).max(1.0), 1.0);
         let scale = vec2(1.0 / aspect, 1.0);
-        let rate = 14.0 - 10.0 * self.beat.kick;
+        let rate = 10.0 - 7.0 * self.beat.kick;
         let drag = (-dt * 10.0).exp();
         // A weak restoring force keeps grains spread across the plate
         // after many mode changes instead of collecting at crossings.
