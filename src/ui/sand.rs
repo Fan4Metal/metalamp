@@ -24,6 +24,15 @@ struct Grain {
     velocity: Vec2,
     phase: f32,
     size: f32,
+    /// Lighter or darker than the scheme's colour there, -1..1.
+    tone: f32,
+    /// How much farther than most it hops: a few light grains, dust,
+    /// lie scattered between the lines.
+    loose: f32,
+    /// Half the speck's long diagonal, as a unit direction and the share
+    /// of it the short one has: an irregular rhombus.
+    corner: Vec2,
+    narrow: f32,
 }
 
 #[derive(Default)]
@@ -39,10 +48,11 @@ pub struct Sand {
     time: f32,
 }
 
-/// A step towards a node, along the local slope of the displacement.
+/// A step towards a node, along the local slope of the displacement, and
+/// how far the plate there swings (0 on a node, up to 2).
 /// The two horizontal frequencies differ slightly from the vertical
 /// pair so the centre and the wings of a wide plate have distinct lobes.
-fn towards_node(p: Vec2, mode: usize) -> Vec2 {
+fn towards_node(p: Vec2, mode: usize) -> (Vec2, f32) {
     let (a, b, sign) = MODES[mode];
     let (a, b) = (a * PI, b * PI);
     let ax = a - 0.34 * PI;
@@ -53,7 +63,7 @@ fn towards_node(p: Vec2, mode: usize) -> Vec2 {
     let (ty, dy) = (b * p.y).sin_cos();
     let displacement = cx * dy + sign * dx * cy;
     let slope = vec2(-ax * sx * dy - sign * bx * tx * cy, -b * cx * ty - sign * a * dx * sy);
-    slope * (-displacement / (slope.length_sq() + 2.0))
+    (slope * (-displacement / (slope.length_sq() + 2.0)), displacement.abs())
 }
 
 impl Sand {
@@ -97,8 +107,8 @@ impl Sand {
             return;
         }
 
-        let area = (size.y * 0.17).clamp(8.0, 17.0);
-        let count = ((size.x * size.y / area) as usize).clamp(240, 5600);
+        let area = (size.y * 0.11).clamp(5.0, 11.0);
+        let count = ((size.x * size.y / area) as usize).clamp(320, 8000);
         self.grains.truncate(count);
         while self.grains.len() < count {
             let origin = vec2(self.rng.unit(), self.rng.unit());
@@ -107,30 +117,39 @@ impl Sand {
                 origin,
                 velocity: Vec2::ZERO,
                 phase: self.rng.unit() * TAU,
-                size: self.rng.between(0.55, 1.0),
+                size: self.rng.between(0.45, 1.0),
+                tone: self.rng.between(-1.0, 1.0),
+                loose: 1.0 + 5.0 * self.rng.unit().powi(6),
+                corner: Vec2::angled(self.rng.unit() * TAU),
+                narrow: self.rng.between(0.5, 0.95),
             });
         }
         // A wide, shallow plate has more lobes along its long axis.
         let aspect = size.x / size.y;
         let cells = vec2((aspect / 2.05).max(1.0), 1.0);
         let scale = vec2(1.0 / aspect, 1.0);
-        let settle = 1.0 - (-dt * (14.0 - 10.0 * self.beat.kick)).exp();
+        let rate = 14.0 - 10.0 * self.beat.kick;
         let drag = (-dt * 10.0).exp();
         // A weak restoring force keeps grains spread across the plate
         // after many mode changes instead of collecting at crossings.
         let restore = 1.0 - (-dt * 0.45).exp();
+        // The plate tosses the grains where it swings: those on a still
+        // line lie, those off it hop at random, the more the louder, so a
+        // line has a loose fringe and strays instead of a neat edge.
+        let toss = (0.4 + 1.2 * self.light + 0.8 * self.treble) * dt.sqrt();
         for g in &mut self.grains {
             if let Some(strength) = kick {
                 let angle = self.rng.unit() * TAU;
                 g.velocity = Vec2::angled(angle) * (strength * self.rng.between(0.4, 2.4));
             }
-            let pull = towards_node((g.pos - Vec2::splat(0.5)) * cells, self.mode) / cells;
-            // Small, independent vibrations keep a line granular even
-            // under a sustained chord.
-            let (y, x) = (self.time * 17.0 + g.phase).sin_cos();
-            let shake = vec2(x, y) * (0.12 + 0.18 * self.treble) * g.size;
-            g.pos += pull * settle + (g.origin - g.pos) * restore
-                + (g.velocity * ((1.0 - drag) / 10.0) + shake * dt) * scale;
+            let (pull, swing) = towards_node((g.pos - Vec2::splat(0.5)) * cells, self.mode);
+            // Heavier grains settle faster and hop less.
+            let settle = 1.0 - (-dt * rate * (0.5 + 0.7 * g.size)).exp();
+            let hop = toss * (0.45 + 2.6 * swing.min(1.0)) * (1.5 - g.size) * g.loose
+                * (self.rng.unit() + self.rng.unit() - 1.0).abs();
+            g.velocity += Vec2::angled(self.rng.unit() * TAU) * hop;
+            g.pos += pull / cells * settle + (g.origin - g.pos) * restore
+                + g.velocity * ((1.0 - drag) / 10.0) * scale;
             g.velocity *= drag;
             // Reflect at the edges, avoiding a bright rim of stuck grains.
             for c in [&mut g.pos.x, &mut g.pos.y] {
@@ -146,27 +165,41 @@ impl Sand {
         let colours = palette::visual_for(Visual::Sand);
         let mut mesh = Mesh::default();
         let scale = (rect.height() / 90.0).sqrt().clamp(0.85, 1.6);
+        let dark = colours.is_dark();
+        let shade = if dark { Color32::BLACK } else { Color32::WHITE };
         for g in &self.grains {
             let at = rect.min + g.pos * rect.size();
             let flash = ((self.time * 9.0 + g.phase).sin() - 0.85).max(0.0) * 6.0 * self.treble;
-            let colour = colours.at(g.size, g.pos.x)
-                .lerp_to_gamma(colours.peak(g.pos.x), flash);
-            let ink = glow(colour, self.light * (0.5 + 0.32 * g.size + flash), colours.is_dark());
-            let r = scale * (1.55 * g.size + 0.8 * flash);
-            grain(&mut mesh, at, r, ink);
+            // Each grain its own shade, as real sand is.
+            let base = colours.at(g.size, g.pos.x);
+            let peak = colours.peak(g.pos.x);
+            let colour = if g.tone < 0.0 {
+                base.lerp_to_gamma(shade, -0.45 * g.tone)
+            } else {
+                base.lerp_to_gamma(peak, 0.5 * g.tone)
+            };
+            let colour = if flash > 0.0 { colour.lerp_to_gamma(peak, flash.min(1.0)) } else { colour };
+            // Opaque specks: a heap stays the colour of sand, only a
+            // glint is added to the ground.
+            let ink = colour.gamma_multiply(self.light * (0.8 + 0.2 * g.size));
+            let ink = if flash > 0.0 { glow(ink, 1.0, dark) } else { ink };
+            let r = scale * (0.75 + 0.55 * g.size + 0.5 * flash);
+            grain(&mut mesh, at, g.corner * r, g.narrow, ink);
         }
         painter.with_clip_rect(rect.intersect(painter.clip_rect())).add(mesh);
     }
 }
 
-/// A point with a soft edge. A single mesh for the whole plate.
-fn grain(mesh: &mut Mesh, p: Pos2, r: f32, ink: Color32) {
+/// A solid speck, a rhombus with its long half-diagonal `corner` and the
+/// short one `narrow` of it across. A single mesh for the whole plate.
+fn grain(mesh: &mut Mesh, p: Pos2, corner: Vec2, narrow: f32, ink: Color32) {
     let base = mesh.vertices.len() as u32;
-    mesh.colored_vertex(p, ink);
-    for (i, offset) in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y].into_iter().enumerate() {
-        mesh.colored_vertex(p + offset * r, Color32::TRANSPARENT);
-        mesh.add_triangle(base, base + 1 + i as u32, base + 1 + (i as u32 + 1) % 4);
+    let across = corner.rot90() * narrow;
+    for offset in [corner, across, -corner, -across] {
+        mesh.colored_vertex(p + offset, ink);
     }
+    mesh.add_triangle(base, base + 1, base + 2);
+    mesh.add_triangle(base, base + 2, base + 3);
 }
 
 #[cfg(test)]
@@ -181,7 +214,7 @@ mod tests {
         note[7] = 1.0;
         let mut levels = [0.2; BANDS];
         let distance = |s: &Sand| s.grains.iter()
-            .map(|g| towards_node((g.pos - Vec2::splat(0.5)) * vec2(2.0, 1.0), s.mode).length())
+            .map(|g| towards_node((g.pos - Vec2::splat(0.5)) * vec2(2.0, 1.0), s.mode).0.length())
             .sum::<f32>() / s.grains.len() as f32;
         sand.feed(Some((&levels, &note)), 0.02, size);
         let initial = distance(&sand);
