@@ -28,7 +28,8 @@ pub(super) struct Attack {
 }
 
 impl Attack {
-    fn at(level: f32) -> Self {
+    /// Means already at `level`: it is no attack.
+    pub(super) fn at(level: f32) -> Self {
         Self { fast: level, slow: level, wait: 0.0 }
     }
 

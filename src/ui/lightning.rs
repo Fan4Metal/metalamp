@@ -9,7 +9,8 @@
 //! stroke lights the whole channel white-hot, lights the sky about it,
 //! throws sparks where it hits the edge, and flickers once or twice more
 //! along the same channel (`Bolt::pulses`) before its glow fades. Sharp
-//! accents above the bass make smaller strikes. A bolt is a path of
+//! accents above the bass make smaller strikes, and a loud passage
+//! without either strikes now and then too. A bolt is a path of
 //! midpoint displacement: each span's middle moved across it by a random
 //! share of its length, `DEPTH` times over. Painted as ribbons narrowing
 //! to their tips: a wide soft halo, a coloured glow, a hot core, added to
@@ -33,8 +34,19 @@ const ARC_FROM: f32 = 0.15;
 const TENDRIL_S: f32 = 0.05;
 const TENDRILS: f32 = 7.0;
 const TENDRIL_FROM: f32 = 0.12;
-/// Leave the main stroke room before a snare or cymbal can strike.
+/// An accent: the upper two thirds' mean over `ACCENT_FROM` and
+/// `ACCENT_RISE` over both of its running means (`beat::Attack`); it
+/// strikes at `ACCENT_SHARE` of its strength, `ACCENT_GAP_S` after the
+/// last strike, leaving the main stroke room before a snare or cymbal.
+const ACCENT_FROM: f32 = 0.22;
+const ACCENT_RISE: f32 = 0.06;
+const ACCENT_SHARE: f32 = 0.6;
 const ACCENT_GAP_S: f32 = 0.25;
+/// A passage louder than `LOUD` with neither a beat nor an accent
+/// strikes every `LOUD_S` anyway, so dense music without clear attacks
+/// is not left without lightning.
+const LOUD: f32 = 0.55;
+const LOUD_S: f32 = 0.7;
 /// How many times a bolt's spans are halved, and how far a span's middle
 /// moves across it, as a share of its length.
 const DEPTH: u32 = 5;
@@ -137,7 +149,9 @@ struct Spark {
 pub struct Lightning {
     rng: Rng,
     beat: Beat,
-    accent: Attack,
+    /// The accents' detector; `None` until the first levels after
+    /// silence, which set its means (the sound starting is no accent).
+    accent: Option<Attack>,
     bolts: Vec<Bolt>,
     sparks: Vec<Spark>,
     /// The treble shown (falling as the beat's levels do).
@@ -160,7 +174,7 @@ impl Lightning {
         Lightning {
             rng: Rng::default(),
             beat: Beat::default(),
-            accent: Attack::default(),
+            accent: None,
             bolts: Vec::new(),
             sparks: Vec::new(),
             treble: 0.0,
@@ -208,7 +222,15 @@ impl Lightning {
         let bands = levels.unwrap_or_default();
         let mean = |s: &[f32]| s.iter().sum::<f32>() / s.len().max(1) as f32;
         let upper = mean(&bands[bands.len() / 3..]);
-        let accent = self.accent.feed(upper, dt, 0.22, 0.06);
+        let accent = if levels.is_none() {
+            self.accent = None;
+            None
+        } else if let Some(a) = &mut self.accent {
+            a.feed(upper, dt, ACCENT_FROM, ACCENT_RISE)
+        } else {
+            self.accent = Some(Attack::at(upper));
+            None
+        };
         let treble = mean(&bands[bands.len() * 2 / 3..]);
         self.treble = treble.max(self.treble - dt / 0.3).max(0.0);
         let level = mean(bands);
@@ -217,8 +239,9 @@ impl Lightning {
         }
         let secondary = accent
             .filter(|_| self.since_strike >= ACCENT_GAP_S)
-            .map(|s| s * 0.6);
-        if let Some(strength) = struck.or(secondary) {
+            .map(|s| s * ACCENT_SHARE);
+        let loud = (level > LOUD && self.since_strike > LOUD_S).then_some(0.4);
+        if let Some(strength) = struck.or(secondary).or(loud) {
             self.strike(size, strength);
             self.since_strike = 0.0;
         }
@@ -726,7 +749,8 @@ mod tests {
     fn a_bright_accent_strikes_but_a_held_chord_does_not_repeat() {
         let mut l = Lightning::new();
         let size = vec2(600.0, 90.0);
-        let mut levels = [0.6; BANDS];
+        // Under `LOUD`, which strikes now and then by itself.
+        let mut levels = [0.5; BANDS];
         for _ in 0..100 {
             l.feed(Some(&levels), true, 0.02, size);
             assert_eq!(strikes(&l).count(), 0);
@@ -734,6 +758,43 @@ mod tests {
         levels[BANDS / 3..].fill(0.95);
         l.feed(Some(&levels), true, 0.02, size);
         assert!(strikes(&l).next().is_some());
+        assert_eq!(l.beat.kick, 0.0);
+    }
+
+    #[test]
+    fn the_sound_starting_after_silence_is_no_accent() {
+        let mut l = Lightning::new();
+        let size = vec2(600.0, 90.0);
+        // Bright above the bass, the bass quiet: no beat either.
+        let mut bright = [0.1; BANDS];
+        bright[BANDS / 3..].fill(0.5);
+        for _ in 0..30 {
+            l.feed(None, false, 0.02, size);
+        }
+        l.feed(Some(&bright), true, 0.02, size);
+        assert_eq!(strikes(&l).count(), 0);
+        // A rise from there is one.
+        bright[BANDS / 3..].fill(0.9);
+        l.feed(Some(&bright), true, 0.02, size);
+        assert!(strikes(&l).count() > 0);
+    }
+
+    #[test]
+    fn a_loud_passage_without_attacks_strikes_now_and_then() {
+        let mut l = Lightning::new();
+        let size = vec2(600.0, 90.0);
+        let loud = [0.7; BANDS];
+        let mut struck = 0;
+        // Three seconds: the first frame sets the means, then a strike
+        // every `LOUD_S`.
+        for _ in 0..150 {
+            let before = l.since_strike;
+            l.feed(Some(&loud), true, 0.02, size);
+            if l.since_strike < before {
+                struck += 1;
+            }
+        }
+        assert_eq!(struck, 4, "{struck}");
         assert_eq!(l.beat.kick, 0.0);
     }
 
