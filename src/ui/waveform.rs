@@ -15,6 +15,7 @@ use std::collections::VecDeque;
 
 use egui::{Color32, Mesh, Painter, Rect, Stroke, pos2};
 
+use super::beat::Attack;
 use crate::palette;
 use crate::settings::Visual;
 
@@ -38,12 +39,8 @@ const BAND_FILL: [f32; 3] = [0.92, 0.7, 0.45];
 const BAND_GAIN: f32 = 8.0;
 /// The share of the width on the left over which the oldest columns fade.
 const FADE: f32 = 0.22;
-/// A kick: the bass's peak `KICK_RISE` over its mean (following by
-/// `MEAN` a column), `KICK_GAP` columns after the last; its light fades
-/// by `KICK_FADE` a column and mixes the colours this far to the peaks'.
-const KICK_RISE: f32 = 0.1;
-const KICK_GAP: usize = 6;
-const MEAN: f32 = 0.08;
+/// A kick's light fades by `KICK_FADE` a column and mixes the colours
+/// this far to the peaks'.
 const KICK_FADE: f32 = 0.7;
 const KICK_LIGHT: f32 = 0.7;
 
@@ -68,9 +65,7 @@ pub struct Waveform {
     /// The filters' one-pole low-passes: the bass's two; the middle's two
     /// taken away (a high-pass each) and two; the treble's two taken away.
     poles: [f32; 8],
-    /// The bass's mean, and the columns since the last kick.
-    mean: f32,
-    since: usize,
+    attack: Attack,
     /// The share of the next column gathered (or of silence owed).
     part: f32,
     idle: f32,
@@ -123,17 +118,24 @@ impl Waveform {
                 }
                 self.part = self.frames as f32 / per as f32;
             }
-            None if self.columns.iter().any(|c| c.peak > 0.0) => {
+            None => {
+                // A partial column and the filters' tails must not put
+                // a kick from the previous track into the next one.
+                self.attack = Attack::default();
+                self.gathering = Column::default();
+                self.frames = 0;
+                self.poles.fill(0.0);
+                if !self.columns.iter().any(|c| c.peak > 0.0) {
+                    self.columns.clear();
+                    self.part = 0.0;
+                    return;
+                }
                 self.idle += dt / COLUMN_S;
                 while self.idle >= 1.0 {
                     self.idle -= 1.0;
                     self.columns.push_back(Column::default());
                 }
                 self.part = self.idle;
-            }
-            None => {
-                self.columns.clear();
-                self.part = 0.0;
             }
         }
         while self.columns.len() > cap {
@@ -149,13 +151,10 @@ impl Waveform {
         for b in &mut c.bands {
             *b = b.min(1.0);
         }
-        let rise = c.bands[0] - self.mean;
-        self.mean += rise * MEAN;
-        self.since += 1;
-        if rise > KICK_RISE && self.since >= KICK_GAP {
-            self.since = 0;
-            c.kick = (0.5 + (rise - KICK_RISE) * 3.0).min(1.0);
-        }
+        // Measure the attack in dB over a 60 dB range, as the scenes
+        // do. The waveform itself keeps the original linear peaks.
+        let bass = 1.0 + c.bands[0].max(0.001).log10() / 3.0;
+        c.kick = self.attack.feed(bass, COLUMN_S, 0.3, 0.06).unwrap_or(0.0);
         self.columns.push_back(c);
         self.frames = 0;
     }
@@ -300,6 +299,24 @@ mod tests {
         assert!(w.columns.iter().all(|c| c.kick == 0.0));
         w.feed(Some((&tone(60.0, 0.8, 4800), 48_000)), 0.0, 1000);
         assert!(w.columns.iter().rev().take(5).any(|c| c.kick >= 0.5));
+    }
+
+    #[test]
+    fn a_quiet_bass_note_only_lights_its_attack() {
+        let mut w = Waveform::default();
+        w.feed(Some((&[0.0; 4800], 48_000)), 0.0, 1000);
+        w.feed(Some((&tone(60.0, 0.025, 48_000), 48_000)), 0.0, 1000);
+        assert!(w.columns[5].kick > 0.0);
+        assert_eq!(w.columns.iter().filter(|c| c.kick > 0.0).count(), 1);
+    }
+
+    #[test]
+    fn stopping_discards_a_partial_kick() {
+        let mut w = Waveform::default();
+        w.feed(Some((&tone(60.0, 0.8, 480), 48_000)), 0.0, 1000);
+        w.feed(None, 0.02, 1000);
+        w.feed(Some((&[0.0; 960], 48_000)), 0.0, 1000);
+        assert_eq!(w.columns[0], Column::default());
     }
 
     #[test]

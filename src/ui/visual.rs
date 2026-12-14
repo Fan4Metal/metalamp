@@ -452,6 +452,9 @@ impl Visualizer {
                 if self.gram.front().is_some_and(|c| c.len() != rows) {
                     self.gram.clear();
                 }
+                if heard.is_some() && new == 0 && self.gram_live.len() == rows {
+                    return;
+                }
                 // The live spectrum falls, then takes the column heard.
                 self.gram_live.resize(rows, 0.0);
                 self.gram_peaks.resize(rows, (0.0, 0.0));
@@ -461,36 +464,40 @@ impl Visualizer {
                 let shown = self.gram.iter().any(|c| c.iter().any(|&l| l > 0.0));
                 match self.due(rate, new, COLUMN_S, dt, shown) {
                     Some(due) => {
-                        if due > 0 {
-                            // One column of the window heard now, as many
-                            // times as are due (more than one only after a
-                            // slow frame).
-                            let column = match heard {
+                        // Work backwards from the tap's end to each
+                        // column boundary and feed them in time order.
+                        // Repeating the latest spectrum missed short
+                        // attacks between two display updates.
+                        for back in (0..due.min(cap)).rev() {
+                            let mut column = match heard {
                                 Some((s, h)) => {
-                                    self.analyzer
-                                        .levels(&s[s.len() - spectrum::N..], h.rate, rows)
+                                    let ago = (back as f32 + self.owed) * COLUMN_S * h.rate as f32;
+                                    let end = s.len().saturating_sub(ago.round() as usize).max(spectrum::N);
+                                    self.analyzer.levels(&s[end - spectrum::N..end], h.rate, rows)
                                 }
                                 None => vec![0.0; rows],
                             };
                             let heard_now = heard.is_some().then_some(column.as_slice());
-                            self.gram_beat.feed(heard_now, due as f32 * COLUMN_S);
+                            self.gram_beat.feed(heard_now, COLUMN_S);
                             for (l, &c) in self.gram_live.iter_mut().zip(&column) {
                                 *l = l.max(c);
                             }
                             // Written brighter while a kick lasts.
                             let boost = 1.0 + GRAM_KICK * self.gram_beat.kick;
-                            let lit: Vec<f32> =
-                                column.iter().map(|&l| (l * boost).min(1.0)).collect();
-                            for _ in 0..due.min(cap) {
-                                self.gram.push_back(lit.clone());
-                                self.gram_count += 1;
+                            for l in &mut column {
+                                *l = (*l * boost).min(1.0);
                             }
+                            self.gram.push_back(column);
+                            self.gram_count += 1;
                         }
                         while self.gram.len() > cap {
                             self.gram.pop_front();
                         }
                     }
-                    None => self.gram.clear(),
+                    None => {
+                        self.gram.clear();
+                        self.gram_beat = Beat::default();
+                    }
                 }
                 for (p, &l) in self.gram_peaks.iter_mut().zip(&self.gram_live) {
                     if l >= p.0 {
@@ -1443,6 +1450,25 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn the_spectrogram_keeps_attacks_between_display_updates() {
+        let mut v = Visualizer::new();
+        let rate = 48_000;
+        let size = Some(Vec2::new(300.0, 40.0));
+        let mut sound = vec![0.0; FETCH + 5040];
+        sound[FETCH + 960..FETCH + 1920].copy_from_slice(&sine(70.0, rate, 960, 0));
+        // 105 ms elapse in a single frame, covering a 20 ms hit.
+        for end in [FETCH, sound.len()] {
+            let heard = Heard { rate, end: end as u64 };
+            v.feed(Visual::Spectrogram, Some((&sound[end - FETCH..end], heard)), None, size);
+        }
+        assert_eq!(v.gram.len(), 5);
+        assert!(v.gram[0].iter().all(|&l| l == 0.0));
+        assert!(v.gram[2].iter().any(|&l| l > 0.5));
+        assert!(v.gram[4].iter().all(|&l| l == 0.0));
+        assert!(v.gram_beat.kick > 0.0);
+    }
+
     /// A few bars of made-up music at 48 kHz, sample `i`: a kick on every
     /// beat (125 a minute), a snare on two and four, hi-hats on the eighths,
     /// a bass line and a chord changing every bar.
@@ -1474,6 +1500,33 @@ pub(crate) mod tests {
             .map(|k| (2.0 * PI * root * k * t).sin() * 0.06)
             .sum();
         kick + snare + hat + bass + chord
+    }
+
+    /// 125 BPM gives one kick every 480 ms. The first window sets the
+    /// background. The following sixteen kicks should each register
+    /// once, even at low gain or when the display updates less often.
+    #[test]
+    fn beats_follow_the_kicks_in_music() {
+        let sound: Vec<_> = (0..48_000 * 8).map(music).collect();
+        let mut analyzer = Analyzer::new();
+        for gain in [1.0, 0.025] {
+            let samples: Vec<_> = sound.iter().map(|s| s * gain).collect();
+            for step in [480, 960, 1600] {
+                let mut beat = Beat::default();
+                let mut hits = Vec::new();
+                for end in (spectrum::N..=sound.len()).step_by(step) {
+                    let levels = analyzer.levels(&samples[end - spectrum::N..end], 48_000, 24);
+                    if beat.feed(Some(&levels), step as f32 / 48_000.0).is_some() {
+                        hits.push(end / 48);
+                    }
+                }
+                assert_eq!(hits.len(), 16, "gain {gain}, step {step}: {hits:?}");
+                for (i, &hit) in hits.iter().enumerate() {
+                    let expected = (i + 1) * 480;
+                    assert!((expected..=expected + 60).contains(&hit), "{hits:?}");
+                }
+            }
+        }
     }
 
     fn music_noise(i: usize) -> f32 {

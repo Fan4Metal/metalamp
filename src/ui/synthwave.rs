@@ -9,7 +9,7 @@
 //! drawn from the furthest: each fills the room under its mountains with
 //! the display's ground, hiding what is behind, then the lines to the row
 //! behind it and its own line; further rows fade into the dark. Over the
-//! horizon a striped sun, behind the mountains, and a glow. Paused, it
+//! horizon a striped sun and a glow that pulse on each beat. Paused, it
 //! stands; stopped, flat rows come in until the mountains are gone.
 
 use std::collections::VecDeque;
@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
+use super::beat::Beat;
 use crate::palette;
 
 /// The bands of a row.
@@ -48,6 +49,7 @@ pub struct Synthwave {
     rows: VecDeque<Vec<f32>>,
     /// Rows owed (the fraction: how far towards the next one).
     due: f32,
+    beat: Beat,
 }
 
 impl Default for Synthwave {
@@ -61,6 +63,7 @@ impl Synthwave {
         Synthwave {
             rows: VecDeque::new(),
             due: 0.0,
+            beat: Beat::default(),
         }
     }
 
@@ -68,6 +71,7 @@ impl Synthwave {
     /// sound heard since the frame before; `None`: nothing is heard, and
     /// flat rows come in for `dt` seconds.
     pub fn feed(&mut self, heard: Option<(Vec<f32>, f32)>, dt: f32) {
+        let playing = heard.is_some();
         let (row, seconds) = match heard {
             Some((levels, seconds)) => {
                 if self.rows.is_empty() {
@@ -83,9 +87,15 @@ impl Synthwave {
             None => {
                 self.rows.clear();
                 self.due = 0.0;
+                self.beat = Beat::default();
                 return;
             }
         };
+        // The sun follows the sound between rows too. A short kick can
+        // fall entirely between two rows of the landscape.
+        if seconds > 0.0 {
+            self.beat.feed(playing.then_some(row.as_slice()), seconds);
+        }
         self.due += seconds / ROW_S;
         let new = self.due as usize;
         self.due -= new as f32;
@@ -121,14 +131,10 @@ impl Synthwave {
             )
         };
         let place = move |p: Pos2| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        // The furthest row's bass swells the sun.
-        let bass = self.rows.back().map_or(0.0, |r| {
-            let low = (r.len() / 6).max(1).min(r.len());
-            r[..low].iter().sum::<f32>() / low.max(1) as f32
-        });
+        let pulse = self.beat.kick;
 
         // The sky's glow over the horizon.
-        let glow = colours.at(1.0, 0.5).gamma_multiply(0.22);
+        let glow = colours.at(1.0, 0.5).gamma_multiply(0.22 + 0.3 * pulse);
         let mut mesh = Mesh::default();
         let sky = Rect::from_min_max(pos2(rect.left(), rect.top()), pos2(rect.right(), horizon));
         let i = mesh.vertices.len() as u32;
@@ -141,7 +147,8 @@ impl Synthwave {
 
         // The sun: slices of a disc over the horizon, its lower half cut
         // by stripes that widen towards the horizon.
-        let r = ((horizon - rect.top()) * SUN * (1.0 + 0.06 * bass)).min(rect.width() / 3.0);
+        let swell = 1.0 + 0.06 * self.beat.bass + 0.1 * pulse;
+        let r = ((horizon - rect.top()) * SUN * swell).min(rect.width() / 3.0);
         let (top, foot) = (colours.at(1.0, 0.85), colours.at(0.45, 0.0));
         let pitch = (r * STRIPES).max(3.0);
         let mut y = horizon - r;
@@ -276,6 +283,24 @@ mod tests {
             s.feed(None, 0.06);
         }
         assert!(!s.active());
+    }
+
+    #[test]
+    fn the_sun_pulses_between_rows_and_stands_on_pause() {
+        let mut s = Synthwave::new();
+        s.feed(Some((vec![0.1; BANDS], 0.02)), 0.02);
+        let mut hit = vec![0.1; BANDS];
+        hit[..BANDS / 6].fill(0.9);
+        s.feed(Some((hit.clone(), 0.02)), 0.02);
+        assert!(s.rows.back().unwrap().iter().all(|&l| l == 0.0));
+        let pulse = s.beat.kick;
+        assert!(pulse > 0.0);
+        s.feed(Some((hit.clone(), 0.0)), 0.5);
+        assert_eq!(s.beat.kick, pulse);
+        for _ in 0..20 {
+            s.feed(Some((hit.clone(), 0.02)), 0.02);
+        }
+        assert_eq!(s.beat.kick, 0.0);
     }
 
     #[test]

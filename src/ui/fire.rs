@@ -386,8 +386,11 @@ impl Fire {
             self.bands.clear();
             return;
         };
-        if self.mean.len() != levels.len() {
-            self.mean = levels.to_vec();
+        if self.bands.is_empty() || self.mean.len() != levels.len() {
+            // Start the flame one deviation above its initial course.
+            // Opening on a loud passage supplies heat even before the
+            // first drum stroke, without launching a fireball.
+            self.mean = levels.iter().map(|&l| (l - LEAST_SWING).max(0.0)).collect();
             self.swing = vec![LEAST_SWING; levels.len()];
         }
         let k = (dt / FOLLOW_S).min(1.0);
@@ -1124,8 +1127,7 @@ mod tests {
         let size = vec2(300.0, 90.0);
         let mut bass = vec![0.0; BANDS];
         bass[..BANDS / 4].fill(1.0);
-        // The bass rising from nothing is a beat: its ball's fragments,
-        // thrown either way, burn out first.
+        // Allow the flames to settle.
         for _ in 0..120 {
             f.feed(Some(&bass), true, 0.02, size);
         }
@@ -1196,7 +1198,7 @@ mod tests {
         let size = vec2(300.0, 90.0);
         let mut f = Fire::new();
         let steady = [0.5; BANDS];
-        // The sound starting is a beat: its ball goes first.
+        // A steady opening should not launch a ball.
         for _ in 0..120 {
             f.feed(Some(&steady), true, 0.02, size);
         }

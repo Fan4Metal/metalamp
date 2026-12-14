@@ -246,13 +246,15 @@ The display right of the player shows the sound heard. A click on it goes on to 
 <details>
 <summary>The visualizations and their colours</summary>
 
+The scenes pick out drum hits by how quickly the bass rises above the surrounding music. A quiet passage can still set off a pulse, and a sustained bass note gives a single pulse. The harp, ripples and fireworks follow the start of each note in its own frequency band.
+
 - **Spectrum analyzer** with peaks that hold and fall: as bars, as LED segments, as a smooth curve, or mirrored about the middle line.
 - **Ridges**. Recent spectra form a landscape like the cover of "Unknown Pleasures". A sharp rise lights the crest in its frequency band and the highlight recedes with the ridge.
 - **Strata**: a string per frequency band, the bass in front, held at a nut on the left and fanning out to the right; the loudness runs along them as vibrating swells, and the beats pluck them.
 - **Spectrogram**: the spectrum's history flowing left out of the spectrum heard now, drawn as bars with their peaks on the right; the columns heard on a beat are brighter.
-- **Synthwave**: a flight over a grid towards a striped sun, between mountains raised by the spectrum.
+- **Synthwave** flies over a grid between mountains raised by the spectrum. The striped sun swells on the beat and the horizon brightens.
 - **Hyperspace**: a flight through the stars, which come out of a point ahead and stretch into streaks as the flight speeds up; the loudness sets the speed, each beat surges it, and a strong beat is a jump with a flash. The bass lights the stars going down, the treble those going up.
-- **Lightning**: bolts striking from a glowing core on the beats.
+- **Lightning** strikes from a glowing core on the beats. Sharp accents in the middle and high frequencies trigger smaller bolts between beats.
 - **Vortex**: the waves heard flying out from the middle in swirling trails that fade, thrown outwards on the beats, as the pictures of Winamp's MilkDrop. Its scenes follow one another on the beats and blend into each other: the wave across, a tunnel of rings, a mirrored spiral, rising smoke, a kaleidoscope, a starburst, a whirlpool and a corridor; the picture stays in the middle and flies forwards.
 - **Fire**: flames rising from the spectrum along the bottom, as the fire of Doom, thrown higher on the beats.
 - **Fireworks**: rockets go up as notes start in the bands (the bass on the left) and burst at the top of their climb; each beat bursts the rocket highest up as a large shell (a peony, a chrysanthemum, a willow, a ring, a crackle or a palm) and lights the sky.

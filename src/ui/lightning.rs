@@ -1,15 +1,15 @@
 //! Lightning: a glowing core in the middle of the display that swells
 //! with the bass, crackling with short tendrils as many as the treble is
 //! loud (a plasma globe's); faint arcs flickering from it to both ends
-//! while there is sound, drawn anew every `ARC_S`; and on each beat (the
-//! bass rising over its recent mean, `beat::Beat`) bolts striking from it
+//! while there is sound, drawn anew every `ARC_S`; and on each beat
+//! (`beat::Beat`) bolts striking from it
 //! to the display's edges, as real lightning does: a leader grows from the
 //! core to the edge in `LEADER_S` with a bright tip, its branches growing
 //! from it as it passes (and branches of branches), then the return
 //! stroke lights the whole channel white-hot, lights the sky about it,
 //! throws sparks where it hits the edge, and flickers once or twice more
-//! along the same channel (`Bolt::pulses`) before its glow fades; a loud
-//! passage without beats strikes now and then too. A bolt is a path of
+//! along the same channel (`Bolt::pulses`) before its glow fades. Sharp
+//! accents above the bass make smaller strikes. A bolt is a path of
 //! midpoint displacement: each span's middle moved across it by a random
 //! share of its length, `DEPTH` times over. Painted as ribbons narrowing
 //! to their tips: a wide soft halo, a coloured glow, a hot core, added to
@@ -20,7 +20,7 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::TAU;
 
 use crate::palette;
-use crate::ui::beat::{Beat, Rng, ellipse, glow, ribbon};
+use crate::ui::beat::{Attack, Beat, Rng, ellipse, glow, ribbon};
 
 /// The bands of the levels fed.
 pub const BANDS: usize = 32;
@@ -33,9 +33,8 @@ const ARC_FROM: f32 = 0.15;
 const TENDRIL_S: f32 = 0.05;
 const TENDRILS: f32 = 7.0;
 const TENDRIL_FROM: f32 = 0.12;
-/// A passage louder than `LOUD` strikes every `LOUD_S` without beats.
-const LOUD: f32 = 0.55;
-const LOUD_S: f32 = 0.7;
+/// Leave the main stroke room before a snare or cymbal can strike.
+const ACCENT_GAP_S: f32 = 0.25;
 /// How many times a bolt's spans are halved, and how far a span's middle
 /// moves across it, as a share of its length.
 const DEPTH: u32 = 5;
@@ -138,6 +137,7 @@ struct Spark {
 pub struct Lightning {
     rng: Rng,
     beat: Beat,
+    accent: Attack,
     bolts: Vec<Bolt>,
     sparks: Vec<Spark>,
     /// The treble shown (falling as the beat's levels do).
@@ -160,6 +160,7 @@ impl Lightning {
         Lightning {
             rng: Rng::default(),
             beat: Beat::default(),
+            accent: Attack::default(),
             bolts: Vec::new(),
             sparks: Vec::new(),
             treble: 0.0,
@@ -204,19 +205,20 @@ impl Lightning {
         self.since_arcs += dt;
         self.since_tendrils += dt;
         let struck = self.beat.feed(levels, dt);
-        let treble = levels.filter(|l| !l.is_empty()).map_or(0.0, |l| {
-            let top = &l[l.len() * 2 / 3..];
-            top.iter().sum::<f32>() / top.len() as f32
-        });
+        let bands = levels.unwrap_or_default();
+        let mean = |s: &[f32]| s.iter().sum::<f32>() / s.len().max(1) as f32;
+        let upper = mean(&bands[bands.len() / 3..]);
+        let accent = self.accent.feed(upper, dt, 0.22, 0.06);
+        let treble = mean(&bands[bands.len() * 2 / 3..]);
         self.treble = treble.max(self.treble - dt / 0.3).max(0.0);
-        let level = levels.filter(|l| !l.is_empty()).map_or(0.0, |l| {
-            l.iter().sum::<f32>() / l.len() as f32
-        });
-        if levels.is_none() || size.x < 8.0 || size.y < 8.0 {
+        let level = mean(bands);
+        if bands.is_empty() || size.x < 8.0 || size.y < 8.0 {
             return;
         }
-        let loud = level > LOUD && self.since_strike > LOUD_S;
-        if let Some(strength) = struck.or(loud.then_some(0.4)) {
+        let secondary = accent
+            .filter(|_| self.since_strike >= ACCENT_GAP_S)
+            .map(|s| s * 0.6);
+        if let Some(strength) = struck.or(secondary) {
             self.strike(size, strength);
             self.since_strike = 0.0;
         }
@@ -718,6 +720,21 @@ mod tests {
             l.feed(None, false, 0.02, size);
         }
         assert!(!l.active());
+    }
+
+    #[test]
+    fn a_bright_accent_strikes_but_a_held_chord_does_not_repeat() {
+        let mut l = Lightning::new();
+        let size = vec2(600.0, 90.0);
+        let mut levels = [0.6; BANDS];
+        for _ in 0..100 {
+            l.feed(Some(&levels), true, 0.02, size);
+            assert_eq!(strikes(&l).count(), 0);
+        }
+        levels[BANDS / 3..].fill(0.95);
+        l.feed(Some(&levels), true, 0.02, size);
+        assert!(strikes(&l).next().is_some());
+        assert_eq!(l.beat.kick, 0.0);
     }
 
     #[test]

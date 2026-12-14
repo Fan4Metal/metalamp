@@ -16,7 +16,7 @@
 //! the same one twice running; the clock's seed, so not the same order at
 //! every start, which looked like the scenes going in turn), blended
 //! over `BLEND_S` (every number of the two mixed, both shapes drawn, both
-//! echoes shown). On each beat (the bass rising over its recent mean) the
+//! echoes shown). On each beat (a sharp rise in the bass) the
 //! picture is thrown outwards faster and the wave flares, drawn towards
 //! white. The move is worked out at the corners of cells of `CELL` pixels
 //! and spread between them, as MilkDrop's mesh. The picture is a buffer of
@@ -31,7 +31,7 @@ use std::f32::consts::{PI, TAU};
 use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2};
 
 use crate::palette::{self, VisualPalette};
-use crate::ui::beat::Rng;
+use crate::ui::beat::{Beat, Rng};
 
 /// The bands of the levels fed (the bass and the overall level).
 pub const BANDS: usize = 32;
@@ -100,14 +100,6 @@ const PEAK_LEAST: f32 = 0.05;
 const SCENE_LEAST: f32 = 14.0;
 const SCENE_MOST: f32 = 30.0;
 const BLEND_S: f32 = 2.5;
-/// A beat: the bass this far over its mean of the last `MEAN_S`, and at
-/// least `KICK_LEAST`, `KICK_GAP_S` after the last.
-const KICK_RISE: f32 = 0.06;
-const KICK_LEAST: f32 = 0.3;
-const KICK_GAP_S: f32 = 0.12;
-const MEAN_S: f32 = 0.4;
-/// The levels shown fall the whole way in this long.
-const FALL_S: f32 = 0.3;
 
 /// What a scene draws the sound as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -376,13 +368,7 @@ pub struct Vortex {
     time: f32,
     /// How far the colours' places have run.
     hue: f32,
-    /// The bass and the overall level shown (falling at `FALL_S`), the
-    /// bass's recent mean, a kick's height and the time since the last.
-    bass: f32,
-    level: f32,
-    mean: f32,
-    kick: f32,
-    since_kick: f32,
+    beat: Beat,
     /// The samples' peak followed.
     peak: f32,
     /// The scene playing, the one it blends from, how far (1: done), and
@@ -426,11 +412,7 @@ impl Vortex {
             lit: false,
             time: 0.0,
             hue: 0.0,
-            bass: 0.0,
-            level: 0.0,
-            mean: 0.0,
-            kick: 0.0,
-            since_kick: 0.0,
+            beat: Beat::default(),
             peak: PEAK_LEAST,
             scene: 0,
             from: 0,
@@ -461,29 +443,7 @@ impl Vortex {
         if w < 8 || h < 8 || (heard.is_some() && !moved) {
             return;
         }
-        let (bass, level) =
-            heard
-                .map(|s| s.levels)
-                .filter(|l| !l.is_empty())
-                .map_or((0.0, 0.0), |l| {
-                    let low = (l.len() / 6).max(1);
-                    let mean = |s: &[f32]| s.iter().sum::<f32>() / s.len() as f32;
-                    (mean(&l[..low]), mean(l))
-                });
-        self.bass = bass.max(self.bass - dt / FALL_S).max(0.0);
-        self.level = level.max(self.level - dt / FALL_S).max(0.0);
-        let rise = bass - self.mean;
-        self.mean += (bass - self.mean) * (dt / MEAN_S).min(1.0);
-        self.since_kick += dt;
-        self.kick = (self.kick - dt / KICK_S).max(0.0);
-        let kicked = heard.is_some()
-            && rise > KICK_RISE
-            && bass > KICK_LEAST
-            && self.since_kick > KICK_GAP_S;
-        if kicked {
-            self.kick = (0.5 + (rise - KICK_RISE) * 8.0).clamp(0.4, 1.0);
-            self.since_kick = 0.0;
-        }
+        let kicked = self.beat.feed_with_decay(heard.map(|s| s.levels), dt, KICK_S).is_some();
         if heard.is_none() && !self.lit {
             return;
         }
@@ -570,11 +530,11 @@ impl Vortex {
         let t = self.time;
         let (cx, cy) = self.middle();
         let reach = (w as f32 / h as f32).sqrt();
-        let zoom = look.zoom + KICK_ZOOM * self.kick;
+        let zoom = look.zoom + KICK_ZOOM * self.beat.kick;
         let ln_edge = look.edge.max(0.01).ln();
         let turn = -look.swirl * dt;
         let (sn, cs) = turn.sin_cos();
-        let ripple = look.ripple * (0.3 + 0.7 * self.bass) * dt;
+        let ripple = look.ripple * (0.3 + 0.7 * self.beat.bass) * dt;
         let stir = look.stir * dt;
         let drift = look.drift * dt;
         let (nx, ny) = ((w - 1) / CELL + 2, (h - 1) / CELL + 2);
@@ -648,11 +608,11 @@ impl Vortex {
         if wave.is_empty() || w < 2 {
             return;
         }
-        let light = ((self.level - 0.1) / 0.8).clamp(0.0, 1.0);
+        let light = ((self.beat.level - 0.1) / 0.8).clamp(0.0, 1.0);
         let ink = Ink {
             colours: palette::visual_for(crate::settings::Visual::Vortex),
             bright: palette::text_bright(),
-            flare: self.kick * 0.6,
+            flare: self.beat.kick * 0.6,
             light,
             weight: GAIN * (0.25 + 0.75 * light) * share,
             hue: self.hue,
@@ -1072,11 +1032,11 @@ mod tests {
         for _ in 0..20 {
             v.feed(sound(&flat, &quiet), true, 0.02, size);
         }
-        assert_eq!(v.kick, 0.0);
+        assert_eq!(v.beat.kick, 0.0);
         let mut beat = vec![0.3; BANDS];
         beat[..BANDS / 6].fill(0.9);
         v.feed(sound(&flat, &beat), true, 0.02, size);
-        assert!(v.kick > 0.0);
+        assert!(v.beat.kick > 0.0);
     }
 
     /// A sine of `hz` cycles in the wave, at `amp`.
