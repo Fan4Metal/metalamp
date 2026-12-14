@@ -119,7 +119,7 @@ impl Sand {
                 phase: self.rng.unit() * TAU,
                 size: self.rng.between(0.45, 1.0),
                 tone: self.rng.between(-1.0, 1.0),
-                loose: 1.0 + 5.0 * self.rng.unit().powi(6),
+                loose: 1.0 + 7.0 * self.rng.unit().powi(3),
                 corner: Vec2::angled(self.rng.unit() * TAU),
                 narrow: self.rng.between(0.5, 0.95),
             });
@@ -136,7 +136,7 @@ impl Sand {
         // The plate tosses the grains where it swings: those on a still
         // line lie, those off it hop at random, the more the louder, so a
         // line has a loose fringe and strays instead of a neat edge.
-        let toss = (0.4 + 1.2 * self.light + 0.8 * self.treble) * dt.sqrt();
+        let toss = (0.5 + 1.5 * self.light + 0.9 * self.treble) * dt.sqrt();
         for g in &mut self.grains {
             if let Some(strength) = kick {
                 let angle = self.rng.unit() * TAU;
