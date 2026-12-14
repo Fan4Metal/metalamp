@@ -1235,6 +1235,37 @@ pub(crate) mod tests {
         (mono, side, rate)
     }
 
+    /// When sound sand changes its figure, fed `music` (its chord changes
+    /// each bar: A, D, B, G) or `METALAMP_SAMPLE`: the time, the figure's
+    /// root and the seconds since the last kick (0: on a kick).
+    /// `cargo test --release sand_figures -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn sand_figures() {
+        let (sound, rate) = if std::env::var_os("METALAMP_SAMPLE").is_some() {
+            real_file_mono()
+        } else {
+            ((0..FETCH + 48_000 * 16).map(music).collect(), 48_000)
+        };
+        let step = rate as usize / 50;
+        let mut v = Visualizer::new();
+        let size = Vec2::new(760.0, 118.0);
+        let mut last = usize::MAX;
+        let mut end = FETCH;
+        while end + step <= sound.len() {
+            end += step;
+            let s = &sound[end - FETCH..end];
+            v.last = Instant::now() - std::time::Duration::from_millis(20);
+            v.feed(Visual::Sand, Some((s, Heard { rate, end: end as u64 })), None, Some(size));
+            let (figure, since_kick) = v.sand.figure();
+            if figure != last {
+                let t = end as f32 / rate as f32;
+                println!("{t:6.2} s  {:2}  kick {since_kick:.2} s before", notes::NAMES[figure]);
+                last = figure;
+            }
+        }
+    }
+
     fn sine(f: f32, rate: u32, n: usize, offset: usize) -> Vec<f32> {
         (offset..offset + n)
             .map(|i| 0.5 * (2.0 * PI * f * i as f32 / rate as f32).sin())

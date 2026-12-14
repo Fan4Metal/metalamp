@@ -43,9 +43,20 @@ pub struct Sand {
     pitch: [f32; 12],
     mode: usize,
     held: f32,
+    /// Seconds since the last kick.
+    since_kick: f32,
     light: f32,
     treble: f32,
     time: f32,
+}
+
+/// How well a chord on each root, major or minor, fits the classes'
+/// powers: the root counts most, then the fifth, then the third.
+fn chords(pitch: &[f32; 12]) -> [f32; 12] {
+    std::array::from_fn(|r| {
+        let at = |i: usize| pitch[(r + i) % 12];
+        at(0) + 0.6 * at(7) + 0.5 * at(4).max(at(3))
+    })
 }
 
 /// A step towards a node, along the local slope of the displacement, and
@@ -71,6 +82,11 @@ impl Sand {
         !self.grains.is_empty()
     }
 
+    #[cfg(test)]
+    pub fn figure(&self) -> (usize, f32) {
+        (self.mode, self.since_kick)
+    }
+
     pub fn feed(&mut self, heard: Option<(&[f32], &[f32; 12])>, dt: f32, size: Vec2) {
         if dt <= 0.0 {
             return;
@@ -83,22 +99,29 @@ impl Sand {
             return;
         };
 
-        // Hold the figure through ornaments and drums. A change of note
+        // The figure follows the chord's root, not the loudest note, so a
+        // melody over a chord keeps it; a new chord, once it wins clearly,
+        // takes over on the next kick, which throws the grains into the new
+        // figure (by itself when the music has no beat). A change of chord
         // changes the force on the grains, never their positions directly.
         self.time += dt;
         self.held += dt;
+        let kick = self.beat.feed(Some(levels), dt);
+        self.since_kick = if kick.is_some() { 0.0 } else { self.since_kick + dt };
         for (mean, &level) in self.pitch.iter_mut().zip(chroma) {
-            *mean += (level * level - *mean) * (1.0 - (-dt / 0.27).exp());
+            *mean += (level * level - *mean) * (1.0 - (-dt / 0.3).exp());
         }
-        let (best, &power) = self.pitch.iter().enumerate()
+        let fit = chords(&self.pitch);
+        let (best, &score) = fit.iter().enumerate()
             .max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
-        if (!self.active() && power > 0.0)
-            || (self.held >= 0.65 && power > self.pitch[self.mode] + 0.1)
+        // Without a beat, arpeggios would turn it over every moment: a
+        // figure then stays longer.
+        let due = if kick.is_some() { self.held >= 0.6 } else { self.since_kick > 1.5 && self.held >= 1.5 };
+        if (!self.active() && score > 0.0) || (due && score > fit[self.mode] * 1.15 + 0.02)
         {
             self.mode = best;
             self.held = 0.0;
         }
-        let kick = self.beat.feed(Some(levels), dt);
         let highs = levels[2 * BANDS / 3..].iter().copied().fold(0.0, f32::max);
         self.treble = highs.max(self.treble - dt * 4.0);
         let energy = levels.iter().copied().fold(0.0, f32::max);
@@ -207,7 +230,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grains_settle_scatter_freeze_and_fade() {
+    fn grains_settle_scatter_change_in_time_and_fade() {
         let mut sand = Sand::default();
         let size = vec2(410.0, 100.0);
         let mut note = [0.0; 12];
@@ -230,11 +253,22 @@ mod tests {
         let pos = sand.grains[0].pos;
         sand.feed(Some((&levels, &note)), 0.0, size);
         assert_eq!(sand.grains[0].pos, pos);
+        // A new note waits for the next kick to show its figure.
         note.swap(7, 4);
-        for _ in 0..50 {
+        levels[..4].fill(0.2);
+        for _ in 0..40 {
             sand.feed(Some((&levels, &note)), 0.02, size);
         }
+        assert_eq!(sand.mode, 7);
+        levels[..4].fill(0.96);
+        sand.feed(Some((&levels, &note)), 0.02, size);
         assert_eq!(sand.mode, 4);
+        // Without a beat it changes by itself.
+        note.swap(7, 4);
+        for _ in 0..100 {
+            sand.feed(Some((&levels, &note)), 0.02, size);
+        }
+        assert_eq!(sand.mode, 7);
         assert!(sand.grains.iter().all(|g| g.pos.min_elem() >= 0.0 && g.pos.max_elem() <= 1.0));
         for _ in 0..30 {
             sand.feed(None, 0.02, Vec2::ZERO);
