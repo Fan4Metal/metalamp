@@ -29,6 +29,7 @@
 
 pub mod capture;
 pub mod decoder;
+pub mod dsd;
 pub mod dsp;
 pub mod mf;
 pub mod mp3gap;

@@ -1,7 +1,8 @@
 //! A file decoded to interleaved 32-bit float by Media Foundation's source
 //! reader (qrec's `trim::Sound`, for audio files): Windows' own decoders
 //! for MP3, AAC (MP4 and ADTS), WMA and WAV, the reader converting their
-//! output to float. FLAC and Ogg Vorbis are Symphonia's (`sym.rs`).
+//! output to float. FLAC and Ogg Vorbis are Symphonia's (`sym.rs`), DSD is
+//! made PCM in `dsd.rs`.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -48,12 +49,38 @@ pub struct Decoder {
     carry: Option<Vec<f32>>,
     /// The external input instead of a file (`Decoder::live`).
     live: Option<super::capture::Capture>,
-    /// A FLAC or an Ogg, decoded by Symphonia instead of the reader
-    /// (`sym.rs`); none while released.
-    sym: Option<Box<super::sym::Sym>>,
+    /// A FLAC, an Ogg or a DSD file, decoded here instead of by the
+    /// reader; none while released.
+    own: Option<Own>,
 }
 
-/// An error of Symphonia's as Media Foundation's are.
+/// A file decoded here, not by the reader: each seeks to its frame.
+enum Own {
+    /// FLAC and Ogg Vorbis (`sym.rs`).
+    Sym(Box<super::sym::Sym>),
+    /// DSF and DSDIFF (`dsd.rs`).
+    Dsd(Box<super::dsd::Dsd>),
+}
+
+impl Own {
+    fn seek(&mut self, frame: u64) -> Result<()> {
+        match self {
+            Own::Sym(s) => s.seek(frame),
+            Own::Dsd(d) => d.seek(frame),
+        }
+        .map_err(failed)
+    }
+
+    fn next(&mut self) -> Result<Option<Vec<f32>>> {
+        match self {
+            Own::Sym(s) => s.next(),
+            Own::Dsd(d) => d.next(),
+        }
+        .map_err(failed)
+    }
+}
+
+/// An error of Symphonia's or of `dsd.rs` as Media Foundation's are.
 fn failed(message: String) -> windows::core::Error {
     windows::core::Error::new(E_FAIL, message)
 }
@@ -116,10 +143,17 @@ impl Decoder {
     }
 
     fn open_file(path: &Path) -> Result<Decoder> {
-        if super::sym::decodes(path) {
+        let own = if super::sym::decodes(path) {
             let sym = Box::new(super::sym::Sym::open(path).map_err(failed)?);
-            let (rate, channels) = (sym.rate, sym.channels);
-            let duration = sym.frames.map_or(0, |n| {
+            Some((sym.rate, sym.channels, sym.frames, Own::Sym(sym)))
+        } else if super::dsd::is_dsd(path) {
+            let dsd = Box::new(super::dsd::Dsd::open(path).map_err(failed)?);
+            Some((dsd.rate, dsd.channels, Some(dsd.frames), Own::Dsd(dsd)))
+        } else {
+            None
+        };
+        if let Some((rate, channels, frames, own)) = own {
+            let duration = frames.map_or(0, |n| {
                 (i128::from(n) * i128::from(SECOND) / i128::from(rate)) as i64
             });
             return Ok(Decoder {
@@ -134,7 +168,7 @@ impl Decoder {
                 tail: VecDeque::new(),
                 carry: None,
                 live: None,
-                sym: Some(sym),
+                own: Some(own),
             });
         }
         let url = crate::win::wide(path);
@@ -195,7 +229,7 @@ impl Decoder {
             tail: VecDeque::new(),
             carry: None,
             live: None,
-            sym: None,
+            own: None,
         })
     }
 
@@ -214,7 +248,7 @@ impl Decoder {
             tail: VecDeque::new(),
             carry: None,
             live: Some(capture),
-            sym: None,
+            own: None,
         }
     }
 
@@ -245,7 +279,7 @@ impl Decoder {
     /// and the last samples given kept; nothing is read until `reacquire`.
     pub fn release(&mut self) {
         self.reader = None;
-        self.sym = None;
+        self.own = None;
         // Not given yet: read again with the rest.
         self.pending = None;
         self.skip_to = None;
@@ -253,7 +287,7 @@ impl Decoder {
     }
 
     pub fn released(&self) -> bool {
-        self.reader.is_none() && self.sym.is_none() && self.live.is_none()
+        self.reader.is_none() && self.own.is_none() && self.live.is_none()
     }
 
     /// The music's time `time` (100 ns) in frames, to the nearest.
@@ -263,10 +297,10 @@ impl Decoder {
     }
 
     /// The next block read from the file, with the reader's time of its
-    /// first sample (none from Symphonia, whose seek is exact).
+    /// first sample (none from a file decoded here, whose seek is exact).
     fn read_raw(&mut self) -> Result<Option<(Vec<f32>, Option<i64>)>> {
-        if let Some(sym) = &mut self.sym {
-            return Ok(sym.next().map_err(failed)?.map(|floats| (floats, None)));
+        if let Some(own) = &mut self.own {
+            return Ok(own.next()?.map(|floats| (floats, None)));
         }
         let Some(reader) = &self.reader else {
             return Err(E_FAIL.into());
@@ -275,12 +309,12 @@ impl Decoder {
     }
 
     /// The file read on from about the music's time `time` (100 ns): a
-    /// FLAC or an Ogg from its frame (`at` set), the reader near it.
+    /// file decoded here from its frame (`at` set), the reader near it.
     fn place(&mut self, time: i64) -> Result<()> {
-        if self.sym.is_some() {
+        if self.own.is_some() {
             let frame = self.trim.map_or(0, |t| t.start) + self.frames_at(time);
-            if let Some(sym) = &mut self.sym {
-                sym.seek(frame).map_err(failed)?;
+            if let Some(own) = &mut self.own {
+                own.seek(frame)?;
             }
             self.at = frame;
             return Ok(());
@@ -324,7 +358,7 @@ impl Decoder {
     /// came within `LOOK_FOR` seconds.
     fn find(&mut self, frames: u64, tail: &[f32]) -> Result<bool> {
         let channels = usize::from(self.channels.max(1));
-        if self.reader.is_none() && self.sym.is_none() {
+        if self.reader.is_none() && self.own.is_none() {
             return Ok(false);
         }
         // Too few to be sure of the place (just after a seek), or silence,
@@ -375,8 +409,8 @@ impl Decoder {
     pub fn seek(&mut self, time: i64) -> Result<()> {
         self.place(time)?;
         // The reader starts at the block that holds the time: what is
-        // before it is dropped. Symphonia's seek is exact.
-        self.skip_to = self.sym.is_none().then(|| self.reader_time(time.max(0)));
+        // before it is dropped. A seek of a file decoded here is exact.
+        self.skip_to = self.own.is_none().then(|| self.reader_time(time.max(0)));
         self.pending = None;
         self.carry = None;
         self.tail.clear();

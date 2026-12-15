@@ -80,6 +80,9 @@ pub fn open(path: &Path, options: ParseOptions) -> Result<TaggedFile, FileParseE
     if let Some(piece) = super::cue::piece(path) {
         return open(&piece.file, options);
     }
+    if crate::audio::dsd::is_dsd(path) {
+        return open_dsd(path);
+    }
     let (holed, file_type) = first_tag_view(path)?;
     let probe = Probe::new(BufReader::new(holed));
     let probe = match file_type {
@@ -91,6 +94,64 @@ pub fn open(path: &Path, options: ParseOptions) -> Result<TaggedFile, FileParseE
         super::id3v1::read_in_code_page(tag);
     }
     Ok(file)
+}
+
+/// A DSD file (`audio::dsd`), which lofty does not know: its properties
+/// from its header (its rate DSD's, one bit a sample), its tag the ID3v2
+/// tag it holds, read by lofty as an AIFF's `ID3 ` chunk; a DSDIFF without
+/// one, its own title and artist (`DIIN`). Its tags are not written.
+fn open_dsd(path: &Path) -> Result<TaggedFile, FileParseError> {
+    use lofty::properties::FileProperties;
+    use lofty::tag::{Tag, TagType};
+    let info = crate::audio::dsd::info(path)?;
+    let size = std::fs::metadata(path)?.len();
+    let ms = info.duration_ms();
+    let kbps = |bits: u128| (ms > 0).then(|| (bits / u128::from(ms)).min(u128::from(u32::MAX)) as u32);
+    let properties = FileProperties::new(
+        std::time::Duration::from_millis(ms),
+        kbps(u128::from(size) * 8),
+        Some((u64::from(info.rate) * u64::from(info.channels) / 1000) as u32),
+        Some(info.rate),
+        Some(1),
+        u8::try_from(info.channels).ok(),
+        None,
+    );
+    let mut tags: Vec<Tag> = match crate::audio::dsd::tag(path, &info)? {
+        Some(id3) => id3_tags(&id3),
+        None => Vec::new(),
+    };
+    if tags.is_empty() && !(info.title.is_empty() && info.artist.is_empty()) {
+        let mut tag = Tag::new(TagType::Id3v2);
+        if !info.title.is_empty() {
+            tag.insert_text(ItemKey::TrackTitle, info.title.clone());
+        }
+        if !info.artist.is_empty() {
+            tag.insert_text(ItemKey::TrackArtist, info.artist.clone());
+        }
+        tags.push(tag);
+    }
+    Ok(TaggedFile::new(FileType::Aiff, properties, tags))
+}
+
+/// The tags lofty reads of an ID3v2 tag's bytes, given to it as the `ID3 `
+/// chunk of an AIFF; none if it cannot read them.
+fn id3_tags(id3: &[u8]) -> Vec<lofty::tag::Tag> {
+    let pad = id3.len() % 2;
+    let mut aiff = b"FORM".to_vec();
+    aiff.extend_from_slice(&((4 + 8 + id3.len() + pad) as u32).to_be_bytes());
+    aiff.extend_from_slice(b"AIFFID3 ");
+    aiff.extend_from_slice(&(id3.len() as u32).to_be_bytes());
+    aiff.extend_from_slice(id3);
+    aiff.resize(aiff.len() + pad, 0);
+    Probe::new(std::io::Cursor::new(aiff))
+        .set_file_type(FileType::Aiff)
+        .options(ParseOptions::new().read_properties(false))
+        .read()
+        .map(|file| file.tags().to_vec())
+        .unwrap_or_else(|e| {
+            log::debug!("a DSD file's ID3v2 tag not read: {e}");
+            Vec::new()
+        })
 }
 
 /// `path` as `open` reads it (an MP3 without the ID3v2 tags after its
@@ -355,6 +416,40 @@ mod tests {
         );
         assert_eq!(walked.found.len(), 1);
         assert_eq!(walked.unreadable, vec![dir.join("not there")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A DSF's ID3v2 tag and properties are read, and a DSDIFF's own title
+    /// and artist.
+    #[test]
+    fn dsd_files_are_read() {
+        use lofty::config::WriteOptions;
+        use lofty::tag::{Tag, TagType};
+        let dir = std::env::temp_dir().join(format!("metalamp_tags_dsd_{}", std::process::id()));
+        let album = dir.join("Band").join("(2001) Folder");
+        std::fs::create_dir_all(&album).unwrap();
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Песня".into());
+        tag.set_artist("Band".into());
+        tag.set_album("Album".into());
+        tag.set_track(3);
+        let mut id3 = Vec::new();
+        tag.dump_to(&mut id3, WriteOptions::default()).unwrap();
+        let stream = crate::audio::dsd::testing::stream(&[1000.0, 2000.0], 0.3, 0.25);
+        let dsf = album.join("03 - x.dsf");
+        let bytes = crate::audio::dsd::testing::dsf(&stream, Some(&id3));
+        std::fs::write(&dsf, &bytes).unwrap();
+        let t = read(&dsf, bytes.len() as u64, 1).unwrap();
+        assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("Песня", "Band", "Album"));
+        assert_eq!((t.track, t.year), (3, 2001));
+        assert_eq!((t.duration_ms, t.sample_rate, t.channels), (250, 2_822_400, 2));
+        assert_eq!(t.bitrate, 5644);
+        let dff = album.join("04 - y.dff");
+        let bytes = crate::audio::dsd::testing::dff(&stream, "Own Title", "Own Artist");
+        std::fs::write(&dff, &bytes).unwrap();
+        let t = read(&dff, bytes.len() as u64, 1).unwrap();
+        assert_eq!((t.title.as_str(), t.artist.as_str(), t.album.as_str()), ("Own Title", "Own Artist", "Folder"));
+        assert_eq!((t.track, t.duration_ms, t.sample_rate), (0, 250, 2_822_400));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
