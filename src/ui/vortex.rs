@@ -31,7 +31,8 @@ use std::f32::consts::{PI, TAU};
 use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2};
 
 use crate::palette::{self, VisualPalette};
-use crate::ui::beat::{Beat, Rng};
+use crate::audio::analysis::onset::Beat;
+use super::draw::Rng;
 
 /// The bands of the levels fed (the bass and the overall level).
 pub const BANDS: usize = 32;

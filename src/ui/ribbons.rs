@@ -13,7 +13,7 @@ use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Rect, pos2};
 
-use super::beat::Beat;
+use crate::audio::analysis::onset::Beat;
 use crate::palette;
 use crate::settings::Visual;
 

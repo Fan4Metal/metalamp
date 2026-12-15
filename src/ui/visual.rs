@@ -41,7 +41,8 @@ use crate::audio::vis::Heard;
 use crate::palette;
 use crate::settings::Visual;
 use crate::ui::aurora::{self, Aurora};
-use crate::ui::beat::{Beat, level_at};
+use crate::audio::analysis::onset::Beat;
+use super::draw::level_at;
 use crate::ui::cloth::{self, Cloth};
 use crate::ui::fire::{self, Fire};
 use crate::ui::goniometer::Goniometer;
@@ -103,7 +104,7 @@ const GRAM_BAR: usize = 3;
 const GRAM_FALL_S: f32 = 0.5;
 const GRAM_HOLD_S: f32 = 0.4;
 const GRAM_PEAK_FALL_S: f32 = 0.9;
-/// A beat (`beat::Beat`) brightens the columns written while its kick
+/// A beat (`onset::Beat`) brightens the columns written while its kick
 /// lasts by this share, and lights the live spectrum.
 const GRAM_KICK: f32 = 0.25;
 /// The share of the history's width on the left over which it fades.

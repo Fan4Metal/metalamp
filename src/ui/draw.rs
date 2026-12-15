@@ -1,0 +1,187 @@
+//! What the scenes share in drawing: a small random generator (xorshift,
+//! no dependency), levels between bands (`level_at`) and the soft lights
+//! the scenes paint with (`glow`, `ribbon`, `ellipse`, `ring`).
+
+use egui::{Color32, Mesh, Pos2, Vec2, vec2};
+use std::f32::consts::TAU;
+
+/// Xorshift64: enough for flames and sparks.
+pub struct Rng(u64);
+
+impl Default for Rng {
+    fn default() -> Self {
+        Rng(0x9e37_79b9_7f4a_7c15)
+    }
+}
+
+impl Rng {
+    /// Seeded from the clock: another sequence each time (the default's
+    /// is always the same).
+    pub fn from_clock() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        // Xorshift stays at 0 from 0.
+        let mut rng = Rng((nanos ^ 0x9e37_79b9_7f4a_7c15) | 1);
+        rng.next();
+        rng
+    }
+
+    /// `items` in a random order (Fisher-Yates).
+    pub fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            let j = (self.next() % (i as u64 + 1)) as usize;
+            items.swap(i, j);
+        }
+    }
+
+    pub fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    /// A number in 0..1.
+    pub fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// A number in `from..to`.
+    pub fn between(&mut self, from: f32, to: f32) -> f32 {
+        from + (to - from) * self.unit()
+    }
+}
+
+/// `levels` read at `place` (0: the first, 1: the last), between the two
+/// about it.
+pub fn level_at(levels: &[f32], place: f32) -> f32 {
+    match levels.len() {
+        0 => 0.0,
+        1 => levels[0],
+        n => {
+            let f = place.clamp(0.0, 1.0) * (n - 1) as f32;
+            let i = (f as usize).min(n - 2);
+            let t = f - i as f32;
+            levels[i] * (1.0 - t) + levels[i + 1] * t
+        }
+    }
+}
+
+/// A colour added to what is under it (premultiplied with no coverage):
+/// light on a dark ground. On a light one, laid over it as usual.
+pub fn glow(colour: egui::Color32, alpha: f32, dark: bool) -> egui::Color32 {
+    let c = colour.gamma_multiply(alpha.clamp(0.0, 1.0));
+    if dark {
+        egui::Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), 0)
+    } else {
+        c
+    }
+}
+
+/// A line through `points`, `half(i)` of its width either side of point
+/// `i`, `colour(i, p)` along its middle: fading to nothing at its sides
+/// (`soft`), else solid with an edge of `FEATHER` fading out.
+pub fn ribbon(
+    mesh: &mut Mesh,
+    points: &[Pos2],
+    half: impl Fn(usize) -> f32,
+    colour: impl Fn(usize, Pos2) -> Color32,
+    soft: bool,
+) {
+    const FEATHER: f32 = 0.7;
+    let n = points.len();
+    if n < 2 {
+        return;
+    }
+    let across = if soft { 3 } else { 4 };
+    let base = mesh.vertices.len() as u32;
+    for (i, &p) in points.iter().enumerate() {
+        let way = points[(i + 1).min(n - 1)] - points[i.saturating_sub(1)];
+        let normal = if way.length() > 1e-3 {
+            way.normalized().rot90()
+        } else {
+            vec2(0.0, 1.0)
+        };
+        let h = half(i).max(0.05);
+        let c = colour(i, p);
+        if soft {
+            mesh.colored_vertex(p - normal * h, Color32::TRANSPARENT);
+            mesh.colored_vertex(p, c);
+            mesh.colored_vertex(p + normal * h, Color32::TRANSPARENT);
+        } else {
+            mesh.colored_vertex(p - normal * (h + FEATHER), Color32::TRANSPARENT);
+            mesh.colored_vertex(p - normal * h, c);
+            mesh.colored_vertex(p + normal * h, c);
+            mesh.colored_vertex(p + normal * (h + FEATHER), Color32::TRANSPARENT);
+        }
+    }
+    for i in 0..n as u32 - 1 {
+        let a = base + across * i;
+        let b = a + across;
+        for k in 0..across - 1 {
+            mesh.add_triangle(a + k, a + k + 1, b + k + 1);
+            mesh.add_triangle(a + k, b + k + 1, b + k);
+        }
+    }
+}
+
+/// A soft light at `centre`, `colour` there fading to nothing at `radii`.
+pub fn ellipse(mesh: &mut Mesh, centre: Pos2, radii: Vec2, colour: Color32) {
+    const SIDES: u32 = 24;
+    if radii.min_elem() < 0.5 || colour == Color32::TRANSPARENT {
+        return;
+    }
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(centre, colour);
+    for i in 0..SIDES {
+        let a = TAU * i as f32 / SIDES as f32;
+        mesh.colored_vertex(
+            centre + vec2(a.cos() * radii.x, a.sin() * radii.y),
+            Color32::TRANSPARENT,
+        );
+        mesh.add_triangle(base, base + 1 + i, base + 1 + (i + 1) % SIDES);
+    }
+}
+
+/// A soft ring about `centre`, `radius` to its middle, `colour` there
+/// fading to nothing `half` inside and outside it.
+pub fn ring(mesh: &mut Mesh, centre: Pos2, radius: f32, half: f32, colour: Color32) {
+    const SIDES: u32 = 48;
+    if radius < 0.5 || half < 0.1 || colour == Color32::TRANSPARENT {
+        return;
+    }
+    let base = mesh.vertices.len() as u32;
+    for i in 0..SIDES {
+        let a = TAU * i as f32 / SIDES as f32;
+        let way = vec2(a.cos(), a.sin());
+        mesh.colored_vertex(centre + way * (radius - half).max(0.0), Color32::TRANSPARENT);
+        mesh.colored_vertex(centre + way * radius, colour);
+        mesh.colored_vertex(centre + way * (radius + half), Color32::TRANSPARENT);
+    }
+    for i in 0..SIDES {
+        let a = base + 3 * i;
+        let b = base + 3 * ((i + 1) % SIDES);
+        for k in 0..2 {
+            mesh.add_triangle(a + k, a + k + 1, b + k + 1);
+            mesh.add_triangle(a + k, b + k + 1, b + k);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_between_bands() {
+        assert_eq!(level_at(&[], 0.5), 0.0);
+        assert_eq!(level_at(&[0.0, 1.0], 0.25), 0.25);
+        assert_eq!(level_at(&[0.0, 1.0, 0.0], 1.0), 0.0);
+        assert_eq!(level_at(&[0.2, 0.4], 7.0), 0.4);
+        let mut rng = Rng::default();
+        assert!((0..1000).all(|_| (0.0..1.0).contains(&rng.unit())));
+    }
+}

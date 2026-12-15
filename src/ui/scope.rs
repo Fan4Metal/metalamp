@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
-use super::beat::glow;
+use super::draw::glow;
 use crate::palette;
 use crate::settings::Visual;
 

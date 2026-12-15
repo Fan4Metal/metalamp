@@ -15,7 +15,8 @@ use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Rect, pos2};
 
-use super::beat::{Beat, glow, level_at};
+use crate::audio::analysis::onset::Beat;
+use super::draw::{glow, level_at};
 use crate::palette;
 
 /// The bands of the levels fed.

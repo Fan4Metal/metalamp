@@ -1,5 +1,5 @@
 //! Ripples: a still pond seen from above its near shore, drops falling
-//! on it as notes start in the analyzer's bands (`beat::Onsets`): the
+//! on it as notes start in the analyzer's bands (`onset::Onsets`): the
 //! bass on the left, its rings wide, slow and long-lived, the treble on
 //! the right, small and quick. Each drop jumps up as a splash and sends
 //! out a few crests, ellipses flattened by the view, smaller further
@@ -14,7 +14,8 @@ use std::f32::consts::TAU;
 use egui::epaint::PathStroke;
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
-use super::beat::{Beat, Onsets, Rng, glow};
+use crate::audio::analysis::onset::{Beat, Onsets};
+use super::draw::{Rng, glow};
 use crate::palette;
 use crate::settings::Visual;
 
@@ -306,7 +307,7 @@ impl Ripples {
                 );
                 if dark {
                     let r = (5.0 + 7.0 * d.strength * (1.0 - t)) * scale;
-                    super::beat::ellipse(&mut splashes, centre, vec2(r, r * 0.7),
+                    super::draw::ellipse(&mut splashes, centre, vec2(r, r * 0.7),
                         glow(colours.at(1.0, d.place), 0.6 * light, true));
                 }
             }

@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 
 use egui::{Color32, Mesh, Painter, Rect, Stroke, pos2};
 
-use super::beat::Attack;
+use crate::audio::analysis::onset::Attack;
 use crate::palette;
 use crate::settings::Visual;
 

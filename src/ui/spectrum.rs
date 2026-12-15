@@ -1,33 +1,17 @@
 //! The spectrum analyzer on the right of the player bar:
-//! bars over log-spaced bands with peaks that hold and fall. The samples
-//! heard now (`audio::vis::Tap`) go through a Hann window and a radix-2
-//! FFT of `N` points; a band's level is the loudest bin in it, in
-//! decibels of full scale, tilted up towards the high end (music is
-//! pink: without the tilt the right half would lie flat), over
-//! `RANGE_DB`.
+//! bars over log-spaced bands with peaks that hold and fall, the bands'
+//! levels those of the analysis (`audio::analysis::spectrum`).
 
-use crate::audio::dsp::fft::fft;
-use std::f32::consts::PI;
 use std::time::Instant;
 
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, pos2};
 
+use crate::audio::analysis::spectrum::{self as analysis, Fft};
+pub use crate::audio::analysis::spectrum::N;
 use crate::palette;
-use crate::ui::beat::{glow, ribbon};
+use super::draw::{glow, ribbon};
 
-/// The window: 2048 frames, 46 ms at 44.1 kHz; bins of 21.5 Hz.
-pub const N: usize = 2048;
-/// The band edges, in hertz.
-const F_LO: f32 = 40.0;
-const F_HI: f32 = 16000.0;
-/// The floor of the bars in decibels of full scale, and the level of a
-/// full bar (music is mastered a few dB under full scale).
-const RANGE_DB: f32 = 60.0;
-const TOP_DB: f32 = -6.0;
-/// Decibels added per octave above `TILT_REF_HZ` (taken away below).
-const TILT_DB_PER_OCTAVE: f32 = 3.0;
-const TILT_REF_HZ: f32 = 500.0;
 /// A bar falls the whole height in this many seconds.
 const FALL_S: f32 = 0.45;
 /// A peak stays this long, then falls with a growing speed.
@@ -47,11 +31,8 @@ const LED_UNLIT: f32 = 0.09;
 pub const CURVE_PITCH: f32 = 4.0;
 
 pub struct Analyzer {
-    window: Vec<f32>,
-    /// The twiddles: `(cos, sin)` of `-2π k / N`.
-    twiddles: Vec<(f32, f32)>,
-    re: Vec<f32>,
-    im: Vec<f32>,
+    fft: Fft,
+    magnitudes: Vec<f32>,
     /// The bars' heights, 0 to 1.
     bars: Vec<f32>,
     /// Each peak's height and how long it has been falling (negative:
@@ -68,20 +49,9 @@ impl Default for Analyzer {
 
 impl Analyzer {
     pub fn new() -> Analyzer {
-        let window = (0..N)
-            .map(|i| 0.5 - 0.5 * (2.0 * PI * i as f32 / N as f32).cos())
-            .collect();
-        let twiddles = (0..N / 2)
-            .map(|k| {
-                let a = -2.0 * PI * k as f32 / N as f32;
-                (a.cos(), a.sin())
-            })
-            .collect();
         Analyzer {
-            window,
-            twiddles,
-            re: vec![0.0; N],
-            im: vec![0.0; N],
+            fft: Fft::new(),
+            magnitudes: Vec::with_capacity(N / 2),
             bars: Vec::new(),
             peaks: Vec::new(),
             last: Instant::now(),
@@ -164,45 +134,8 @@ impl Analyzer {
 
     /// The bands' levels, 0 to 1, of `samples` at `rate`.
     pub fn levels(&mut self, samples: &[f32], rate: u32, bands: usize) -> Vec<f32> {
-        for ((re, im), (s, w)) in self
-            .re
-            .iter_mut()
-            .zip(&mut self.im)
-            .zip(samples.iter().zip(&self.window))
-        {
-            *re = s * w;
-            *im = 0.0;
-        }
-        fft(&mut self.re, &mut self.im, &self.twiddles);
-        let bin_hz = rate as f32 / N as f32;
-        let f_hi = F_HI.min(rate as f32 / 2.0 * 0.9);
-        let ratio = f_hi / F_LO;
-        let magnitude = |k: usize| (self.re[k] * self.re[k] + self.im[k] * self.im[k]).sqrt();
-        (0..bands)
-            .map(|b| {
-                let lo = F_LO * ratio.powf(b as f32 / bands as f32);
-                let hi = F_LO * ratio.powf((b + 1) as f32 / bands as f32);
-                let (k0, k1) = (lo / bin_hz, hi / bin_hz);
-                let mag = if k1 - k0 < 1.0 {
-                    // Narrower than a bin: between the two bins around its
-                    // centre, so neighbouring bands do not step.
-                    let c = (k0 + k1) / 2.0;
-                    let k = (c as usize).min(N / 2 - 2);
-                    let t = c - k as f32;
-                    magnitude(k) * (1.0 - t) + magnitude(k + 1) * t
-                } else {
-                    let first = (k0.ceil() as usize).min(N / 2 - 1);
-                    let last = (k1.floor() as usize).clamp(first, N / 2 - 1);
-                    (first..=last).map(magnitude).fold(0.0, f32::max)
-                };
-                // A Hann window halves a sine's peak; the FFT gives N/2 of
-                // it: a full-scale sine is 0 dB.
-                let amplitude = mag * 4.0 / N as f32;
-                let db = 20.0 * amplitude.max(1e-9).log10();
-                let tilt = TILT_DB_PER_OCTAVE * ((lo * hi).sqrt() / TILT_REF_HZ).log2();
-                ((db + tilt - TOP_DB + RANGE_DB) / RANGE_DB).clamp(0.0, 1.0)
-            })
-            .collect()
+        self.fft.magnitudes(samples, &mut self.magnitudes);
+        analysis::levels(&self.magnitudes, rate, bands)
     }
 
     /// Paints the bars in `rect`.
@@ -475,50 +408,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fft_finds_a_sine() {
-        let a = Analyzer::new();
-        let bin = 100;
-        let mut re: Vec<f32> = (0..N)
-            .map(|i| 0.5 * (2.0 * PI * bin as f32 * i as f32 / N as f32).cos())
-            .collect();
-        let mut im = vec![0.0; N];
-        fft(&mut re, &mut im, &a.twiddles);
-        let mags: Vec<f32> = (0..N / 2)
-            .map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt())
-            .collect();
-        let (peak, &m) = mags
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .unwrap();
-        assert_eq!(peak, bin);
-        // A cosine of amplitude A gives A·N/2 in its bin.
-        assert!((m - 0.5 * N as f32 / 2.0).abs() < 1.0, "{m}");
-        assert!(mags[bin + 10] < 0.01 * m);
-    }
-
-    #[test]
-    fn a_full_scale_sine_fills_its_band_and_silence_none() {
+    fn silence_shows_nothing() {
         let mut a = Analyzer::new();
-        let rate = 44100;
-        let f = 1000.0;
-        let sine: Vec<f32> = (0..N)
-            .map(|i| (2.0 * PI * f * i as f32 / rate as f32).sin())
-            .collect();
-        let levels = a.levels(&sine, rate, 32);
-        let (loudest, &l) = levels
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .unwrap();
-        // 1 kHz among 32 bands of 40 Hz to 16 kHz: band 17.
-        let ratio: f32 = F_HI / F_LO;
-        let expected = ((f / F_LO).ln() / ratio.ln() * 32.0) as usize;
-        assert_eq!(loudest, expected);
-        assert!(l > 0.95, "{l}");
-        assert!(levels[0] < 0.2 && levels[31] < 0.2, "{levels:?}");
-        let silence = a.levels(&vec![0.0; N], rate, 32);
-        assert!(silence.iter().all(|&l| l == 0.0));
+        assert!(a.levels(&vec![0.0; N], 44100, 32).iter().all(|&l| l == 0.0));
         a.feed(None, 0, 32);
         assert!(!a.active());
     }

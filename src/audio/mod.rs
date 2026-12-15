@@ -27,6 +27,7 @@
 //! equal-power curves ([`Fade`]); the next track's segment starts where the
 //! fade does, so it is heard (and reported) from then on.
 
+pub mod analysis;
 pub mod capture;
 pub mod decoder;
 pub mod dsd;

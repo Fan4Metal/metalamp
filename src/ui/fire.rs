@@ -42,7 +42,8 @@ use egui::{
 };
 use std::f32::consts::TAU;
 
-use super::beat::{Beat, Rng, ellipse, glow, level_at, ribbon, ring};
+use crate::audio::analysis::onset::Beat;
+use super::draw::{Rng, ellipse, glow, level_at, ribbon, ring};
 use crate::palette;
 
 /// The bands of the levels fed.

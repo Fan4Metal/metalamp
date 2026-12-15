@@ -18,7 +18,8 @@ use std::collections::VecDeque;
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-use super::beat::{Beat, glow, ribbon};
+use crate::audio::analysis::onset::Beat;
+use super::draw::{glow, ribbon};
 use crate::palette;
 
 /// The bands of a row.

@@ -2,7 +2,7 @@
 //! with the bass, crackling with short tendrils as many as the treble is
 //! loud (a plasma globe's); faint arcs flickering from it to both ends
 //! while there is sound, drawn anew every `ARC_S`; and on each beat
-//! (`beat::Beat`) bolts striking from it
+//! (`onset::Beat`) bolts striking from it
 //! to the display's edges, as real lightning does: a leader grows from the
 //! core to the edge in `LEADER_S` with a bright tip, its branches growing
 //! from it as it passes (and branches of branches), then the return
@@ -14,14 +14,15 @@
 //! midpoint displacement: each span's middle moved across it by a random
 //! share of its length, `DEPTH` times over. Painted as ribbons narrowing
 //! to their tips: a wide soft halo, a coloured glow, a hot core, added to
-//! the ground on a dark theme (`beat::glow`), so where they cross they
+//! the ground on a dark theme (`draw::glow`), so where they cross they
 //! brighten. Fed the analyzer's levels (`spectrum::Analyzer::levels`).
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::TAU;
 
 use crate::palette;
-use crate::ui::beat::{Attack, Beat, Rng, ellipse, glow, ribbon};
+use crate::audio::analysis::onset::{Attack, Beat};
+use super::draw::{Rng, ellipse, glow, ribbon};
 
 /// The bands of the levels fed.
 pub const BANDS: usize = 32;
@@ -35,7 +36,7 @@ const TENDRIL_S: f32 = 0.05;
 const TENDRILS: f32 = 7.0;
 const TENDRIL_FROM: f32 = 0.12;
 /// An accent: the upper two thirds' mean over `ACCENT_FROM` and
-/// `ACCENT_RISE` over both of its running means (`beat::Attack`); it
+/// `ACCENT_RISE` over both of its running means (`onset::Attack`); it
 /// strikes at `ACCENT_SHARE` of its strength, `ACCENT_GAP_S` after the
 /// last strike, leaving the main stroke room before a snare or cymbal.
 const ACCENT_FROM: f32 = 0.22;

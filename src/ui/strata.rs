@@ -19,7 +19,8 @@ use std::f32::consts::TAU;
 use egui::epaint::PathStroke;
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 
-use super::beat::{Beat, glow};
+use crate::audio::analysis::onset::Beat;
+use super::draw::glow;
 use super::visual::smoothed;
 use crate::palette;
 use crate::settings::Visual;

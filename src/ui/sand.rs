@@ -6,7 +6,8 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, vec2};
 
-use super::beat::{Beat, Rng, glow};
+use crate::audio::analysis::onset::Beat;
+use super::draw::{Rng, glow};
 use crate::{palette, settings::Visual};
 
 pub const BANDS: usize = 24;

@@ -16,7 +16,8 @@ use std::f32::consts::TAU;
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-use super::beat::{Beat, Rng, glow, level_at};
+use crate::audio::analysis::onset::Beat;
+use super::draw::{Rng, glow, level_at};
 use crate::palette;
 use crate::settings::Visual;
 

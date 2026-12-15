@@ -16,7 +16,7 @@ use std::f32::consts::{PI, TAU};
 use egui::epaint::PathStroke;
 use egui::{Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-use super::beat::glow;
+use super::draw::glow;
 use super::notes;
 use crate::palette;
 

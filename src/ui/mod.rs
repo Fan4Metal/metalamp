@@ -6,7 +6,7 @@
 pub mod about;
 pub mod aurora;
 pub mod cloth;
-pub mod beat;
+pub mod draw;
 pub mod eq_window;
 pub mod fire;
 pub mod goniometer;

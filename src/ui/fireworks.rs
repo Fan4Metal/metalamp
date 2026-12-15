@@ -1,5 +1,5 @@
 //! Fireworks (in the sparks' place: a fountain of streaks the user found
-//! dull). Rockets go up as notes start in the bands (`beat::Onsets`, the
+//! dull). Rockets go up as notes start in the bands (`onset::Onsets`, the
 //! bass on the left, the treble on the right) and wait near the top of
 //! their climb for the next clear note in their stretch, bursting on it as
 //! small shells (going out unburst if none comes), so every burst is on
@@ -22,7 +22,8 @@ use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 
-use super::beat::{Beat, Onsets, Rng, glow};
+use crate::audio::analysis::onset::{Beat, Onsets};
+use super::draw::{Rng, glow};
 use crate::palette;
 use crate::settings::Visual;
 

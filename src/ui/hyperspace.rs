@@ -14,7 +14,8 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, vec2};
 
-use super::beat::{Beat, Rng, ellipse, glow, level_at, ribbon};
+use crate::audio::analysis::onset::Beat;
+use super::draw::{Rng, ellipse, glow, level_at, ribbon};
 use crate::palette;
 use crate::settings::Visual;
 
