@@ -610,16 +610,19 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xe0f0ff, 0xe0fffb, 0xf2e8ff],
             by_level: false,
         },
-        // A vibrating plate, from copper at the ends to gold in the centre.
-        // Chrome: steel blue, ice blue and amber, with warm white glints.
-        Visual::LiquidMetal => Scheme {
+        // Marbling paints: a deep ultramarine and violet, cornflower and
+        // orchid, a pale lavender, white veins.
+        Visual::Marble => Scheme {
             rows: &[
-                (0.0, &[0x101c28, 0x183744, 0x4a2508]),
-                (1.0, &[0x508cb6, 0x97e5ff, 0xffa131]),
+                (0.0, &[0x0e1048, 0x1e0c4a]),
+                (0.3, &[0x2236c8, 0x5a22c0]),
+                (0.65, &[0x6a8cff, 0xb07cff]),
+                (1.0, &[0xdde4ff, 0xf0e0ff]),
             ],
-            peak: &[0xfffaeb],
+            peak: &[0xffffff],
             by_level: false,
         },
+        // A vibrating plate, from copper at the ends to gold in the centre.
         Visual::Sand => Scheme {
             rows: &[
                 (0.0, &[0x692416, 0x754508, 0x692416]),

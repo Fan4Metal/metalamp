@@ -831,7 +831,7 @@ impl BarLayout {
 }
 
 /// The visualizations, declared once: the enum (its key in `settings.json`
-/// the variant's name in snake case, `liquid_metal`) and `Visual::ALL`, in the order
+/// the variant's name in snake case, `fireworks`) and `Visual::ALL`, in the order
 /// declared. A new one is a line here, where the menu should show it; the
 /// compiler then asks for its name (`Visual::label`), its colours
 /// (`palette::scheme`) and its scene (`ui::scene::scene_for`).
@@ -897,8 +897,11 @@ visuals! {
     Ripples,
     /// Grains gather along the nodes of a vibrating plate.
     Sand,
-    /// Two sheets of liquid metal meet on the beats and part in droplets.
-    LiquidMetal,
+    /// Paints swirling as on marbled paper, stirred on the beats, drops
+    /// of paint falling as notes start (liquid metal's place, which it
+    /// takes in older settings).
+    #[serde(alias = "liquid_metal")]
+    Marble,
     /// Three ribbons of light (the bass, the middle, the treble) winding
     /// across, turning, swelling with their bands, bent by the beats.
     Ribbons,
@@ -942,7 +945,7 @@ impl Visual {
             Visual::Cloth => tr!("Cloth", "Полотно"),
             Visual::Ripples => tr!("Ripples", "Рябь"),
             Visual::Sand => tr!("Sound sand", "Звуковой песок"),
-            Visual::LiquidMetal => tr!("Liquid metal", "Жидкий металл"),
+            Visual::Marble => tr!("Liquid marble", "Жидкий мрамор"),
             Visual::Ribbons => tr!("Ribbons", "Ленты"),
             Visual::Waveform => tr!("Waveform", "Волна"),
             Visual::Scope => tr!("Oscilloscope", "Осциллограф"),
@@ -1534,7 +1537,7 @@ mod tests {
             assert_eq!(Visual::ALL.iter().filter(|&&w| w == v).count(), 1);
         }
         // The radial spectrum gave way to the lightning, the sparks to the
-        // fireworks.
+        // fireworks, the liquid metal to the marble.
         assert_eq!(
             serde_json::from_str::<Visual>("\"radial\"").unwrap(),
             Visual::Lightning
@@ -1542,6 +1545,10 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Visual>("\"sparks\"").unwrap(),
             Visual::Fireworks
+        );
+        assert_eq!(
+            serde_json::from_str::<Visual>("\"liquid_metal\"").unwrap(),
+            Visual::Marble
         );
     }
 
