@@ -14,8 +14,7 @@ use std::f32::consts::TAU;
 use egui::epaint::PathStroke;
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
-use crate::audio::analysis::Pulse;
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
 use super::draw::{Rng, glow};
 use crate::palette;
@@ -118,9 +117,8 @@ pub struct Ripples {
     /// The notes started in each band since the frame before, set by
     /// the visualizer before each feed (`Analysis::starts`).
     pub starts: Vec<f32>,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
-    pub beat: Pulse,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     rng: Rng,
     /// The sound heard, in seconds: the streaks' clock.
     time: f32,
@@ -139,7 +137,7 @@ impl Ripples {
         Ripples {
             drops: Vec::new(),
             starts: Vec::new(),
-            beat: Pulse::default(),
+            beat: Beat::new(),
             rng: Rng::default(),
             time: 0.0,
             shown: false,
@@ -193,7 +191,7 @@ impl Ripples {
             let y = self.rng.between(FARTHEST, NEAREST);
             self.drops.push(Drop { x, y, place, strength, age: 0.0, great: false });
         }
-        if let Some(strength) = self.beat.struck {
+        if let Some(strength) = self.beat.struck() {
             let x = self.rng.between(0.35, 0.65);
             self.drops.push(Drop {
                 x,
@@ -224,7 +222,7 @@ impl Ripples {
         let colours = palette::visual_for(Visual::Ripples);
         let dark = colours.is_dark();
         let (w, h) = (rect.width(), rect.height());
-        let kick = self.beat.kick;
+        let kick = self.beat.kick();
 
         // The surface: faint streaks, closer together further back,
         // swaying more as a beat's wave passes.
@@ -349,7 +347,7 @@ impl Scene for Ripples {
     }
 
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
-        self.beat = sound.pulse();
+        self.beat.hear(sound);
         self.starts = sound.starts(BANDS);
         let levels = sound.levels_heard(BANDS);
         let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
@@ -374,11 +372,11 @@ mod tests {
         /// As the visualizer feeds it.
         fn feed(&mut self, heard: Option<(&[f32], f32)>, dt: f32, width: f32) {
             match heard {
-                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.struck = None,
+                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.pulse.struck = None,
                 _ => {
                     let (levels, seconds) = heard.map_or((None, dt), |(l, s)| (Some(l), s));
                     let (beat, starts) = self.driver.hear(levels, seconds, BANDS);
-                    self.scene.beat = beat;
+                    self.scene.beat.pulse = beat;
                     self.scene.starts = starts;
                 }
             }

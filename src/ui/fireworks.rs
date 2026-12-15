@@ -22,8 +22,7 @@ use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 
-use crate::audio::analysis::Pulse;
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
 use super::draw::{Rng, glow};
 use crate::palette;
@@ -200,9 +199,8 @@ pub struct Fireworks {
     rockets: Vec<Rocket>,
     flashes: Vec<Flash>,
     size: Vec2,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
-    pub beat: Pulse,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     /// The notes started in each band since the frame before, set by
     /// the visualizer before each feed (`Analysis::starts`).
     pub starts: Vec<f32>,
@@ -233,7 +231,7 @@ impl Fireworks {
             rockets: Vec::new(),
             flashes: Vec::new(),
             size: Vec2::ZERO,
-            beat: Pulse::default(),
+            beat: Beat::new(),
             starts: Vec::new(),
             since: [LAUNCH_GAP_S; GROUPS],
             idle: 0.0,
@@ -263,7 +261,7 @@ impl Fireworks {
             return;
         }
         let dt = dt.min(MOST_DT);
-        let struck = self.beat.struck;
+        let struck = self.beat.struck();
         let mut starts = std::mem::take(&mut self.starts);
         starts.resize(GROUPS, 0.0);
         for s in &mut self.since {
@@ -296,7 +294,7 @@ impl Fireworks {
                     self.launch(place, strength);
                 }
             }
-            if self.idle > IDLE_S && self.beat.level > IDLE_FROM && self.rockets.is_empty() {
+            if self.idle > IDLE_S && self.beat.pulse.level > IDLE_FROM && self.rockets.is_empty() {
                 let place = self.rng.unit();
                 self.launch(place, 0.5);
             }
@@ -729,7 +727,7 @@ impl Fireworks {
         !self.sparks.is_empty()
             || !self.rockets.is_empty()
             || !self.flashes.is_empty()
-            || self.beat.level > 0.0
+            || self.beat.pulse.level > 0.0
     }
 
     pub fn paint(&self, painter: &Painter, rect: Rect) {
@@ -955,7 +953,7 @@ impl Scene for Fireworks {
 
     fn hear(&mut self, sound: &Sound, size: Vec2) {
         let _ = size;
-        self.beat = sound.pulse();
+        self.beat.hear(sound);
         self.starts = sound.starts(GROUPS);
         let levels = sound.levels(BANDS);
         self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
@@ -973,6 +971,7 @@ impl Scene for Fireworks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Pulse;
     use crate::audio::analysis::Driven;
 
     impl Driven<Fireworks> {
@@ -980,10 +979,10 @@ mod tests {
         fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32, size: Vec2) {
             if levels.is_none() || moved {
                 let (beat, starts) = self.driver.hear(levels, dt.min(MOST_DT), GROUPS);
-                self.scene.beat = beat;
+                self.scene.beat.pulse = beat;
                 self.scene.starts = starts;
             } else {
-                self.scene.beat.struck = None;
+                self.scene.beat.pulse.struck = None;
             }
             self.scene.feed(levels, moved, dt, size);
         }
@@ -1196,7 +1195,7 @@ mod tests {
             }
             let event = struck.is_some() | starts.iter().any(|&s| s > 0.0);
             events += usize::from(event);
-            f.beat = struck.map_or_else(Pulse::default, Pulse::beat);
+            f.beat.pulse = struck.map_or_else(Pulse::default, Pulse::beat);
             f.starts = starts.clone();
             f.feed(Some(levels), true, 0.02, SIZE);
             let new: Vec<&Flash> = f.flashes.iter().filter(|x| x.age <= 0.021).collect();

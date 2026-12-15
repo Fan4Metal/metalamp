@@ -14,8 +14,7 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, vec2};
 
-use crate::audio::analysis::Pulse;
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use super::draw::{Rng, ellipse, glow, level_at, ribbon};
 use crate::palette;
 use crate::settings::Visual;
@@ -86,9 +85,8 @@ pub struct Hyperspace {
     stars: Vec<Star>,
     /// The bands' levels shown, shaped and falling.
     levels: Vec<f32>,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
-    pub beat: Pulse,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     speed: f32,
     surge: f32,
     flash: f32,
@@ -110,9 +108,9 @@ impl Hyperspace {
         Hyperspace {
             stars: Vec::new(),
             levels: vec![0.0; BANDS],
-            beat: Pulse::default(),
-            speed: 0.0,
+            beat: Beat::new(),
             surge: 0.0,
+            speed: 0.0,
             flash: 0.0,
             time: 0.0,
             presence: 0.0,
@@ -148,7 +146,7 @@ impl Hyperspace {
             let heard = levels.map_or(0.0, |l| shaped(level_at(l, place)));
             *shown = heard.max(*shown - dt / FALL_S);
         }
-        if let Some(strength) = self.beat.struck {
+        if let Some(strength) = self.beat.struck() {
             self.surge = self.surge.max(strength);
             if strength >= JUMP {
                 self.flash = self.flash.max(strength);
@@ -157,7 +155,7 @@ impl Hyperspace {
         self.surge = (self.surge - dt / SURGE_S).max(0.0);
         self.flash = (self.flash - dt / FLASH_S).max(0.0);
         let target = if levels.is_some() {
-            let level = shaped(self.beat.level);
+            let level = shaped(self.beat.pulse.level);
             CRUISE + LEVEL_SPEED * level * level + SURGE_SPEED * self.surge * self.surge
         } else {
             0.0
@@ -373,7 +371,7 @@ fn dot(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
 impl Scene for Hyperspace {
     fn hear(&mut self, sound: &Sound, size: Vec2) {
         let _ = size;
-        self.beat = sound.pulse();
+        self.beat.hear(sound);
         let levels = sound.levels(BANDS);
         self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
     }
@@ -397,10 +395,10 @@ mod tests {
         fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32, size: Vec2) {
             if levels.is_none() || moved {
                 let (beat, starts) = self.driver.hear(levels, dt, 0);
-                self.scene.beat = beat;
+                self.scene.beat.pulse = beat;
                 let _ = starts;
             } else {
-                self.scene.beat.struck = None;
+                self.scene.beat.pulse.struck = None;
             }
             self.scene.feed(levels, moved, dt, size);
         }

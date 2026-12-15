@@ -19,8 +19,7 @@ use std::f32::consts::{PI, TAU};
 use egui::{Color32, Mesh, Painter, Pos2, Rect, vec2};
 
 use crate::audio::analysis::onset::ONSET_FROM;
-use crate::audio::analysis::{BeatInfo, Pulse};
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
 use super::draw::{Rng, ellipse, glow, ribbon};
 use crate::palette;
@@ -67,10 +66,8 @@ pub struct Harp {
     /// The notes started in each band since the frame before, set by
     /// the visualizer before each feed (`Analysis::starts`).
     pub starts: Vec<f32>,
-    /// The beat heard, and the tempo and the beats of the bar, set by the
-    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
-    pub beat: Pulse,
-    pub rhythm: BeatInfo,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     sweep: f32,
     pulse: f32,
     rng: Rng,
@@ -89,8 +86,7 @@ impl Harp {
         Harp {
             wires: Vec::new(),
             starts: Vec::new(),
-            beat: Pulse::default(),
-            rhythm: BeatInfo::default(),
+            beat: Beat::new(),
             sweep: 0.0,
             pulse: 0.0,
             rng: Rng::default(),
@@ -126,18 +122,18 @@ impl Harp {
         };
         let mut plucks = std::mem::take(&mut self.starts);
         plucks.resize(n, 0.0);
-        let r = self.rhythm;
-        if r.locked && levels.is_some() {
-            self.sweep = r.phase;
-            if let Some(strength) = r.hit {
-                self.pulse = strength;
-            }
+        self.beat.follow(levels.is_some(), seconds);
+        let struck = self.beat.struck();
+        if self.beat.locked() {
+            self.sweep = self.beat.rhythm.phase;
         } else {
             self.sweep += seconds / SWEEP_S;
-            if let Some(strength) = self.beat.struck {
+            if struck.is_some() {
                 self.sweep = 0.0;
-                self.pulse = strength;
             }
+        }
+        if let Some(strength) = struck {
+            self.pulse = strength;
         }
         for (k, &strength) in plucks.iter().enumerate() {
             let place = k as f32 / (n - 1) as f32;
@@ -314,8 +310,7 @@ impl Scene for Harp {
 
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
         let strings = Harp::strings(size.x);
-        self.beat = sound.pulse();
-        self.rhythm = sound.rhythm();
+        self.beat.hear(sound);
         self.starts = sound.starts(strings);
         let levels = sound.levels_heard(strings);
         let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
@@ -334,17 +329,18 @@ impl Scene for Harp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::BeatInfo;
     use crate::audio::analysis::Driven;
 
     impl Driven<Harp> {
         /// As the visualizer feeds it.
         fn feed(&mut self, heard: Option<(&[f32], f32)>, dt: f32, width: f32) {
             match heard {
-                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.struck = None,
+                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.pulse.struck = None,
                 _ => {
                     let (levels, seconds) = heard.map_or((None, dt), |(l, s)| (Some(l), s));
                     let (beat, starts) = self.driver.hear(levels, seconds, heard.map_or(Harp::strings(width), |h| h.0.len()));
-                    self.scene.beat = beat;
+                    self.scene.beat.pulse = beat;
                     self.scene.starts = starts;
                 }
             }
@@ -442,7 +438,7 @@ mod tests {
                 hit: struck.then_some(0.4 + 0.1 * (frame / 25) as f32),
                 ..BeatInfo::default()
             };
-            h.rhythm = rhythm;
+            h.beat.rhythm = rhythm;
             h.feed(Some((&quiet(), 0.02)), 0.02, WIDTH);
             assert_eq!(h.sweep, rhythm.phase);
             if struck {

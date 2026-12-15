@@ -12,8 +12,7 @@
 //! and the sheet goes.
 //!
 //! While the tempo is sure (`BeatInfo::locked`) the stones drop on the
-//! beats of the bar (`BeatInfo::hit`), the light flaring with them and
-//! fading in `KICK_S`, and the near edge swells once a bar of four beats
+//! beats of the bar (`BeatInfo::hit`), the light flaring with them, and the near edge swells once a bar of four beats
 //! (`BeatInfo::bar`) instead of at `SWELL_HZ`.
 
 use std::f32::consts::TAU;
@@ -21,8 +20,7 @@ use std::f32::consts::TAU;
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-use crate::audio::analysis::{BeatInfo, Pulse};
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use super::draw::smoothed;
 use super::draw::{Rng, glow, level_at};
 use crate::palette;
@@ -49,8 +47,6 @@ const POWER: f32 = 1.5;
 const SWELL: f32 = 0.35;
 const SWELL_HZ: f32 = 0.6;
 const FOLLOW_S: f32 = 0.03;
-/// The tempo sure, a stone's flare of light fades in `KICK_S`.
-const KICK_S: f32 = 0.4;
 /// A stone: a blow of `STONE` (at full strength) over `STONE_RADIUS`
 /// knots. Rain: up to `RAIN` drops a second as the treble goes from
 /// `RAIN_FROM` to full, each a blow of `DROP` on a knot.
@@ -81,13 +77,8 @@ pub struct Cloth {
     /// Steps and drops owed (fractions carried on).
     owed: f32,
     rain: f32,
-    /// The beat heard, and the tempo and the beats of the bar, set by the
-    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
-    pub beat: Pulse,
-    pub rhythm: BeatInfo,
-    /// The tempo sure, the beats of the bar's kick, fading (`hear` sets
-    /// `beat` anew each frame, so it is kept apart).
-    surge: f32,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     rng: Rng,
     /// Something was heard since the sheet last went still.
     shown: bool,
@@ -108,9 +99,7 @@ impl Cloth {
             time: 0.0,
             owed: 0.0,
             rain: 0.0,
-            beat: Pulse::default(),
-            rhythm: BeatInfo::default(),
-            surge: 0.0,
+            beat: Beat::new(),
             rng: Rng::default(),
             shown: false,
         }
@@ -142,23 +131,10 @@ impl Cloth {
         }
     }
 
-    /// The tempo is sure while there is sound: the beats of the bar lead.
-    fn locked(&self) -> bool {
-        self.rhythm.locked && self.levels.iter().any(|&l| l > 0.0)
-    }
-
     fn run(&mut self, seconds: f32) {
         self.time += seconds;
-        let r = self.rhythm;
-        let locked = self.locked();
-        self.surge = if locked { r.kick(self.surge, seconds, KICK_S) } else { 0.0 };
-        let struck = if locked {
-            self.beat.kick = self.surge;
-            r.hit
-        } else {
-            self.beat.struck
-        };
-        if let Some(strength) = struck {
+        self.beat.follow(self.levels.iter().any(|&l| l > 0.0), seconds);
+        if let Some(strength) = self.beat.struck() {
             let i = self.rng.between(0.15, 0.85) * (COLS - 1) as f32;
             let j = self.rng.between(0.3, 0.85) * (ROWS - 1) as f32;
             self.blow(i, j, STONE * strength, STONE_RADIUS);
@@ -207,7 +183,7 @@ impl Cloth {
     fn edge(&self, i: usize) -> f32 {
         let place = (i as f32 / (COLS - 1) as f32 * 2.0 - 1.0).abs();
         let level = ((level_at(&self.levels, place) - FROM) / (1.0 - FROM)).clamp(0.0, 1.0);
-        let turn = if self.locked() { self.rhythm.bar() } else { SWELL_HZ * self.time };
+        let turn = if self.beat.locked() { self.beat.rhythm.bar() } else { SWELL_HZ * self.time };
         let swell = 1.0 + SWELL * (TAU * (turn + place * 1.3)).sin();
         level.powf(POWER) * swell
     }
@@ -258,7 +234,7 @@ impl Cloth {
         let dark = colours.is_dark();
         let ground = palette::list_bg();
         let bright = palette::text_bright();
-        let kick = self.beat.kick;
+        let kick = self.beat.kick();
         let top = rect.top() + rect.height() * HORIZON;
         let floor = rect.bottom() - 1.0 - top;
         let half = rect.width() * SPAN / 2.0;
@@ -341,8 +317,7 @@ impl Cloth {
 impl Scene for Cloth {
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
         let _ = size;
-        self.beat = sound.pulse();
-        self.rhythm = sound.rhythm();
+        self.beat.hear(sound);
         let levels = sound.levels_heard(BANDS).map(|(l, t)| (smoothed(&l), t));
         let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
         self.feed(heard, sound.clock.dt);
@@ -360,6 +335,7 @@ impl Scene for Cloth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::BeatInfo;
 
     fn most(c: &Cloth) -> f32 {
         c.u.iter().fold(0.0f32, |m, u| m.max(u.abs()))
@@ -418,7 +394,7 @@ mod tests {
                 hit: struck.then_some(0.9),
                 ..BeatInfo::default()
             };
-            c.rhythm = rhythm;
+            c.beat.rhythm = rhythm;
             let v = c.v.clone();
             c.feed(Some((&levels, 0.02)), 0.02);
             // A stone only on a beat: a blow far greater than a step's
@@ -428,7 +404,7 @@ mod tests {
                 assert_eq!(blow > 30.0, struck, "{frame}: {blow}");
             }
             if struck {
-                assert!(c.beat.kick >= 0.9);
+                assert!(c.beat.kick() >= 0.9);
             }
             swells.push(c.edge(COLS / 2));
         }

@@ -13,8 +13,7 @@ use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Rect, pos2};
 
-use crate::audio::analysis::Pulse;
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use crate::palette;
 use crate::settings::Visual;
 
@@ -91,9 +90,8 @@ pub struct Ribbons {
     due: f32,
     /// The sound heard, in seconds: the waves' clock.
     time: f32,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
-    pub beat: Pulse,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     /// The bends running: their place (a share of the width), strength
     /// and way (up or down).
     bends: Vec<(f32, f32, f32)>,
@@ -113,7 +111,7 @@ impl Ribbons {
             columns: VecDeque::new(),
             due: 0.0,
             time: 0.0,
-            beat: Pulse::default(),
+            beat: Beat::new(),
             bends: Vec::new(),
             presence: 0.0,
         }
@@ -151,7 +149,7 @@ impl Ribbons {
             bend.0 += BEND_SPEED * seconds;
         }
         self.bends.retain(|b| b.0 < BEND_END);
-        if let Some(strength) = self.beat.struck {
+        if let Some(strength) = self.beat.struck() {
             // Up and down by turns.
             let way = if self.bends.len().is_multiple_of(2) {
                 1.0
@@ -298,7 +296,7 @@ fn shares(levels: &[f32]) -> [f32; 3] {
 
 impl Scene for Ribbons {
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
-        self.beat = sound.pulse();
+        self.beat.hear(sound);
         let levels = sound.levels_heard(BANDS);
         let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
         self.feed(heard, sound.clock.dt, size.x);
@@ -322,11 +320,11 @@ mod tests {
         /// As the visualizer feeds it.
         fn feed(&mut self, heard: Option<(&[f32], f32)>, dt: f32, width: f32) {
             match heard {
-                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.struck = None,
+                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.pulse.struck = None,
                 _ => {
                     let (levels, seconds) = heard.map_or((None, dt), |(l, s)| (Some(l), s));
                     let (beat, starts) = self.driver.hear(levels, seconds, 0);
-                    self.scene.beat = beat;
+                    self.scene.beat.pulse = beat;
                     let _ = starts;
                 }
             }

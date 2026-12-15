@@ -19,8 +19,7 @@ use std::f32::consts::TAU;
 use egui::epaint::PathStroke;
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 
-use crate::audio::analysis::Pulse;
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use super::draw::glow;
 use super::draw::smoothed;
 use crate::palette;
@@ -79,9 +78,8 @@ pub struct Strata {
     due: f32,
     /// The sound heard, in seconds: the vibration's clock.
     time: f32,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
-    pub beat: Pulse,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     /// The plucks running: their place (a share of the width from the
     /// nut) and strength.
     plucks: Vec<(f32, f32)>,
@@ -99,7 +97,7 @@ impl Strata {
             columns: VecDeque::new(),
             due: 0.0,
             time: 0.0,
-            beat: Pulse::default(),
+            beat: Beat::new(),
             plucks: Vec::new(),
         }
     }
@@ -140,7 +138,7 @@ impl Strata {
             return;
         }
         self.time += seconds;
-        let struck = self.beat.struck;
+        let struck = self.beat.struck();
         for pluck in &mut self.plucks {
             pluck.0 += PLUCK_SPEED * seconds;
         }
@@ -218,7 +216,7 @@ impl Strata {
         let full = SPACING * (bands - 1) as f32;
         let middle = bottom - full / 2.0;
         let rise = RISE * SPACING;
-        let kick = self.beat.kick;
+        let kick = self.beat.kick();
         // The places along the strings: the nut, then each column's,
         // a share of a column further right than its own.
         let places: Vec<f32> = std::iter::once(0.0)
@@ -323,7 +321,7 @@ fn smoothstep(t: f32) -> f32 {
 
 impl Scene for Strata {
     fn hear(&mut self, sound: &Sound, size: Vec2) {
-        self.beat = sound.pulse();
+        self.beat.hear(sound);
         let levels = sound.levels_heard(Strata::lines(size.y));
         let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
         self.feed(heard, sound.clock.dt, size);
@@ -347,11 +345,11 @@ mod tests {
         /// As the visualizer feeds it.
         fn feed(&mut self, heard: Option<(&[f32], f32)>, dt: f32, size: Vec2) {
             match heard {
-                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.struck = None,
+                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.pulse.struck = None,
                 _ => {
                     let (levels, seconds) = heard.map_or((None, dt), |(l, s)| (Some(l), s));
                     let (beat, starts) = self.driver.hear(levels, seconds, 0);
-                    self.scene.beat = beat;
+                    self.scene.beat.pulse = beat;
                     let _ = starts;
                 }
             }

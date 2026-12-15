@@ -28,8 +28,7 @@ use std::f32::consts::TAU;
 
 use crate::palette;
 use crate::audio::analysis::onset::Attack;
-use crate::audio::analysis::{BeatInfo, Pulse};
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use super::draw::{Rng, ellipse, glow, ribbon};
 
 /// The bands of the levels fed.
@@ -162,10 +161,8 @@ struct Spark {
 
 pub struct Lightning {
     rng: Rng,
-    /// The beat heard, and the tempo and the beats of the bar, set by the
-    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
-    pub beat: Pulse,
-    pub rhythm: BeatInfo,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     /// The accents' detector; `None` until the first levels after
     /// silence, which set its means (the sound starting is no accent).
     accent: Option<Attack>,
@@ -190,8 +187,7 @@ impl Lightning {
     pub fn new() -> Lightning {
         Lightning {
             rng: Rng::default(),
-            beat: Pulse::default(),
-            rhythm: BeatInfo::default(),
+            beat: Beat::new(),
             accent: None,
             bolts: Vec::new(),
             sparks: Vec::new(),
@@ -237,14 +233,10 @@ impl Lightning {
         self.since_arcs += dt;
         self.since_tendrils += dt;
         // The tempo sure, its beats of the bar are the strikes.
-        let r = self.rhythm;
-        let locked = r.locked && levels.is_some();
-        let struck = if locked {
-            let downbeat = if r.struck && r.count.is_multiple_of(4) { DOWNBEAT } else { 0.0 };
-            r.hit.map(|h| (h + downbeat).min(1.0))
-        } else {
-            self.beat.struck
-        };
+        self.beat.follow(levels.is_some(), dt);
+        let (r, locked) = (self.beat.rhythm, self.beat.locked());
+        let downbeat = if self.beat.downbeat() { DOWNBEAT } else { 0.0 };
+        let struck = self.beat.struck().map(|h| (h + downbeat).min(1.0));
         let bands = levels.unwrap_or_default();
         let mean = |s: &[f32]| s.iter().sum::<f32>() / s.len().max(1) as f32;
         let upper = mean(&bands[bands.len() / 3..]);
@@ -297,8 +289,8 @@ impl Lightning {
     pub fn active(&self) -> bool {
         !self.bolts.is_empty()
             || !self.sparks.is_empty()
-            || self.beat.bass > 0.0
-            || self.beat.level > 0.0
+            || self.beat.pulse.bass > 0.0
+            || self.beat.pulse.level > 0.0
     }
 
     /// Bolts from the middle to the edges, more of them the stronger.
@@ -520,7 +512,7 @@ impl Lightning {
             .map(|b| b.strength * b.hot())
             .fold(0.0, f32::max);
         let wash = colours.at(1.0, 0.5);
-        let a = (0.03 + 0.14 * self.beat.bass + 0.1 * flash) * haze;
+        let a = (0.03 + 0.14 * self.beat.pulse.bass + 0.1 * flash) * haze;
         let wash = glow(wash, a, dark);
         for (x0, x1, c0, c1) in [
             (rect.left(), centre.x, Color32::TRANSPARENT, wash),
@@ -683,8 +675,8 @@ impl Lightning {
         }
 
         // The core: a glow fading from its middle, a bright heart in it.
-        let lit = self.beat.level.max(self.beat.bass);
-        let r = (4.0 + 10.0 * self.beat.bass + 5.0 * flash) * thick;
+        let lit = self.beat.pulse.level.max(self.beat.pulse.bass);
+        let r = (4.0 + 10.0 * self.beat.pulse.bass + 5.0 * flash) * thick;
         let heart = hot(0.5, flash);
         ellipse(
             &mut mesh,
@@ -713,8 +705,7 @@ impl Lightning {
 impl Scene for Lightning {
     fn hear(&mut self, sound: &Sound, size: Vec2) {
         let _ = size;
-        self.beat = sound.pulse();
-        self.rhythm = sound.rhythm();
+        self.beat.hear(sound);
         let levels = sound.levels(BANDS);
         self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
     }
@@ -731,6 +722,7 @@ impl Scene for Lightning {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::BeatInfo;
     use crate::audio::analysis::Driven;
 
     impl Driven<Lightning> {
@@ -738,10 +730,10 @@ mod tests {
         fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32, size: Vec2) {
             if levels.is_none() || moved {
                 let (beat, starts) = self.driver.hear(levels, dt, 0);
-                self.scene.beat = beat;
+                self.scene.beat.pulse = beat;
                 let _ = starts;
             } else {
-                self.scene.beat.struck = None;
+                self.scene.beat.pulse.struck = None;
             }
             self.scene.feed(levels, moved, dt, size);
         }
@@ -819,7 +811,7 @@ mod tests {
         levels[BANDS / 3..].fill(0.95);
         l.feed(Some(&levels), true, 0.02, size);
         assert!(strikes(&l).next().is_some());
-        assert_eq!(l.beat.kick, 0.0);
+        assert_eq!(l.beat.kick(), 0.0);
     }
 
     #[test]
@@ -850,7 +842,7 @@ mod tests {
         // A beat every 25 frames (120 a minute), the phase running between.
         for frame in 0..500usize {
             let struck = frame % 25 == 0;
-            l.rhythm = BeatInfo {
+            l.beat.rhythm = BeatInfo {
                 bpm: 120.0,
                 locked: true,
                 phase: (frame % 25) as f32 / 25.0,
@@ -895,7 +887,7 @@ mod tests {
             }
         }
         assert_eq!(struck, 4, "{struck}");
-        assert_eq!(l.beat.kick, 0.0);
+        assert_eq!(l.beat.kick(), 0.0);
     }
 
     #[test]

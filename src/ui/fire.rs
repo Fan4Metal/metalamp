@@ -48,8 +48,7 @@ use egui::{
 };
 use std::f32::consts::TAU;
 
-use crate::audio::analysis::{BeatInfo, Pulse};
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use super::draw::{Rng, ellipse, glow, level_at, ribbon, ring};
 use crate::palette;
 
@@ -160,11 +159,10 @@ const EMBERS: f32 = 45.0;
 const BEAT_EMBERS: f32 = 10.0;
 /// The tempo sure: embers a second rising towards a beat (by the square
 /// of its phase), and the flames' speed by the tempo's share of
-/// `TEMPO_AT`, within `TEMPO_SPEED`; a beat's kick fading in `KICK_S`.
+/// `TEMPO_AT`, within `TEMPO_SPEED`.
 const GATHER_EMBERS: f32 = 80.0;
 const TEMPO_AT: f32 = 120.0;
 const TEMPO_SPEED: (f32, f32) = (0.8, 1.3);
-const KICK_S: f32 = 0.3;
 const MOST_SPARKS: usize = 420;
 
 /// A ball of fire in the grid's pixels, flying up (or out of a burst).
@@ -263,13 +261,8 @@ pub struct Fire {
     owed: f32,
     /// The simulation clock, frozen along with the flame when paused.
     time: f32,
-    /// The beat heard, and the tempo and the beats of the bar, set by the
-    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
-    pub beat: Pulse,
-    pub rhythm: BeatInfo,
-    /// The tempo sure, the beats of the bar's kick, fading (`hear` sets
-    /// `beat` anew each frame, so it is kept apart).
-    surge: f32,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     rng: Rng,
     lit: bool,
     balls: Vec<Ball>,
@@ -315,9 +308,7 @@ impl Fire {
             bands: Vec::new(),
             owed: 0.0,
             time: 0.0,
-            beat: Pulse::default(),
-            rhythm: BeatInfo::default(),
-            surge: 0.0,
+            beat: Beat::new(),
             rng: Rng::default(),
             lit: false,
             balls: Vec::new(),
@@ -359,14 +350,9 @@ impl Fire {
             return;
         }
         // The tempo sure, its beats of the bar are the fire's beats.
-        let r = self.rhythm;
-        let locked = r.locked && r.bpm > 0.0 && levels.is_some();
-        let struck = if locked { r.hit } else { self.beat.struck };
-        self.surge = if locked { r.kick(self.surge, dt, KICK_S) } else { 0.0 };
-        if locked {
-            self.beat.kick = self.surge;
-        }
-        let kick = self.beat.kick * KICK_HEAT;
+        self.beat.follow(levels.is_some(), dt);
+        let (r, locked, struck) = (self.beat.rhythm, self.beat.locked(), self.beat.struck());
+        let kick = self.beat.kick() * KICK_HEAT;
         self.follow(levels, dt);
         self.was.clone_from(&self.source);
         for (x, s) in self.source.iter_mut().enumerate() {
@@ -398,7 +384,7 @@ impl Fire {
             return;
         }
         let tempo = if locked { (r.bpm / TEMPO_AT).clamp(TEMPO_SPEED.0, TEMPO_SPEED.1) } else { 1.0 };
-        let hz = STEP_HZ * tempo * (1.0 + KICK_SPEED * self.beat.kick + LEVEL_SPEED * self.beat.level);
+        let hz = STEP_HZ * tempo * (1.0 + KICK_SPEED * self.beat.kick() + LEVEL_SPEED * self.beat.pulse.level);
         self.owed += dt * hz;
         // The UI caps dt at 0.1 s: enough steps for a beat on most
         // a slow frame, instead of slowing the flame down to four rows.
@@ -619,7 +605,7 @@ impl Fire {
         let pw = w + 2;
         // A mean of 1 a pixel lost on each row: full heat reaches `REACH`
         // of the height.
-        let cooling = RISE as f32 / (REACH * h as f32) * (1.0 - KICK_REACH * self.beat.kick);
+        let cooling = RISE as f32 / (REACH * h as f32) * (1.0 - KICK_REACH * self.beat.kick());
         // Each row moved aside by a gust shared along it, so whole tongues
         // sway, more the higher they reach, and each pixel further by the
         // swirl there, so each tongue bends on its own; between pixels,
@@ -1085,8 +1071,7 @@ fn pixels_for(size: Vec2) -> (usize, usize) {
 impl Scene for Fire {
     fn hear(&mut self, sound: &Sound, size: Vec2) {
         let _ = size;
-        self.beat = sound.pulse();
-        self.rhythm = sound.rhythm();
+        self.beat.hear(sound);
         let levels = sound.levels(BANDS);
         self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
     }
@@ -1103,6 +1088,7 @@ impl Scene for Fire {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::BeatInfo;
     use crate::audio::analysis::Driven;
 
     impl Driven<Fire> {
@@ -1110,10 +1096,10 @@ mod tests {
         fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32, size: Vec2) {
             if levels.is_none() || moved {
                 let (beat, starts) = self.driver.hear(levels, dt, 0);
-                self.scene.beat = beat;
+                self.scene.beat.pulse = beat;
                 let _ = starts;
             } else {
-                self.scene.beat.struck = None;
+                self.scene.beat.pulse.struck = None;
             }
             self.scene.feed(levels, moved, dt, size);
         }
@@ -1314,7 +1300,7 @@ mod tests {
         for frame in 0..500usize {
             let struck = frame % 25 == 0;
             let phase = (frame % 25) as f32 / 25.0;
-            f.scene.rhythm = BeatInfo {
+            f.scene.beat.rhythm = BeatInfo {
                 bpm: 120.0,
                 locked: true,
                 phase,
@@ -1329,7 +1315,7 @@ mod tests {
                 launched.push(frame);
             }
             if struck {
-                assert!(f.beat.kick >= 0.9, "{frame}");
+                assert!(f.beat.kick() >= 0.9, "{frame}");
             }
             let new = f.sparks.iter().filter(|s| s.age == 0.0).count();
             if (1..10).contains(&(frame % 25)) {

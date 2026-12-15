@@ -24,9 +24,8 @@ use std::collections::VecDeque;
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-use crate::audio::analysis::{BeatInfo, Pulse};
 use super::draw::smoothed;
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use super::draw::{glow, ribbon};
 use crate::palette;
 
@@ -76,10 +75,8 @@ pub struct Synthwave {
     /// seconds a row takes now.
     due: f32,
     row_s: f32,
-    /// The beat heard, and the tempo and the beats of the bar, set by the
-    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
-    pub beat: Pulse,
-    pub rhythm: BeatInfo,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     /// Distance travelled and strength of each pulse still on the grid.
     waves: Vec<(f32, f32)>,
 }
@@ -98,8 +95,7 @@ impl Synthwave {
             accent_due: false,
             due: 0.0,
             row_s: ROW_S,
-            beat: Pulse::default(),
-            rhythm: BeatInfo::default(),
+            beat: Beat::new(),
             waves: Vec::new(),
         }
     }
@@ -132,8 +128,8 @@ impl Synthwave {
             return;
         }
         // The tempo sure, the flight and the waves keep to its beat.
-        let r = self.rhythm;
-        let locked = r.locked && r.bpm > 0.0 && sounding;
+        self.beat.follow(sounding, seconds);
+        let (r, locked) = (self.beat.rhythm, self.beat.locked());
         let beat_s = if locked { 60.0 / r.bpm } else { 0.0 };
         let target = if locked { (beat_s / ROWS_PER_BEAT).clamp(ROW_RANGE_S.0, ROW_RANGE_S.1) } else { ROW_S };
         self.row_s += (target - self.row_s) * (1.0 - (-seconds / FOLLOW_S).exp());
@@ -144,7 +140,7 @@ impl Synthwave {
             *distance += seconds / wave_s;
         }
         self.waves.retain(|&(d, _)| d < 1.0 + WAVE_WIDTH);
-        let kick = if locked { r.hit } else { self.beat.struck };
+        let kick = self.beat.struck();
         if let Some(strength) = kick {
             self.waves.push((0.0, strength));
         }
@@ -362,8 +358,7 @@ fn mountain(row: &[f32], d: f32) -> f32 {
 impl Scene for Synthwave {
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
         let _ = size;
-        self.beat = sound.pulse();
-        self.rhythm = sound.rhythm();
+        self.beat.hear(sound);
         let row = sound.levels_heard(BANDS).map(|(l, t)| (smoothed(&l), t));
         self.feed(row, sound.clock.dt);
     }
@@ -380,17 +375,18 @@ impl Scene for Synthwave {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::BeatInfo;
     use crate::audio::analysis::Driven;
 
     impl Driven<Synthwave> {
         /// As the visualizer feeds it.
         fn feed(&mut self, heard: Option<(Vec<f32>, f32)>, dt: f32) {
             match &heard {
-                Some((_, seconds)) if *seconds <= 0.0 => self.scene.beat.struck = None,
+                Some((_, seconds)) if *seconds <= 0.0 => self.scene.beat.pulse.struck = None,
                 _ => {
                     let seconds = heard.as_ref().map_or(dt, |h| h.1);
                     let levels = heard.as_ref().map(|h| h.0.as_slice());
-                    self.scene.beat = self.driver.hear(levels, seconds, 0).0;
+                    self.scene.beat.pulse = self.driver.hear(levels, seconds, 0).0;
                 }
             }
             self.scene.feed(heard, dt);
@@ -466,14 +462,14 @@ mod tests {
             hit: struck.then_some(0.9),
             ..BeatInfo::default()
         };
-        s.rhythm = rhythm(false);
+        s.beat.rhythm = rhythm(false);
         for _ in 0..300 {
             s.feed(Some((level.clone(), 0.02)), 0.02);
         }
         assert!((s.row_s - 0.6 / ROWS_PER_BEAT).abs() < 0.002, "{}", s.row_s);
-        s.rhythm = rhythm(true);
+        s.beat.rhythm = rhythm(true);
         s.feed(Some((level.clone(), 0.02)), 0.02);
-        s.rhythm = rhythm(false);
+        s.beat.rhythm = rhythm(false);
         for _ in 0..4 {
             s.feed(Some((level.clone(), 0.02)), 0.02);
         }
@@ -489,7 +485,7 @@ mod tests {
         }
         assert!(s.waves.is_empty());
         // Not sure: the speed goes back to `ROW_S`.
-        s.rhythm = BeatInfo::default();
+        s.beat.rhythm = BeatInfo::default();
         for _ in 0..300 {
             s.feed(Some((level.clone(), 0.02)), 0.02);
         }

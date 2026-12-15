@@ -78,6 +78,99 @@ impl<'a> Sound<'a> {
     }
 }
 
+/// The beat a scene moves by: the analysis's beat (`pulse`: the attacks,
+/// the bass and the level) and the tempo (`rhythm`), set each frame by
+/// `hear`; while the tempo is sure and there is sound (`follow`), the
+/// beats of the bar lead in the attacks' place (`struck`, `kick`). A
+/// scene keeps one, calls `hear` in its `Scene::hear` and `follow` where
+/// it moves on (a scene that never calls `follow` goes by the attacks);
+/// its tests set `pulse` and `rhythm` as they please.
+#[derive(Clone, Copy, Debug)]
+pub struct Beat {
+    pub pulse: Pulse,
+    pub rhythm: BeatInfo,
+    /// The kick fades in `fade_s`; `own`: also between the attacks
+    /// (`Pulse::kick_with`), else there as the analysis fades it.
+    fade_s: f32,
+    own: bool,
+    locked: bool,
+    /// The beats of the bar's kick, fading (`pulse` is set anew each
+    /// frame, so it is kept apart).
+    kick: f32,
+}
+
+impl Default for Beat {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Beat {
+    /// The kick fading as the analysis's does (`onset::KICK_S`).
+    pub fn new() -> Beat {
+        Beat {
+            pulse: Pulse::default(),
+            rhythm: BeatInfo::default(),
+            fade_s: crate::audio::analysis::onset::KICK_S,
+            own: false,
+            locked: false,
+            kick: 0.0,
+        }
+    }
+
+    /// The kick fading in the scene's own `fade_s` seconds.
+    pub fn fading(fade_s: f32) -> Beat {
+        Beat { fade_s, own: true, ..Beat::new() }
+    }
+
+    /// Takes the beat and the tempo heard at this frame.
+    pub fn hear(&mut self, sound: &Sound) {
+        self.pulse = sound.pulse();
+        self.rhythm = sound.rhythm();
+    }
+
+    /// Moves on by `dt` seconds, `sounding` whether anything is heard:
+    /// the beats of the bar lead while the tempo is sure.
+    pub fn follow(&mut self, sounding: bool, dt: f32) {
+        let r = &self.rhythm;
+        self.locked = r.locked && r.bpm > 0.0 && sounding;
+        self.kick = if self.locked { r.kick(self.kick, dt, self.fade_s) } else { 0.0 };
+    }
+
+    /// The beats of the bar lead (as of the last `follow`).
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// A beat since the frame before and its strength: locked,
+    /// `BeatInfo::hit`; else the attack (`Pulse::struck`).
+    pub fn struck(&self) -> Option<f32> {
+        if self.locked { self.rhythm.hit } else { self.pulse.struck }
+    }
+
+    /// The last beat's strength, fading.
+    pub fn kick(&self) -> f32 {
+        if self.locked {
+            self.kick
+        } else if self.own {
+            self.pulse.kick_with(self.fade_s)
+        } else {
+            self.pulse.kick
+        }
+    }
+
+    /// The swell on the beats of the bar (`BeatInfo::swell`), 0 unless
+    /// locked.
+    pub fn swell(&self) -> f32 {
+        if self.locked { self.rhythm.swell() } else { 0.0 }
+    }
+
+    /// A beat of the bar starting a bar of four, locked.
+    pub fn downbeat(&self) -> bool {
+        self.locked && self.rhythm.struck && self.rhythm.count.is_multiple_of(4)
+    }
+}
+
 /// The rows of a history (columns, lines) owed to it as the sound is heard:
 /// those of the frames heard, the fractions carried on; nothing heard,
 /// silent ones by the clock while it still shows something.

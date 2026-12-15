@@ -8,8 +8,8 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, vec2};
 
-use crate::audio::analysis::{BeatInfo, Needs, Pulse};
-use super::scene::{Scene, Sound};
+use crate::audio::analysis::Needs;
+use super::scene::{Beat, Scene, Sound};
 use super::draw::{Rng, glow};
 use crate::{palette, settings::Visual};
 
@@ -42,10 +42,8 @@ struct Grain {
 #[derive(Default)]
 pub struct Sand {
     grains: Vec<Grain>,
-    /// The beat heard, and the tempo and the beats of the bar, set by the
-    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
-    pub beat: Pulse,
-    pub rhythm: BeatInfo,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     rng: Rng,
     pitch: [f32; 12],
     mode: usize,
@@ -113,8 +111,9 @@ impl Sand {
         // changes the force on the grains, never their positions directly.
         self.time += dt;
         self.held += dt;
-        let locked = self.rhythm.locked;
-        let kick = if locked { self.rhythm.hit } else { self.beat.struck };
+        self.beat.follow(true, dt);
+        let locked = self.beat.locked();
+        let kick = self.beat.struck();
         self.since_kick = if kick.is_some() { 0.0 } else { self.since_kick + dt };
         for (mean, &level) in self.pitch.iter_mut().zip(chroma) {
             *mean += (level * level - *mean) * (1.0 - (-dt / 0.3).exp());
@@ -125,7 +124,7 @@ impl Sand {
         // Without a beat, arpeggios would turn it over every moment: a
         // figure then stays longer. The tempo sure, on every fourth beat.
         let due = if locked {
-            self.rhythm.struck && self.rhythm.count.is_multiple_of(4) && self.held >= 0.6
+            self.beat.downbeat() && self.held >= 0.6
         } else if kick.is_some() {
             self.held >= 0.6
         } else {
@@ -165,7 +164,7 @@ impl Sand {
         let aspect = size.x / size.y;
         let cells = vec2((aspect / 2.05).max(1.0), 1.0);
         let scale = vec2(1.0 / aspect, 1.0);
-        let rate = 10.0 - 7.0 * self.beat.kick;
+        let rate = 10.0 - 7.0 * self.beat.kick();
         let drag = (-dt * 10.0).exp();
         // A weak restoring force keeps grains spread across the plate
         // after many mode changes instead of collecting at crossings.
@@ -247,8 +246,7 @@ impl Scene for Sand {
     fn hear(&mut self, sound: &Sound, size: Vec2) {
         let levels = sound.levels(BANDS);
         let chroma = &sound.notes().chroma;
-        self.beat = sound.pulse();
-        self.rhythm = sound.rhythm();
+        self.beat.hear(sound);
         self.feed(levels.as_deref().map(|l| (l, chroma)), sound.clock.elapsed(), size);
     }
 
@@ -264,15 +262,16 @@ impl Scene for Sand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::BeatInfo;
     use crate::audio::analysis::Driven;
 
     impl Driven<Sand> {
         /// As the visualizer feeds it.
         fn feed(&mut self, heard: Option<(&[f32], &[f32; 12])>, dt: f32, size: Vec2) {
             if dt > 0.0 {
-                self.scene.beat = self.driver.hear(heard.map(|h| h.0), dt, 0).0;
+                self.scene.beat.pulse = self.driver.hear(heard.map(|h| h.0), dt, 0).0;
             } else {
-                self.scene.beat.struck = None;
+                self.scene.beat.pulse.struck = None;
             }
             self.scene.feed(heard, dt, size);
         }
@@ -324,6 +323,7 @@ mod tests {
         // only on every fourth.
         note.swap(7, 4);
         let locked = |count: u32, struck: bool| BeatInfo {
+            bpm: 120.0,
             locked: true,
             struck,
             count,
@@ -332,17 +332,17 @@ mod tests {
         };
         for count in 1..=3 {
             for _ in 0..20 {
-                sand.scene.rhythm = locked(count, false);
+                sand.scene.beat.rhythm = locked(count, false);
                 sand.feed(Some((&levels, &note)), 0.02, size);
             }
-            sand.scene.rhythm = locked(count, true);
+            sand.scene.beat.rhythm = locked(count, true);
             sand.feed(Some((&levels, &note)), 0.02, size);
             assert_eq!((sand.mode, sand.since_kick), (7, 0.0), "{count}");
         }
-        sand.scene.rhythm = locked(4, true);
+        sand.scene.beat.rhythm = locked(4, true);
         sand.feed(Some((&levels, &note)), 0.02, size);
         assert_eq!(sand.mode, 4);
-        sand.scene.rhythm = BeatInfo::default();
+        sand.scene.beat.rhythm = BeatInfo::default();
         for _ in 0..30 {
             sand.feed(None, 0.02, Vec2::ZERO);
         }

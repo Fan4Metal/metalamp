@@ -13,15 +13,14 @@
 //!
 //! While the tempo is sure (`BeatInfo::locked`) the surges come on the
 //! beats of the bar (`BeatInfo::hit`) and the curtains rise and fall with
-//! each beat (`SWAY` of `BeatInfo::swell`), the flash fading in `KICK_S`.
+//! each beat (`SWAY` of `BeatInfo::swell`).
 
 use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Rect, Vec2, pos2};
 
-use crate::audio::analysis::{BeatInfo, Pulse};
 use super::draw::{glow, level_at, smoothed};
-use super::scene::{Scene, Sound};
+use super::scene::{Beat, Scene, Sound};
 use crate::palette;
 
 /// The bands of the levels fed.
@@ -45,10 +44,8 @@ const FLASH: f32 = 0.5;
 const LEAP: f32 = 0.04;
 const SURGE_SPEED: f32 = 1.0;
 const SURGE_WIDTH: f32 = 0.12;
-/// The tempo sure: the beat the curtains sway by (at most) and a hit's
-/// flash fading in `KICK_S`.
+/// The tempo sure: the beat the curtains sway by (at most).
 const SWAY: f32 = 0.45;
-const KICK_S: f32 = 0.3;
 /// A column of the curtains every so many points.
 const PITCH: f32 = 3.0;
 /// The curtains, the furthest first: the height of their edge (a share
@@ -63,13 +60,8 @@ pub struct Aurora {
     levels: Vec<f32>,
     /// The curtains' clock, running faster as the music is louder.
     time: f32,
-    /// The beat heard, and the tempo and the beats of the bar, set by the
-    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
-    pub beat: Pulse,
-    pub rhythm: BeatInfo,
-    /// The tempo sure, the beats of the bar's kick, fading (`hear` sets
-    /// `beat` anew each frame, so it is kept apart).
-    surge: f32,
+    /// The beat heard and the tempo (`scene::Beat`), set before each feed.
+    pub beat: Beat,
     /// The surges running across: their place (a share of the width) and
     /// strength.
     surges: Vec<(f32, f32)>,
@@ -86,9 +78,7 @@ impl Aurora {
         Aurora {
             levels: vec![0.0; BANDS],
             time: 0.0,
-            beat: Pulse::default(),
-            rhythm: BeatInfo::default(),
-            surge: 0.0,
+            beat: Beat::new(),
             surges: Vec::new(),
         }
     }
@@ -99,15 +89,10 @@ impl Aurora {
         if levels.is_some() && !moved {
             return;
         }
-        let r = self.rhythm;
-        let locked = r.locked && levels.is_some();
-        let struck = if locked { r.hit } else { self.beat.struck };
-        self.surge = if locked { r.kick(self.surge, dt, KICK_S) } else { 0.0 };
-        if locked {
-            self.beat.kick = self.surge.max(SWAY * r.swell());
-        }
+        self.beat.follow(levels.is_some(), dt);
+        let struck = self.beat.struck();
         let overall = self.levels.iter().sum::<f32>() / BANDS as f32;
-        self.time += dt * (CALM + LIVELY * overall + KICKED * self.beat.kick);
+        self.time += dt * (CALM + LIVELY * overall + KICKED * self.kick());
         for surge in &mut self.surges {
             surge.0 += SURGE_SPEED * dt;
         }
@@ -128,6 +113,11 @@ impl Aurora {
                 *shown = 0.0;
             }
         }
+    }
+
+    /// The beat's kick; the tempo sure, at least the curtains' sway.
+    fn kick(&self) -> f32 {
+        self.beat.kick().max(SWAY * self.beat.swell())
     }
 
     /// Some light still shows: keep repainting.
@@ -157,7 +147,7 @@ impl Aurora {
             return;
         }
         let overall = self.levels.iter().sum::<f32>() / BANDS as f32;
-        let kick = self.beat.kick;
+        let kick = self.kick();
 
         if dark {
             // Stars at fixed places, twinkling, dimmed under the light.
@@ -250,8 +240,7 @@ impl Aurora {
 
 impl Scene for Aurora {
     fn hear(&mut self, sound: &Sound, _size: Vec2) {
-        self.beat = sound.pulse();
-        self.rhythm = sound.rhythm();
+        self.beat.hear(sound);
         let levels = sound.levels(BANDS).map(|l| smoothed(&l));
         self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard);
     }
@@ -268,6 +257,7 @@ impl Scene for Aurora {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::BeatInfo;
     use crate::audio::analysis::Driven;
 
     impl Driven<Aurora> {
@@ -275,10 +265,10 @@ mod tests {
         fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32) {
             if levels.is_none() || moved {
                 let (beat, starts) = self.driver.hear(levels, dt, 0);
-                self.scene.beat = beat;
+                self.scene.beat.pulse = beat;
                 let _ = starts;
             } else {
-                self.scene.beat.struck = None;
+                self.scene.beat.pulse.struck = None;
             }
             self.scene.feed(levels, moved, dt);
         }
@@ -335,7 +325,7 @@ mod tests {
         kick[..7].fill(0.95);
         a.feed(Some(&kick), true, 0.02);
         assert_eq!(a.surges.len(), 1);
-        assert!(a.beat.kick > 0.0);
+        assert!(a.beat.kick() > 0.0);
         a.feed(Some(&[0.1; BANDS]), true, 0.3);
         let at = a.surges[0].0;
         assert!(a.surge_at(at) > 0.4 && a.surge_at((at + 0.5).min(1.0)) < 0.1);
@@ -361,14 +351,14 @@ mod tests {
                 hit: struck.then_some(0.9),
                 ..BeatInfo::default()
             };
-            a.rhythm = rhythm;
+            a.beat.rhythm = rhythm;
             a.feed(Some(&steady), true, 0.02);
             let new = a.surges.iter().any(|s| s.0 == -SURGE_WIDTH);
             assert_eq!(new, struck, "{frame}");
             match frame % 25 {
-                0 => assert!(a.beat.kick >= 0.9, "{frame}"),
-                12 => assert!(a.beat.kick < 0.15, "{frame}: {}", a.beat.kick),
-                24 => assert!(a.beat.kick > 0.8 * SWAY, "{frame}: {}", a.beat.kick),
+                0 => assert!(a.kick() >= 0.9, "{frame}"),
+                12 => assert!(a.kick() < 0.15, "{frame}: {}", a.kick()),
+                24 => assert!(a.kick() > 0.8 * SWAY, "{frame}: {}", a.kick()),
                 _ => {}
             }
         }
