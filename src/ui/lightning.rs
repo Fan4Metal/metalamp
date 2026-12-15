@@ -16,13 +16,19 @@
 //! to their tips: a wide soft halo, a coloured glow, a hot core, added to
 //! the ground on a dark theme (`draw::glow`), so where they cross they
 //! brighten. Fed the analysis's levels (`Analysis::levels`).
+//!
+//! While the tempo is sure (`BeatInfo::locked`) the bolts strike on the
+//! beats of the bar (`BeatInfo::hit`), every fourth beat `DOWNBEAT`
+//! stronger, a loud passage strikes no more of its own, and the core's
+//! tendrils gather towards each beat (by `CHARGE` and the square of the
+//! phase), a charge building up to the strike.
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::TAU;
 
 use crate::palette;
 use crate::audio::analysis::onset::Attack;
-use crate::audio::analysis::Pulse;
+use crate::audio::analysis::{BeatInfo, Pulse};
 use super::scene::{Scene, Sound};
 use super::draw::{Rng, ellipse, glow, ribbon};
 
@@ -50,6 +56,11 @@ const ACCENT_GAP_S: f32 = 0.25;
 /// is not left without lightning.
 const LOUD: f32 = 0.55;
 const LOUD_S: f32 = 0.7;
+/// The tempo sure: the strength added on every fourth beat, and the
+/// tendrils' share at a beat's start and how much more they grow to its
+/// end (by the square of the phase).
+const DOWNBEAT: f32 = 0.3;
+const CHARGE: (f32, f32) = (0.5, 1.0);
 /// How many times a bolt's spans are halved, and how far a span's middle
 /// moves across it, as a share of its length.
 const DEPTH: u32 = 5;
@@ -151,9 +162,10 @@ struct Spark {
 
 pub struct Lightning {
     rng: Rng,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
+    /// The beat heard, and the tempo and the beats of the bar, set by the
+    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
     pub beat: Pulse,
+    pub rhythm: BeatInfo,
     /// The accents' detector; `None` until the first levels after
     /// silence, which set its means (the sound starting is no accent).
     accent: Option<Attack>,
@@ -179,6 +191,7 @@ impl Lightning {
         Lightning {
             rng: Rng::default(),
             beat: Pulse::default(),
+            rhythm: BeatInfo::default(),
             accent: None,
             bolts: Vec::new(),
             sparks: Vec::new(),
@@ -223,7 +236,15 @@ impl Lightning {
         self.since_strike += dt;
         self.since_arcs += dt;
         self.since_tendrils += dt;
-        let struck = self.beat.struck;
+        // The tempo sure, its beats of the bar are the strikes.
+        let r = self.rhythm;
+        let locked = r.locked && levels.is_some();
+        let struck = if locked {
+            let downbeat = if r.struck && r.count.is_multiple_of(4) { DOWNBEAT } else { 0.0 };
+            r.hit.map(|h| (h + downbeat).min(1.0))
+        } else {
+            self.beat.struck
+        };
         let bands = levels.unwrap_or_default();
         let mean = |s: &[f32]| s.iter().sum::<f32>() / s.len().max(1) as f32;
         let upper = mean(&bands[bands.len() / 3..]);
@@ -245,7 +266,7 @@ impl Lightning {
         let secondary = accent
             .filter(|_| self.since_strike >= ACCENT_GAP_S)
             .map(|s| s * ACCENT_SHARE);
-        let loud = (level > LOUD && self.since_strike > LOUD_S).then_some(0.4);
+        let loud = (!locked && level > LOUD && self.since_strike > LOUD_S).then_some(0.4);
         if let Some(strength) = struck.or(secondary).or(loud) {
             self.strike(size, strength);
             self.since_strike = 0.0;
@@ -263,7 +284,8 @@ impl Lightning {
             self.since_tendrils = 0.0;
             self.bolts.retain(|b| b.kind != Kind::Tendril);
             if treble > TENDRIL_FROM && level > ARC_FROM {
-                let n = (treble * TENDRILS).round() as usize;
+                let charge = if locked { CHARGE.0 + CHARGE.1 * r.phase * r.phase } else { 1.0 };
+                let n = (treble * TENDRILS * charge).round() as usize;
                 for _ in 0..n.max(1) {
                     self.tendril(size, treble);
                 }
@@ -692,6 +714,7 @@ impl Scene for Lightning {
     fn hear(&mut self, sound: &Sound, size: Vec2) {
         let _ = size;
         self.beat = sound.pulse();
+        self.rhythm = sound.rhythm();
         let levels = sound.levels(BANDS);
         self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
     }
@@ -815,6 +838,45 @@ mod tests {
         bright[BANDS / 3..].fill(0.9);
         l.feed(Some(&bright), true, 0.02, size);
         assert!(strikes(&l).count() > 0);
+    }
+
+    #[test]
+    fn the_bolts_strike_on_the_beats_of_the_bar() {
+        let mut l = Lightning::new();
+        let size = vec2(600.0, 90.0);
+        // Loud enough to strike of its own, with no beat heard.
+        let loud = vec![0.7; BANDS];
+        let (mut early, mut late) = (0, 0);
+        // A beat every 25 frames (120 a minute), the phase running between.
+        for frame in 0..500usize {
+            let struck = frame % 25 == 0;
+            l.rhythm = BeatInfo {
+                bpm: 120.0,
+                locked: true,
+                phase: (frame % 25) as f32 / 25.0,
+                count: (frame / 25) as u32,
+                struck,
+                hit: struck.then_some(0.9),
+                ..BeatInfo::default()
+            };
+            l.feed(Some(&loud), true, 0.02, size);
+            let new = strikes(&l).filter(|b| b.age == 0.0).count();
+            if frame > 0 && !struck {
+                assert_eq!(new, 0, "{frame}");
+            }
+            if struck {
+                // Every fourth beat strikes with more bolts.
+                let most = if frame % 100 == 0 { 3 } else { 2 };
+                assert_eq!(new, most, "{frame}");
+            }
+            let tendrils = l.bolts.iter().filter(|b| b.kind == Kind::Tendril).count();
+            if (1..8).contains(&(frame % 25)) {
+                early += tendrils;
+            } else if frame % 25 >= 18 {
+                late += tendrils;
+            }
+        }
+        assert!(late > early * 2, "{early} {late}");
     }
 
     #[test]
