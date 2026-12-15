@@ -35,6 +35,12 @@
 //! glow of it added over it (`bloom_image`), the flames lighting the air;
 //! the glows, rings and sparks over it in one mesh, added to the ground on
 //! a dark theme. Paused, it stands; stopped, it burns out.
+//!
+//! While the tempo is sure (`BeatInfo::locked`) the fire keeps to the beats
+//! of the bar: its beats are `BeatInfo::hit` (the balls, the heat, the
+//! speed), embers gather towards each beat (`GATHER_EMBERS` a second by the
+//! square of the phase), and the flames rise with the tempo (`STEP_HZ` by
+//! its share of `TEMPO_AT`, within `TEMPO_SPEED`).
 
 use egui::{
     Color32, ColorImage, Mesh, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2,
@@ -42,7 +48,7 @@ use egui::{
 };
 use std::f32::consts::TAU;
 
-use crate::audio::analysis::Pulse;
+use crate::audio::analysis::{BeatInfo, Pulse};
 use super::scene::{Scene, Sound};
 use super::draw::{Rng, ellipse, glow, level_at, ribbon, ring};
 use crate::palette;
@@ -152,6 +158,13 @@ const BURST_SPARKS: f32 = 16.0;
 /// `BEAT_EMBERS` more on a beat; at most `MOST_SPARKS` sparks at once.
 const EMBERS: f32 = 45.0;
 const BEAT_EMBERS: f32 = 10.0;
+/// The tempo sure: embers a second rising towards a beat (by the square
+/// of its phase), and the flames' speed by the tempo's share of
+/// `TEMPO_AT`, within `TEMPO_SPEED`; a beat's kick fading in `KICK_S`.
+const GATHER_EMBERS: f32 = 60.0;
+const TEMPO_AT: f32 = 120.0;
+const TEMPO_SPEED: (f32, f32) = (0.8, 1.3);
+const KICK_S: f32 = 0.3;
 const MOST_SPARKS: usize = 420;
 
 /// A ball of fire in the grid's pixels, flying up (or out of a burst).
@@ -250,9 +263,10 @@ pub struct Fire {
     owed: f32,
     /// The simulation clock, frozen along with the flame when paused.
     time: f32,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
+    /// The beat heard, and the tempo and the beats of the bar, set by the
+    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
     pub beat: Pulse,
+    pub rhythm: BeatInfo,
     rng: Rng,
     lit: bool,
     balls: Vec<Ball>,
@@ -299,6 +313,7 @@ impl Fire {
             owed: 0.0,
             time: 0.0,
             beat: Pulse::default(),
+            rhythm: BeatInfo::default(),
             rng: Rng::default(),
             lit: false,
             balls: Vec::new(),
@@ -339,7 +354,14 @@ impl Fire {
         if w < 4 || h < 4 || (levels.is_some() && !moved) {
             return;
         }
-        let struck = self.beat.struck;
+        // The tempo sure, its beats of the bar are the fire's beats.
+        let r = self.rhythm;
+        let locked = r.locked && r.bpm > 0.0 && levels.is_some();
+        let struck = if locked { r.hit } else { self.beat.struck };
+        if locked {
+            let fading = (self.beat.kick - dt / KICK_S).max(0.0);
+            self.beat.kick = struck.map_or(fading, |s| s.max(fading));
+        }
         let kick = self.beat.kick * KICK_HEAT;
         self.follow(levels, dt);
         self.was.clone_from(&self.source);
@@ -363,14 +385,16 @@ impl Fire {
             self.throw_embers(BEAT_EMBERS * strength);
         }
         let burning = self.source.iter().sum::<f32>() / w as f32;
-        self.embers_owed += EMBERS * burning * dt;
+        let gather = if locked { GATHER_EMBERS * r.phase * r.phase * burning.sqrt() } else { 0.0 };
+        self.embers_owed += (EMBERS * burning + gather) * dt;
         let embers = self.embers_owed.floor();
         self.embers_owed -= embers;
         self.throw_embers(embers);
         if !self.lit && self.balls.is_empty() && self.source.iter().all(|&s| s <= 0.0) {
             return;
         }
-        let hz = STEP_HZ * (1.0 + KICK_SPEED * self.beat.kick + LEVEL_SPEED * self.beat.level);
+        let tempo = if locked { (r.bpm / TEMPO_AT).clamp(TEMPO_SPEED.0, TEMPO_SPEED.1) } else { 1.0 };
+        let hz = STEP_HZ * tempo * (1.0 + KICK_SPEED * self.beat.kick + LEVEL_SPEED * self.beat.level);
         self.owed += dt * hz;
         // The UI caps dt at 0.1 s: enough steps for a beat on most
         // a slow frame, instead of slowing the flame down to four rows.
@@ -1058,6 +1082,7 @@ impl Scene for Fire {
     fn hear(&mut self, sound: &Sound, size: Vec2) {
         let _ = size;
         self.beat = sound.pulse();
+        self.rhythm = sound.rhythm();
         let levels = sound.levels(BANDS);
         self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
     }
@@ -1268,6 +1293,50 @@ mod tests {
             f.feed(None, true, 0.02, size);
         }
         assert!(!f.active());
+    }
+
+    #[test]
+    fn the_fire_keeps_to_the_beats_of_the_bar() {
+        let size = vec2(300.0, 90.0);
+        let mut f = Driven::new(Fire::new());
+        let steady = [0.5; BANDS];
+        for _ in 0..120 {
+            f.feed(Some(&steady), true, 0.02, size);
+        }
+        assert!(f.balls.is_empty());
+        // The sound stays steady: the beats of the bar alone, one every
+        // 25 frames (120 a minute), bring the balls and the embers.
+        let (mut early, mut late, mut launched) = (0, 0, Vec::new());
+        for frame in 0..500usize {
+            let struck = frame % 25 == 0;
+            let phase = (frame % 25) as f32 / 25.0;
+            f.scene.rhythm = BeatInfo {
+                bpm: 120.0,
+                locked: true,
+                phase,
+                count: (frame / 25) as u32,
+                struck,
+                hit: struck.then_some(0.9),
+                ..BeatInfo::default()
+            };
+            let balls = f.balls.iter().filter(|b| !b.fragment).count();
+            f.feed(Some(&steady), true, 0.02, size);
+            if f.balls.iter().filter(|b| !b.fragment).count() > balls {
+                launched.push(frame);
+            }
+            if struck {
+                assert!(f.beat.kick >= 0.9, "{frame}");
+            }
+            let new = f.sparks.iter().filter(|s| s.age == 0.0).count();
+            if (1..10).contains(&(frame % 25)) {
+                early += new;
+            } else if frame % 25 >= 16 {
+                late += new;
+            }
+        }
+        assert!(!launched.is_empty());
+        assert!(launched.iter().all(|f| f % 25 == 0), "{launched:?}");
+        assert!(late > early * 2, "{early} {late}");
     }
 
     /// How the flames follow a real file (`METALAMP_SAMPLE`, 20 s from
