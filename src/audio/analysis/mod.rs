@@ -1,6 +1,6 @@
 //! The analysis of the sound heard that every visualization reads: the
-//! spectrum (`spectrum`), the beat (`flux`) and the notes starting
-//! (`onset`), on the sound's own time line.
+//! spectrum (`spectrum`), the beat and the notes starting in the bands
+//! (`flux`), on the sound's own time line.
 //!
 //! `Analysis::feed_ahead` takes, each frame of the display, the window of
 //! samples heard now (the tap's), where it ends and the frames written
@@ -34,7 +34,9 @@ use std::collections::VecDeque;
 use crate::audio::vis::Heard;
 use flux::{Flux, Picker};
 use notes::Notes;
-use onset::{KICK_S, Onsets};
+use onset::KICK_S;
+#[cfg(test)]
+use onset::Onsets;
 use spectrum::{Fft, N};
 use tempo::Tempo;
 
@@ -50,10 +52,6 @@ pub const AHEAD_S: f32 = 0.08;
 /// scenes struck 3-12 ms after the kicks at 50 frames a second looking
 /// `AHEAD_S` ahead (59-66 ms with nothing ahead; 0.045 here gave 12-25).
 const TELL_S: f32 = 0.055;
-/// The notes' detectors (`onset`) run every so many of the flux's steps:
-/// 20 ms, the display's 50 frames a second, which their thresholds were
-/// set at.
-const FINE_PER_HOP: u64 = 4;
 /// The bands of the pulse's bass and level (`onset::bass_and_level`).
 pub const BEAT_BANDS: usize = 48;
 /// The beats kept for `kick_at`, in seconds.
@@ -237,8 +235,9 @@ pub struct Analysis {
     coming: VecDeque<(u64, f32)>,
     /// The beats struck, the frame and the strength, `BEATS_KEPT_S`.
     beats: VecDeque<(u64, f32)>,
+    /// The notes starting in the layout's groups (`flux::Starts`).
     layout: Option<OnsetLayout>,
-    onsets: Onsets,
+    note_starts: Option<flux::Starts>,
     /// The notes started in the steps not heard yet: the step's end and
     /// each group's.
     coming_starts: VecDeque<(u64, Vec<f32>)>,
@@ -284,7 +283,7 @@ impl Analysis {
             coming: VecDeque::new(),
             beats: VecDeque::new(),
             layout: None,
-            onsets: Onsets::default(),
+            note_starts: None,
             coming_starts: VecDeque::new(),
             starts: Vec::new(),
             pulse: Pulse::default(),
@@ -330,7 +329,7 @@ impl Analysis {
         };
         if layout != self.layout {
             self.layout = layout;
-            self.onsets = Onsets::default();
+            self.note_starts = layout.map(|l| flux::Starts::new(l.bands, l.groups));
             self.coming_starts.clear();
         }
         self.starts.clear();
@@ -413,7 +412,6 @@ impl Analysis {
             self.next = None;
         }
         let fine = ((h.rate as f32 * flux::FINE_S).round() as u64).max(1);
-        let hop = fine * FINE_PER_HOP;
         let written = h.end + ahead as u64;
         let start = written - samples.len() as u64;
         // The first step with its whole window in what was given.
@@ -426,7 +424,6 @@ impl Analysis {
             self.next = Some(first.div_ceil(fine) * fine);
             self.restart();
         }
-        let seconds = hop as f32 / h.rate as f32;
         let fine_s = fine as f32 / h.rate as f32;
         let tell = (TELL_S * h.rate as f32) as u64;
         let tell_steps = (TELL_S / fine_s).round() as i64;
@@ -458,14 +455,10 @@ impl Analysis {
                     self.coming.push_back((next.saturating_sub(tell), strength));
                 }
             }
-            if next.is_multiple_of(hop)
-                && let Some(layout) = self.layout
-            {
-                let levels = spectrum::levels(&self.step, h.rate, layout.bands);
-                let groups = grouped(&levels, layout.groups);
-                let starts = self.onsets.feed(Some(&groups), layout.groups, seconds);
+            if let Some(s) = &mut self.note_starts {
+                let starts = s.feed(&self.flux, fine_s);
                 if !warming && starts.iter().any(|&s| s > 0.0) {
-                    self.coming_starts.push_back((next, starts));
+                    self.coming_starts.push_back((next.saturating_sub(tell), starts));
                 }
             }
             next += fine;
@@ -564,7 +557,7 @@ impl Analysis {
 
     /// The detectors start again: the steps next only set their means.
     fn restart(&mut self) {
-        self.onsets = Onsets::default();
+        self.note_starts = self.layout.map(|l| flux::Starts::new(l.bands, l.groups));
         self.flux = Flux::default();
         self.picker = Picker::default();
         self.coming.clear();
@@ -656,21 +649,21 @@ pub fn spend(unspent: &mut f32, waiting: bool, dt: f32) -> f32 {
 }
 
 /// `levels` gathered into `groups`, each the loudest of its bands.
+#[cfg(test)]
 pub fn grouped(levels: &[f32], groups: usize) -> Vec<f32> {
     let n = levels.len();
     if groups == n {
         return levels.to_vec();
     }
     (0..groups)
-        .map(|g| {
-            if n == 0 {
-                return 0.0;
-            }
-            let a = (g * n / groups).min(n - 1);
-            let b = ((g + 1) * n / groups).clamp(a + 1, n);
-            levels[a..b].iter().copied().fold(0.0, f32::max)
-        })
+        .map(|g| if n == 0 { 0.0 } else { levels[group_bands(g, n, groups)].iter().copied().fold(0.0, f32::max) })
         .collect()
+}
+
+/// The bands of group `g` of `bands` gathered into `groups` (`bands` > 0).
+fn group_bands(g: usize, bands: usize, groups: usize) -> std::ops::Range<usize> {
+    let a = (g * bands / groups).min(bands - 1);
+    a..((g + 1) * bands / groups).clamp(a + 1, bands)
 }
 
 /// What the analysis gives a scene, worked out from the levels a scene's
@@ -1082,5 +1075,142 @@ mod tests {
         let p = Pulse::beat(0.8);
         assert_eq!((p.struck, p.kick), (Some(0.8), 0.8));
         assert_eq!(Pulse { since: 0.25, ..p }.kick_with(0.5), 0.3);
+    }
+
+    /// The notes started in `layout` playing `sound` at 48 kHz, looking
+    /// `AHEAD_S` ahead, at frames of 10 ms: the frame's end in seconds
+    /// and each group's.
+    fn starts_ahead(sound: &[f32], layout: OnsetLayout) -> Vec<(f32, Vec<f32>)> {
+        let ahead = (AHEAD_S * 48_000.0) as usize;
+        let step = 480;
+        let mut a = Analysis::new();
+        let mut out = Vec::new();
+        let needs = Needs { onsets: Some(layout), notes: false };
+        for end in (FETCH..sound.len() - ahead).step_by(step) {
+            let heard = Heard { rate: 48_000, end: end as u64 };
+            a.feed_ahead(Some((&sound[end - FETCH..end + ahead], heard)), ahead, step as f32 / 48_000.0, needs);
+            if a.starts().iter().any(|&s| s > 0.0) {
+                out.push((end as f32 / 48_000.0, a.starts().to_vec()));
+            }
+        }
+        out
+    }
+
+    /// The notes started after `from` seconds, counted in every group.
+    fn started_after(starts: &[(f32, Vec<f32>)], from: f32) -> usize {
+        starts.iter().filter(|(at, _)| *at > from).map(|(_, v)| v.iter().filter(|&&x| x > 0.0).count()).sum()
+    }
+
+    /// A plucked note: four harmonics fading, `t` seconds after it starts.
+    fn pluck(f: f32, t: f32) -> f32 {
+        if t < 0.0 {
+            return 0.0;
+        }
+        let tone: f32 = (1..=4).map(|k| (std::f32::consts::TAU * f * k as f32 * t).sin() / k as f32).sum();
+        tone * (-3.0 * t).exp() * (1.0 - (-t / 0.002).exp())
+    }
+
+    /// The group of `bands` in `groups` a frequency's band is in.
+    fn group_of(f: f32, bands: usize, groups: usize) -> usize {
+        let ratio = spectrum::F_HI.min(48_000.0 * 0.45) / spectrum::F_LO;
+        let b = ((bands as f32 * (f / spectrum::F_LO).ln() / ratio.ln()) as usize).min(bands - 1);
+        (0..groups).find(|&g| group_bands(g, bands, groups).contains(&b)).expect("a group")
+    }
+
+    /// Plucked notes 0.2-0.45 s apart at 110-1760 Hz, ringing over each
+    /// other: each starts in its fundamental's group, when it is heard
+    /// (looking ahead; the levels' detector was 25-32 ms late, at 20 ms
+    /// steps), and nothing starts between them. At -20 dB in 8 groups of
+    /// 3 bands 30 of the 40 start there (the levels' detector: 39), at
+    /// -40 dB hardly any (the levels': 5).
+    #[test]
+    fn notes_start_when_heard_in_their_groups() {
+        let mut rng = 12345u32;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng as f32 / u32::MAX as f32
+        };
+        let mut notes = Vec::new();
+        let mut t = 0.5;
+        while t < 14.0 {
+            notes.push((t, 110.0 * 16f32.powf(next())));
+            t += 0.2 + 0.25 * next();
+        }
+        let played: Vec<f32> = (0..48_000 * 15)
+            .map(|i| {
+                let x = i as f32 / 48_000.0;
+                notes.iter().filter(|(s, _)| x >= *s && x < s + 2.0).map(|&(s, f)| pluck(f, x - s)).sum::<f32>() * 0.15
+            })
+            .collect();
+        let near = |at: f32, s: f32| at >= s - 0.04 && at <= s + 0.1;
+        for (layout, gain, least) in [
+            (OnsetLayout::bands(24), 1.0f32, 38),
+            (OnsetLayout::bands(24), 0.1, 38),
+            (OnsetLayout { bands: 24, groups: 8 }, 1.0, 38),
+        ] {
+            let sound: Vec<f32> = played.iter().map(|x| x * gain).collect();
+            let starts = starts_ahead(&sound, layout);
+            let counted: Vec<_> = notes.iter().filter(|(s, _)| *s > 1.5 && *s < 14.0).collect();
+            let mut lates: Vec<f32> = counted
+                .iter()
+                .filter_map(|&&(s, f)| {
+                    let g = group_of(f, layout.bands, layout.groups);
+                    starts.iter().find(|(at, v)| near(*at, s) && v[g] > 0.0).map(|(at, _)| (at - s) * 1000.0)
+                })
+                .collect();
+            let what = format!("{}/{} at {gain}", layout.bands, layout.groups);
+            assert!(lates.len() >= least, "{what}: {} of {}", lates.len(), counted.len());
+            lates.sort_by(f32::total_cmp);
+            let (median, last) = (lates[lates.len() / 2], lates[lates.len() * 9 / 10]);
+            assert!(median.abs() <= 10.0 && last <= 15.0, "{what}: {lates:?}");
+            let stray = starts.iter().filter(|(at, _)| *at > 1.5 && !notes.iter().any(|&(s, _)| near(*at, s))).count();
+            assert_eq!(stray, 0, "{what}");
+        }
+    }
+
+    /// What starts no note: a held note's vibrato (a semitone, 6 a second)
+    /// starts few (52 in 6.7 s against the levels' 133: the flux of a
+    /// band is its rise over its neighbours'), a note swelling over 2 s
+    /// none, nor hiss at -60 and -45 dB; a note struck again every 0.15 s
+    /// starts again, half the time (the levels' detector: never).
+    #[test]
+    fn a_vibrato_a_swell_and_hiss_start_few_notes_a_note_again_does() {
+        let layout = OnsetLayout::bands(24);
+        let tau = std::f32::consts::TAU;
+        let vibrato: Vec<f32> = (0..48_000 * 8)
+            .map(|i| {
+                let x = i as f32 / 48_000.0 - 1.0;
+                if x < 0.0 {
+                    return 0.0;
+                }
+                let phase = tau * (440.0 * x - 440.0 * 0.06 / (tau * 6.0) * (tau * 6.0 * x).cos());
+                (1..=4).map(|k| (phase * k as f32).sin() / k as f32).sum::<f32>() * 0.15
+            })
+            .collect();
+        let held = started_after(&starts_ahead(&vibrato, layout), 1.3);
+        assert!(held < 80, "{held}");
+        let swell: Vec<f32> = (0..48_000 * 6)
+            .map(|i| {
+                let x = i as f32 / 48_000.0;
+                let a = ((x - 1.0) / 2.0).clamp(0.0, 1.0);
+                (1..=4).map(|k| (tau * 330.0 * k as f32 * x).sin() / k as f32).sum::<f32>() * 0.15 * a * a
+            })
+            .collect();
+        assert_eq!(started_after(&starts_ahead(&swell, layout), 0.0), 0);
+        for db in [-60.0f32, -45.0] {
+            let hiss: Vec<f32> = (0..48_000 * 8).map(|i| music::music_noise(i) * 10f32.powf(db / 20.0)).collect();
+            assert_eq!(started_after(&starts_ahead(&hiss, layout), 1.5), 0, "{db}");
+        }
+        let again: Vec<f32> = (0..48_000 * 6)
+            .map(|i| {
+                let x = i as f32 / 48_000.0 - 0.5;
+                pluck(220.0, x - (x / 0.15).floor().max(0.0) * 0.15) * 0.15
+            })
+            .collect();
+        let g = group_of(220.0, 24, 24);
+        let struck = starts_ahead(&again, layout).iter().filter(|(at, v)| *at > 1.5 && v[g] > 0.0).count();
+        assert!(struck >= 12, "{struck} of 29");
     }
 }

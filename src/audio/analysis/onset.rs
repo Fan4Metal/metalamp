@@ -1,7 +1,9 @@
-//! Attacks in the levels of the spectrum's bands (`spectrum::levels`): a
-//! note starting in each band (`Onsets`), from `Attack`, a level rising
-//! over its running means; the bass and the level shown (`bass_and_level`).
-//! The beat is the flux's (`flux`).
+//! Attacks in the levels of the spectrum's bands (`spectrum::levels`):
+//! `Attack`, a level rising over its running means, which the scenes' own
+//! detectors (the lightning's, the waves') and the scenes' tests use, and
+//! `Onsets` (tests: the notes the scenes' tests feed them); the bass and the
+//! level shown (`bass_and_level`). The beat and the notes the analysis
+//! gives the scenes are the flux's (`flux`).
 
 /// A transient must stand out both from the last few frames and from
 /// the surrounding passage. The levels cover 60 dB, so a rise of
@@ -59,17 +61,22 @@ fn mean(s: &[f32]) -> f32 {
     s.iter().sum::<f32>() / s.len().max(1) as f32
 }
 
+/// The level a band counts from (the harp's strings light over it).
 /// Individual bands fluctuate more than the bass as a whole.
 pub const ONSET_FROM: f32 = 0.22;
+#[cfg(test)]
 const ONSET_RISE: f32 = 0.07;
 
-/// The notes starting in each band of the levels (the harp's
-/// plucks, the ripples' drops, the fireworks' rockets).
+/// The notes starting in each band of the levels: what the analysis gave
+/// the scenes before the flux's (`flux::Starts`), now for the scenes'
+/// tests, which feed levels.
+#[cfg(test)]
 #[derive(Default)]
 pub struct Onsets {
     attacks: Vec<Attack>,
 }
 
+#[cfg(test)]
 impl Onsets {
     /// Moves on by `seconds` with the `n` bands' levels heard now (`None`:
     /// nothing, the means fall): the strength (0.4–1) of a note starting

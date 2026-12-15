@@ -87,6 +87,8 @@ pub struct Flux {
     bank: Option<Bank>,
     /// The compressed bands of the last steps, the newest last.
     past: VecDeque<Vec<f32>>,
+    /// Each band's flux at the last step.
+    bands: Vec<f32>,
 }
 
 impl Default for Flux {
@@ -97,7 +99,20 @@ impl Default for Flux {
 
 impl Flux {
     pub fn new(gamma: f32, lag_s: f32) -> Flux {
-        Flux { gamma, lag_s, bank: None, past: VecDeque::new() }
+        Flux { gamma, lag_s, bank: None, past: VecDeque::new(), bands: Vec::new() }
+    }
+
+    /// Each band's flux at the last step (none before the first).
+    pub fn bands(&self) -> &[f32] {
+        &self.bands
+    }
+
+    /// The bands' centres in hertz, and the rate they are for (none before
+    /// the first step).
+    fn centres(&self) -> Option<(u32, Vec<f32>)> {
+        let bank = self.bank.as_ref()?;
+        let bin_hz = bank.rate as f32 / N as f32;
+        Some((bank.rate, bank.bands.iter().map(|&(a, b)| (a + b) as f32 / 2.0 * bin_hz).collect()))
     }
 
     /// The flux of each group at a step of `hop` frames at `rate` whose
@@ -120,12 +135,16 @@ impl Flux {
             })
             .collect();
         let mut flux = [0.0; GROUPS];
+        self.bands.clear();
+        self.bands.resize(now.len(), 0.0);
         if self.past.len() >= lag {
             let then = &self.past[self.past.len() - lag];
             let n = then.len();
             for (k, &level) in now.iter().enumerate() {
                 let near = then[k.saturating_sub(1)..(k + 2).min(n)].iter().copied().fold(0.0, f32::max);
-                flux[bank.group[k]] += (level - near).max(0.0);
+                let rise = (level - near).max(0.0);
+                self.bands[k] = rise;
+                flux[bank.group[k]] += rise;
             }
             for (f, &count) in flux.iter_mut().zip(&bank.counts) {
                 *f /= count.max(1) as f32;
@@ -171,6 +190,13 @@ pub struct Tuning {
     pub strong: f32,
 }
 
+impl Tuning {
+    /// For the notes starting in a band (`Starts`).
+    pub fn notes() -> Tuning {
+        Tuning { gap_s: 0.12, ..Tuning::default() }
+    }
+}
+
 impl Default for Tuning {
     fn default() -> Self {
         Tuning {
@@ -205,8 +231,6 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// A picker of another tuning (the bench tries them).
-    #[cfg(test)]
     pub fn new(tuning: Tuning) -> Picker {
         Picker { tuning, ..Picker::default() }
     }
@@ -261,6 +285,75 @@ impl Picker {
 /// stroke heard over a held bass note), as `onset::Beat` weighed them.
 pub fn beat_function(flux: &[f32; GROUPS]) -> f32 {
     flux[0] + 0.5 * flux[1]
+}
+
+/// The notes starting in a scene's bands (the harp's strings, the
+/// ripples', the fireworks' groups): the flux of the bank's bands whose
+/// centres lie in each of `spectrum::levels`' `bands` gathered into
+/// `groups` (as `super::grouped` gathers the levels), averaged, and a
+/// `Picker` on each; a group narrower than the bank's bands there (the low
+/// strings, a bin wide at 23 Hz) takes the nearest.
+pub struct Starts {
+    bands: usize,
+    groups: usize,
+    /// The rate the members are for, and each group's bands of the bank.
+    rate: u32,
+    members: Vec<Vec<usize>>,
+    pickers: Vec<Picker>,
+}
+
+impl Starts {
+    pub fn new(bands: usize, groups: usize) -> Starts {
+        Starts { bands, groups, rate: 0, members: Vec::new(), pickers: Vec::new() }
+    }
+
+    /// The strength (0.4 to 1) of a note starting in each group at the
+    /// flux's last step of `step_s` seconds, 0 where none does; told
+    /// `CONFIRM` steps late, as the beat.
+    pub fn feed(&mut self, flux: &Flux, step_s: f32) -> Vec<f32> {
+        let Some((rate, centres)) = flux.centres() else {
+            return vec![0.0; self.groups];
+        };
+        if rate != self.rate {
+            self.rate = rate;
+            self.members = members(&centres, rate, self.bands, self.groups);
+            self.pickers = (0..self.groups).map(|_| Picker::new(Tuning::notes())).collect();
+        }
+        let bands = flux.bands();
+        self.members
+            .iter()
+            .zip(&mut self.pickers)
+            .map(|(m, p)| {
+                let value = m.iter().map(|&k| bands.get(k).copied().unwrap_or(0.0)).sum::<f32>() / m.len().max(1) as f32;
+                p.feed(value, step_s).unwrap_or(0.0)
+            })
+            .collect()
+    }
+}
+
+/// The bank's bands (by their `centres`) of each of `groups` of the
+/// spectrum's `bands` at `rate`.
+fn members(centres: &[f32], rate: u32, bands: usize, groups: usize) -> Vec<Vec<usize>> {
+    use super::spectrum::{F_HI, F_LO};
+    let ratio = F_HI.min(rate as f32 / 2.0 * 0.9) / F_LO;
+    let edge = |b: usize| F_LO * ratio.powf(b as f32 / bands as f32);
+    (0..groups)
+        .map(|g| {
+            let range = super::group_bands(g, bands, groups);
+            let (lo, hi) = (edge(range.start), edge(range.end));
+            // The lowest group takes the bank's bands under the spectrum's.
+            let lo = if g == 0 { 0.0 } else { lo };
+            let inside: Vec<usize> = (0..centres.len()).filter(|&k| centres[k] >= lo && centres[k] < hi).collect();
+            if !inside.is_empty() || centres.is_empty() {
+                return inside;
+            }
+            let mid = (lo.max(F_LO) * hi).sqrt();
+            let nearest = (0..centres.len())
+                .min_by(|&a, &b| (centres[a] / mid).ln().abs().total_cmp(&(centres[b] / mid).ln().abs()))
+                .expect("not empty");
+            vec![nearest]
+        })
+        .collect()
 }
 
 #[cfg(test)]
