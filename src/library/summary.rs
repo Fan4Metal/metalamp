@@ -44,7 +44,8 @@ pub struct TopArtist {
     pub album: AlbumId,
 }
 
-/// A format (the file's extension in capitals) with its tracks and bytes.
+/// A format (the file's extension in capitals, a CUE sheet's track its
+/// image's) with its tracks and bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Format {
     pub name: String,
@@ -112,9 +113,36 @@ pub struct Summary {
     pub channels: [u64; 3],
 }
 
+/// Whether files of `extension` (lower case) are lossless whatever their
+/// bit rate.
+fn lossless(extension: &str) -> bool {
+    matches!(extension, "flac" | "wav" | "dsf" | "dff")
+}
+
+/// The format of the track at `path`: its file's extension (lower case),
+/// a CUE sheet's track its image's (`sheets`: each sheet's, read once).
+fn extension_of(path: &std::path::Path, sheets: &mut HashMap<std::path::PathBuf, String>) -> String {
+    let of = |p: &std::path::Path| {
+        p.extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    match super::cue::split(path) {
+        Some((sheet, _)) => sheets
+            .entry(sheet.clone())
+            .or_insert_with(|| match super::cue::piece(path) {
+                Some(piece) => of(&piece.file),
+                // The image gone: the sheet's own (a FLAC's, else `cue`).
+                None => of(&sheet),
+            })
+            .clone(),
+        None => of(path),
+    }
+}
+
 /// The bit rate class of a track of `kbps` in a file with `extension`.
 pub fn bitrate_class(kbps: u32, extension: &str) -> usize {
-    if matches!(extension, "flac" | "wav") || kbps >= LOSSY_MAX {
+    if lossless(extension) || kbps >= LOSSY_MAX {
         return BITRATE_LOSSLESS;
     }
     BITRATES.iter().rposition(|&from| kbps >= from).unwrap_or(0)
@@ -189,6 +217,7 @@ impl Summary {
         let mut added: HashMap<i32, u64> = HashMap::new();
         let mut rates: HashMap<u32, u64> = HashMap::new();
         let mut plays_of: Vec<u32> = Vec::with_capacity(library.tracks.len());
+        let mut sheets: HashMap<std::path::PathBuf, String> = HashMap::new();
         for t in &library.tracks {
             let stat = stats.get(&t.path);
             plays_of.push(stat.plays);
@@ -203,12 +232,8 @@ impl Summary {
             s.ratings[usize::from(stat.rating.min(5))] += 1;
             s.recency[recency_class(if stat.plays > 0 { stat.last } else { 0 }, now)] += 1;
 
-            let extension = t
-                .path
-                .extension()
-                .map(|e| e.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if t.bitrate == 0 && !matches!(extension.as_str(), "flac" | "wav") {
+            let extension = extension_of(&t.path, &mut sheets);
+            if t.bitrate == 0 && !lossless(&extension) {
                 s.no_bitrate += 1;
             } else {
                 s.bitrates[bitrate_class(t.bitrate, &extension)] += 1;

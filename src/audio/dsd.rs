@@ -1085,6 +1085,13 @@ mod tests {
         // The file info's format: the image's, then the sheet.
         let details = crate::library::details::read(&cue::track_path(&sheet, 2)).unwrap();
         assert_eq!(details.format, "DFF · CUE");
+        // The statistics count the tracks as of the image's format.
+        let tracks: Vec<_> = (1..=3).map(|n| cue::read_track(&cue::track_path(&sheet, n)).unwrap()).collect();
+        let library = crate::library::Library::new(tracks);
+        let s = crate::library::summary::Summary::of(&library, &crate::stats::Stats::default(), 0);
+        let formats: Vec<(&str, u64)> = s.formats.iter().map(|f| (f.name.as_str(), f.tracks)).collect();
+        assert_eq!(formats, [("DFF", 3)]);
+        assert_eq!(s.no_bitrate, 0);
         let mut track = Decoder::open(&cue::track_path(&sheet, 3)).unwrap();
         track.seek(SECOND / 2).unwrap();
         let block = track.next().unwrap().unwrap();
