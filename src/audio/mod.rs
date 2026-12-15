@@ -337,26 +337,26 @@ impl Engine {
 
     /// The `n` frames heard last into `out`, for the visualizations, their
     /// sample rate and where they end; `None` while nothing is heard.
+    #[cfg(test)]
     pub fn heard_samples(&self, n: usize, out: &mut Vec<f32>) -> Option<vis::Heard> {
-        self.shared
-            .vis
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .latest(n, out)
+        self.heard_ahead(n, 0.0, out, None).map(|(h, _)| h)
     }
 
-    /// As `heard_samples`, with the side of the same frames into `side`.
-    pub fn heard_stereo(
+    /// As `heard_samples` (with the side into `side` when given), followed
+    /// by the frames written after them, `most_s` seconds at most, and how
+    /// many those are (`vis::Tap::latest_ahead`).
+    pub fn heard_ahead(
         &self,
         n: usize,
+        most_s: f32,
         out: &mut Vec<f32>,
-        side: &mut Vec<f32>,
-    ) -> Option<vis::Heard> {
+        side: Option<&mut Vec<f32>>,
+    ) -> Option<(vis::Heard, usize)> {
         self.shared
             .vis
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .latest_stereo(n, out, side)
+            .latest_ahead(n, most_s, out, side)
     }
 
     /// The gain of what is heard, taken at the audio thread's next turn

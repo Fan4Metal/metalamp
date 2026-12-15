@@ -1056,23 +1056,25 @@ impl App {
         let mut heard = std::mem::take(&mut self.heard);
         let mut side = std::mem::take(&mut self.heard_side);
         let visual = self.settings.visual_shown();
-        // Only the stereo displays need the side.
-        let at = if self.visual.wants_stereo(visual) {
-            self.player
-                .heard_stereo(crate::ui::visual::FETCH, &mut heard, &mut side)
-        } else {
-            self.player
-                .heard_samples(crate::ui::visual::FETCH, &mut heard)
-        };
-        if let Some(h) = at
+        // Only the stereo displays need the side. What the device holds
+        // and plays next comes too: the analysis looks ahead into it.
+        let stereo = self.visual.wants_stereo(visual);
+        let at = self.player.heard_ahead(
+            crate::ui::visual::FETCH,
+            crate::ui::visual::AHEAD_S,
+            &mut heard,
+            stereo.then_some(&mut side),
+        );
+        if let Some((h, _)) = at
             && h.end != self.heard_moved.0
         {
             self.heard_moved = (h.end, Instant::now());
         }
-        self.visual.feed(
+        self.visual.feed_ahead(
             visual,
-            at.map(|h| (heard.as_slice(), h)),
-            at.map(|_| side.as_slice()),
+            at.map(|(h, _)| (heard.as_slice(), h)),
+            at.map_or(0, |(_, ahead)| ahead),
+            at.filter(|_| stereo).map(|_| side.as_slice()),
             size,
         );
         self.heard = heard;

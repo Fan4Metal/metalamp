@@ -1180,15 +1180,14 @@ mod tests {
         let mut mean = 0.0;
         // The events the scene hears, heard alike beside it: a burst on
         // the frame of one is on the music.
-        let (mut beat, mut onsets) = (Beat::default(), Onsets::default());
-        use crate::audio::analysis::{grouped, onset::{Beat, Onsets}};
+        let mut driver = crate::audio::analysis::Driver::default();
         let (mut on_music, mut events) = (0, 0);
         let (mut beat_hist, mut note_hist, mut size_hist) = ([0; 7], [0; 7], [0; 7]);
         let bin = |v: f32| (((v - 0.4) / 0.1) as usize).min(6);
         let all = crate::ui::visual::tests::real_file_levels(BANDS);
         for levels in &all {
-            let struck = beat.feed(Some(levels), 0.02);
-            let starts = onsets.feed(Some(&grouped(levels, GROUPS)), GROUPS, 0.02);
+            let (pulse, starts) = driver.hear(Some(levels), 0.02, GROUPS);
+            let struck = pulse.struck;
             if let Some(b) = struck {
                 beat_hist[bin(b)] += 1;
             }

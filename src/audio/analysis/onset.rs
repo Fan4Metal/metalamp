@@ -1,16 +1,14 @@
-//! Attacks in the levels of the spectrum's bands (`spectrum::levels`): the
-//! beat in the bass (`Beat`) and a note starting in each band (`Onsets`),
-//! both from `Attack`, a level rising over its running means; the bass and
-//! the level shown (`bass_and_level`).
+//! Attacks in the levels of the spectrum's bands (`spectrum::levels`): a
+//! note starting in each band (`Onsets`), from `Attack`, a level rising
+//! over its running means; the bass and the level shown (`bass_and_level`).
+//! The beat is the flux's (`flux`).
 
 /// A transient must stand out both from the last few frames and from
 /// the surrounding passage. The levels cover 60 dB, so a rise of
-/// 0.045 is 2.7 dB, even on a quiet track.
+/// 0.07 is 4.2 dB, even on a quiet track.
 const FAST_S: f32 = 0.04;
 const SLOW_S: f32 = 0.24;
 const GAP_S: f32 = 0.12;
-const RISE: f32 = 0.045;
-const LEAST: f32 = 0.16;
 /// A beat's kick fades to nothing in this long.
 pub const KICK_S: f32 = 0.3;
 /// The levels shown fall the whole way in this long.
@@ -61,36 +59,6 @@ fn mean(s: &[f32]) -> f32 {
     s.iter().sum::<f32>() / s.len().max(1) as f32
 }
 
-/// The beat: an attack of the drum, the bass and the band over it.
-#[derive(Default)]
-pub struct Beat {
-    attack: Attack,
-    bands: usize,
-}
-
-impl Beat {
-    /// Moves on by `dt` seconds with the levels heard now (`None`:
-    /// nothing): the strength of a beat struck now (0.4–1), if one is.
-    pub fn feed(&mut self, levels: Option<&[f32]>, dt: f32) -> Option<f32> {
-        let levels = levels.unwrap_or_default();
-        let low = (levels.len() / 6).max(1).min(levels.len());
-        let (bass, _) = bass_and_level(levels);
-        // The next sixth (roughly 110–300 Hz) catches the start of
-        // a drum stroke even over a sustained low bass note. Count up
-        // to 6 dB above the low bass. At one third weight this can add
-        // 2 dB to a flat spectrum, too little to trigger a kick alone.
-        let upper = levels.get(low..2 * low).map_or(bass, mean);
-        let drum = (2.0 * bass + upper.min(bass + 0.1)) / 3.0;
-        if self.bands != levels.len() {
-            // The first levels, or another count of bands, are no beat.
-            self.bands = levels.len();
-            self.attack = Attack::at(drum);
-            return None;
-        }
-        self.attack.feed(drum, dt, LEAST, RISE)
-    }
-}
-
 /// Individual bands fluctuate more than the bass as a whole.
 pub const ONSET_FROM: f32 = 0.22;
 const ONSET_RISE: f32 = 0.07;
@@ -127,68 +95,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_beat_is_the_bass_rising() {
-        let mut beat = Beat::default();
-        let quiet = vec![0.1; 24];
-        for _ in 0..30 {
-            assert_eq!(beat.feed(Some(&quiet), 0.02), None);
-        }
+    fn the_bass_is_the_lowest_sixth() {
         let mut loud = vec![0.3; 24];
         loud[..4].fill(0.9);
-        assert!(beat.feed(Some(&loud), 0.02).is_some());
-        // Not again at once.
-        assert_eq!(beat.feed(Some(&loud), 0.02), None);
-        // Nothing heard: no beats.
-        for _ in 0..30 {
-            assert_eq!(beat.feed(None, 0.02), None);
-        }
         let (bass, level) = bass_and_level(&loud);
         assert!((bass - 0.9).abs() < 1e-6 && (level - 0.4).abs() < 1e-6);
         assert_eq!(bass_and_level(&[]), (0.0, 0.0));
-    }
-
-    #[test]
-    fn held_bass_a_slow_swell_and_a_resize_do_not_pulse() {
-        let mut beat = Beat::default();
-        for i in 0..=100 {
-            let level = 0.25 + 0.005 * i as f32;
-            assert_eq!(beat.feed(Some(&[level; 24]), 0.02), None);
-        }
-        assert!(beat.feed(Some(&[0.95; 24]), 0.02).is_some());
-        for _ in 0..50 {
-            assert_eq!(beat.feed(Some(&[0.95; 24]), 0.02), None);
-        }
-        assert_eq!(beat.feed(Some(&[1.0; 8]), 0.02), None);
-    }
-
-    #[test]
-    fn a_quiet_repeated_attack_cuts_through_a_held_bass() {
-        let mut beat = Beat::default();
-        let mut bed = [0.1; 24];
-        bed[..4].fill(0.25);
-        beat.feed(Some(&bed), 0.02);
-        let mut stroke = bed;
-        stroke[4..8].fill(0.34);
-        let weak = beat.feed(Some(&stroke), 0.02).unwrap();
-        for _ in 0..8 {
-            assert_eq!(beat.feed(Some(&bed), 0.02), None);
-        }
-        stroke[..4].fill(0.45);
-        let strong = beat.feed(Some(&stroke), 0.02).unwrap();
-        assert!(weak < strong && strong <= 1.0);
-    }
-
-    #[test]
-    fn treble_and_low_level_noise_do_not_trigger_bass_beats() {
-        let mut beat = Beat::default();
-        for i in 0..50 {
-            let mut levels = [0.0; 24];
-            if i % 10 == 1 {
-                levels[..8].fill(0.12);
-                levels[8..].fill(1.0);
-            }
-            assert_eq!(beat.feed(Some(&levels), 0.02), None);
-        }
     }
 
     #[test]

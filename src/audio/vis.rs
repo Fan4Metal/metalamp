@@ -90,34 +90,47 @@ impl Tap {
     /// The `n` frames heard last into `out`, the sample rate and where
     /// they end; `None` when fewer than `n` were heard since the device
     /// started.
+    #[cfg(test)]
     pub fn latest(&self, n: usize, out: &mut Vec<f32>) -> Option<Heard> {
-        self.latest_of(&self.buf, n, out)
+        self.latest_ahead(n, 0.0, out, None).map(|(h, _)| h)
     }
 
     /// As `latest`, with the side of the same frames into `side`.
+    #[cfg(test)]
     pub fn latest_stereo(
         &self,
         n: usize,
         out: &mut Vec<f32>,
         side: &mut Vec<f32>,
     ) -> Option<Heard> {
-        let heard = self.latest_of(&self.buf, n, out)?;
-        self.latest_of(&self.side, n, side);
-        Some(heard)
+        self.latest_ahead(n, 0.0, out, Some(side)).map(|(h, _)| h)
     }
 
-    fn latest_of(&self, buf: &[f32], n: usize, out: &mut Vec<f32>) -> Option<Heard> {
+    /// As `latest` (and the side into `side` when given), followed by the
+    /// frames written after them, `most_s` seconds at most: what the device
+    /// holds and plays next, final. The frames heard end where `Heard`
+    /// says; the count of frames after them in `out` comes with it.
+    pub fn latest_ahead(
+        &self,
+        n: usize,
+        most_s: f32,
+        out: &mut Vec<f32>,
+        side: Option<&mut Vec<f32>>,
+    ) -> Option<(Heard, usize)> {
         let end = self.heard.min(self.end);
         let oldest = self.end - self.filled;
         if end < oldest + n as u64 {
             return None;
         }
+        let ahead = ((self.end - end) as usize).min((most_s * self.rate as f32) as usize);
+        let frames = end - n as u64..end + ahead as u64;
         out.clear();
-        out.extend((end - n as u64..end).map(|i| buf[(i % CAP as u64) as usize]));
-        Some(Heard {
-            rate: self.rate,
-            end,
-        })
+        out.extend(frames.clone().map(|i| self.buf[(i % CAP as u64) as usize]));
+        if let Some(side) = side {
+            side.clear();
+            side.extend(frames.map(|i| self.side[(i % CAP as u64) as usize]));
+        }
+        Some((Heard { rate: self.rate, end }, ahead))
     }
 }
 
@@ -155,6 +168,25 @@ mod tests {
         assert_eq!(tap.latest(2, &mut out), None);
         tap.clear();
         assert_eq!(tap.latest(1, &mut out), None);
+    }
+
+    #[test]
+    fn gives_what_is_written_ahead_of_the_heard() {
+        let mut tap = Tap::default();
+        let samples: Vec<f32> = (0..100).flat_map(|i| [i as f32, 0.0]).collect();
+        tap.push(&samples, 2, 0);
+        tap.set_heard(50, 100);
+        let (mut out, mut side) = (Vec::new(), Vec::new());
+        // 0.2 s at 100 Hz: 20 frames past the 50th.
+        assert_eq!(tap.latest_ahead(4, 0.2, &mut out, Some(&mut side)), Some((Heard { rate: 100, end: 50 }, 20)));
+        assert_eq!(out.len(), 24);
+        assert_eq!((out[3], out[4], out[23]), (24.5, 25.0, 34.5));
+        // Left i, right 0: the side is i / 2.
+        assert_eq!((side.len(), side[3], side[23]), (24, 24.5, 34.5));
+        // No more than was written.
+        assert_eq!(tap.latest_ahead(4, 10.0, &mut out, None).map(|(_, a)| a), Some(50));
+        tap.set_heard(100, 100);
+        assert_eq!(tap.latest_ahead(4, 0.2, &mut out, None).map(|(_, a)| a), Some(0));
     }
 
     #[test]

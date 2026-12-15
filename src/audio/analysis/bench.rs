@@ -9,10 +9,16 @@
 //! (`METALAMP_BEATS=<folder>`: `<name>.kicks` and `<name>.beats`, a time in
 //! seconds a line, `# file: <path>` naming the audio).
 //!
-//! A beat found counts if it is told from `EARLY_S` before to `LATE_S`
-//! after a true one, each true one taken once (mir_eval's onset F-measure
-//! with its 70 ms, made one-sided: what is told is late by the window and
-//! the confirmation, and a visual too late is seen as late).
+//! A beat counts if the scenes are struck by it from `EARLY_S` before to
+//! `LATE_S` after a true one, each true one taken once (mir_eval's onset
+//! F-measure with its 70 ms, made one-sided: a visual too late is seen as
+//! late). The times are those of the frames the pulse struck at, fed with
+//! nothing ahead of the sound heard and with `AHEAD_S` of it, as the
+//! device holds it.
+//!
+//! The detector before the flux (`onset::Beat`, an attack of the bass
+//! levels every 20 ms), measured here before it went: mean F on the
+//! made-up tracks with drums, kicks 0.672, beats 0.607, 17-46 ms late.
 //!
 //! `cargo test --release beat_bench -- --ignored --nocapture`.
 
@@ -21,7 +27,7 @@ use std::f32::consts::TAU;
 use super::flux::{self, CONFIRM, Flux, GROUPS, Picker, Tuning};
 use super::music::music_noise;
 use super::spectrum::{Fft, N};
-use super::{Analysis, FETCH, Needs};
+use super::{AHEAD_S, Analysis, FETCH, Needs};
 use crate::audio::vis::Heard;
 
 const EARLY_S: f32 = 0.01;
@@ -38,30 +44,32 @@ pub struct Track {
     pub beats: Vec<f32>,
 }
 
-/// The beats each detector told, the time told and the strength.
+/// The beats the scenes saw, the frame's time and the strength: fed with
+/// nothing written ahead (`plain`) and with `AHEAD_S` (`ahead`).
 pub struct Told {
-    pub old: Vec<(f32, f32)>,
-    pub new: Vec<(f32, f32)>,
+    pub plain: Vec<(f32, f32)>,
+    pub ahead: Vec<(f32, f32)>,
 }
 
-/// `sound` fed as the display feeds it at 50 frames a second.
+/// `sound` fed as the display feeds it at 50 frames a second, both ways.
 pub fn tell(sound: &[f32], rate: u32) -> Told {
+    Told { plain: struck(sound, rate, 0.0), ahead: struck(sound, rate, AHEAD_S) }
+}
+
+/// The frames the pulse struck at, `ahead_s` written after those heard.
+fn struck(sound: &[f32], rate: u32, ahead_s: f32) -> Vec<(f32, f32)> {
     let step = rate as usize / 50;
+    let ahead = (ahead_s * rate as f32) as usize;
     let mut a = Analysis::new();
-    let (mut old, mut new) = (Vec::new(), Vec::new());
-    let push = |list: &mut Vec<(f32, f32)>, (t, s): (u64, f32)| {
-        let t = t as f32 / rate as f32;
-        if list.last().is_none_or(|&(last, _)| t > last) {
-            list.push((t, s));
-        }
-    };
-    for end in (FETCH..=sound.len()).step_by(step) {
+    let mut told = Vec::new();
+    for end in (FETCH..=sound.len() - ahead).step_by(step) {
         let heard = Heard { rate, end: end as u64 };
-        a.feed(Some((&sound[end - FETCH..end], heard)), 0.02, Needs::default());
-        a.beats().for_each(|b| push(&mut old, b));
-        a.flux_beats().for_each(|b| push(&mut new, b));
+        a.feed_ahead(Some((&sound[end - FETCH..end + ahead], heard)), ahead, 0.02, Needs::default());
+        if let Some(s) = a.pulse().struck {
+            told.push((end as f32 / rate as f32, s));
+        }
     }
-    Told { old, new }
+    told
 }
 
 /// What was told against the truth.
@@ -564,7 +572,7 @@ fn beat_bench() {
         let told = tell(&track.sound, track.rate);
         let from = FETCH as f32 / track.rate as f32 + 0.2;
         let minutes = (track.sound.len() as f32 / track.rate as f32 - from) / 60.0;
-        for (i, (label, list)) in [("old", &told.old), ("new", &told.new)].into_iter().enumerate() {
+        for (i, (label, list)) in [("now", &told.plain), ("next", &told.ahead)].into_iter().enumerate() {
             let times: Vec<f32> = list.iter().map(|&(t, _)| t).collect();
             let k = score(&times, &track.kicks, from);
             let b = score(&times, &track.beats, from);
@@ -592,7 +600,7 @@ fn beat_bench() {
             counted += 1;
         }
     }
-    for (i, label) in ["old", "new"].iter().enumerate() {
+    for (i, label) in ["now", "next"].iter().enumerate() {
         println!(
             "mean F of {counted} tracks with drums, {label}: kicks {:.3}, beats {:.3}",
             sums[i][0] / counted as f32,
@@ -691,7 +699,7 @@ fn beat_tuning() {
     }
 }
 
-/// Where the new detector errs on the made-up tracks: the beats told that
+/// Where the detector errs on the made-up tracks: the beats told that
 /// match no kick and the kicks missed, as places in the bar (beats).
 /// `cargo test --release beat_misses -- --ignored --nocapture`.
 #[test]
@@ -702,9 +710,8 @@ fn beat_misses() {
         if !names.split(',').any(|n| track.name.contains(n)) {
             continue;
         }
-        let series = flux_series(&track.sound, track.rate, 10.0, 0.01);
-        let tuning = Tuning { least_share: 0.65, gap_s: 0.07, ..Tuning::default() };
-        let told = pick(&series, track.rate, [1.0, 0.5, 0.0, 0.0], tuning);
+        let series = flux_series(&track.sound, track.rate, flux::GAMMA, flux::LAG_S);
+        let told = pick(&series, track.rate, [1.0, 0.5, 0.0, 0.0], Tuning::default());
         let beat = track.beats.get(1).zip(track.beats.first()).map_or(0.5, |(b, a)| b - a);
         let place = |t: f32| format!("{:.0}:{:.2}", (t / beat / 4.0).floor(), (t / beat) % 4.0);
         let near = |t: f32, list: &[f32]| list.iter().any(|&k| t >= k - EARLY_S && t <= k + LATE_S);
@@ -757,10 +764,10 @@ fn regularity(times: &[f32]) -> (f32, f32) {
     (period, near as f32 / gaps.len().max(1) as f32)
 }
 
-/// The detectors on real music, no times known: the beats a minute, how
+/// The beat on real music, no times known: the beats a minute, how
 /// regular (the share of the times between beats near multiples of the
-/// most common), how far the new agrees with the old (F-measure, the old
-/// taken as the truth) and with itself at a tenth of the gain.
+/// most common), how far looking ahead agrees with not (the same beats
+/// some 45 ms sooner) and the beat with itself at a tenth of the gain.
 /// `METALAMP_TRACKS=<file of paths, a line each> cargo test --release
 /// beat_real -- --ignored --nocapture` (60 s of each from 30 s).
 #[test]
@@ -770,7 +777,7 @@ fn beat_real() {
     let text = std::fs::read_to_string(list).expect("METALAMP_TRACKS");
     let _com = crate::audio::mf::com_init_mta();
     let _mf = crate::audio::mf::Mf::start().unwrap();
-    println!("{:<44} | {:>12} | {:>17} | {:>17} | {:>6} {:>6}", "track", "per min o/n", "period, share old", "period, share new", "agree", "gain");
+    println!("{:<44} | {:>7} | {:>17} | {:>6} {:>6}", "track", "per min", "period, share", "ahead", "gain");
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         let path = std::path::Path::new(line);
         let Some((sound, rate)) = decode(path, 30.0, 60.0) else {
@@ -781,30 +788,31 @@ fn beat_real() {
         let quiet: Vec<f32> = sound.iter().map(|s| s * 0.1).collect();
         let told_quiet = tell(&quiet, rate);
         let times = |l: &[(f32, f32)]| l.iter().map(|&(t, _)| t).collect::<Vec<f32>>();
-        let (old, new) = (times(&told.old), times(&told.new));
+        let (plain, ahead) = (times(&told.plain), times(&told.ahead));
         let minutes = sound.len() as f32 / rate as f32 / 60.0;
-        let (po, so) = regularity(&old);
-        let (pn, sn) = regularity(&new);
+        let (period, share) = regularity(&ahead);
         // Agreement: the same beat told within 50 ms either way.
         let agree = |a: &[f32], b: &[f32]| {
             let hits = a.iter().filter(|&&t| b.iter().any(|&u| (u - t).abs() <= 0.05)).count();
             2.0 * hits as f32 / (a.len() + b.len()).max(1) as f32
         };
+        let sooner: Vec<f32> = plain.iter().map(|t| t - 0.045).collect();
         let name: String = path.file_stem().map(|s| s.to_string_lossy().chars().take(44).collect()).unwrap_or_default();
         println!(
-            "{name:<44} | {:>5.0} {:>6.0} | {po:>6.2} s {so:>8.2} | {pn:>6.2} s {sn:>8.2} | {:>6.2} {:>6.2}",
-            old.len() as f32 / minutes,
-            new.len() as f32 / minutes,
-            agree(&new, &old),
-            agree(&new, &times(&told_quiet.new)),
+            "{name:<44} | {:>7.0} | {period:>6.2} s {share:>8.2} | {:>6.2} {:>6.2}",
+            ahead.len() as f32 / minutes,
+            agree(&ahead, &sooner),
+            agree(&ahead, &times(&told_quiet.ahead)),
         );
     }
 }
 
 /// A picture of a file's bass and the beats told, to judge by eye where no
 /// times are known: rows of 5 s, the envelope under 120 Hz (two one-pole
-/// low passes) in grey, over 2 kHz in blue, the old detector's beats red
-/// from the top, the new one's green from the bottom, a tick a second.
+/// low passes) in grey, over 2 kHz in blue, the flux's function in yellow,
+/// the frames the pulse struck at (looking ahead) red from the top, the
+/// steps a picker tuned by `METALAMP_SHARE` and `METALAMP_SMOOTH` tells at
+/// green from the bottom, a tick a second.
 /// `METALAMP_SAMPLE=<file> METALAMP_FROM=<s> METALAMP_FRAMES=<png> cargo
 /// test --release beat_plot -- --ignored`.
 #[test]
@@ -835,9 +843,9 @@ fn beat_plot() {
     };
     let (bass, treble) = (envelope(120.0, false), envelope(2000.0, true));
     // The new detector's function, a step a value, held to the next.
-    let lag_s = std::env::var("METALAMP_LAG").ok().and_then(|s| s.parse().ok()).unwrap_or(0.01);
+    let lag_s = std::env::var("METALAMP_LAG").ok().and_then(|s| s.parse().ok()).unwrap_or(flux::LAG_S);
     let mut odf = vec![0.0; sound.len()];
-    let series = flux_series(&sound, rate, 10.0, lag_s);
+    let series = flux_series(&sound, rate, flux::GAMMA, lag_s);
     let var = |name: &str, default: f32| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
     let tuning = Tuning {
         least_share: var("METALAMP_SHARE", Tuning::default().least_share),
@@ -848,7 +856,6 @@ fn beat_plot() {
     let fine = (rate as f32 * flux::FINE_S).round() as usize;
     for &(end, f) in &series {
         let v = flux::beat_function(&f);
-        let _ = &told.new;
         let a = end as usize;
         let n = odf.len();
         odf[a.min(n)..(a + fine).min(n)].fill(v);
@@ -878,7 +885,7 @@ fn beat_plot() {
             for s in (t0.ceil() as i32)..=((t0 + row_s) as i32) {
                 p.vline(x(s as f32), 0.0..=6.0, Stroke::new(1.0, Color32::WHITE));
             }
-            for &(t, s) in told.old.iter().filter(|&&(t, _)| t >= t0 && t < t0 + row_s) {
+            for &(t, s) in told.ahead.iter().filter(|&&(t, _)| t >= t0 && t < t0 + row_s) {
                 p.vline(x(t), 0.0..=10.0 + 14.0 * s, Stroke::new(2.0, Color32::from_rgb(230, 60, 50)));
             }
             for &t in picked.iter().filter(|&&t| t >= t0 && t < t0 + row_s) {

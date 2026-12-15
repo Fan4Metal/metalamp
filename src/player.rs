@@ -610,21 +610,19 @@ impl Player {
         self.engine.send(Cmd::Device(device.to_owned()));
     }
 
-    /// The `n` frames heard last, for the visualizations, their sample
-    /// rate and where they end.
-    pub fn heard_samples(&self, n: usize, out: &mut Vec<f32>) -> Option<crate::audio::vis::Heard> {
-        self.engine.heard_samples(n, out)
-    }
-
-    /// As `heard_samples`, with their side (half the left less the right)
-    /// into `side`, for the stereo displays.
-    pub fn heard_stereo(
+    /// The `n` frames heard last, for the visualizations (with their side,
+    /// half the left less the right, when `side` is given, for the stereo
+    /// displays), followed by the frames written after them, `most_s`
+    /// seconds at most: their sample rate, where those heard end and how
+    /// many follow.
+    pub fn heard_ahead(
         &self,
         n: usize,
+        most_s: f32,
         out: &mut Vec<f32>,
-        side: &mut Vec<f32>,
-    ) -> Option<crate::audio::vis::Heard> {
-        self.engine.heard_stereo(n, out, side)
+        side: Option<&mut Vec<f32>>,
+    ) -> Option<(crate::audio::vis::Heard, usize)> {
+        self.engine.heard_ahead(n, most_s, out, side)
     }
 
     pub fn duration_ms(&self) -> u64 {

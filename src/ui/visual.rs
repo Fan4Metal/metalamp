@@ -13,7 +13,7 @@ use std::time::Instant;
 use egui::{Painter, Rect, Vec2};
 
 use crate::audio::analysis::Analysis;
-pub use crate::audio::analysis::FETCH;
+pub use crate::audio::analysis::{AHEAD_S, FETCH};
 use crate::audio::vis::Heard;
 use crate::settings::Visual;
 use crate::ui::scene::{Scene, Sound, scene_for};
@@ -51,6 +51,7 @@ impl Visualizer {
     /// (`Analysis::feed`) moves on first, working out what the scene
     /// asks for (`Scene::needs`); the scene hears the frames and the
     /// analysis (`Sound`).
+    #[cfg(test)]
     pub fn feed(
         &mut self,
         visual: Visual,
@@ -58,16 +59,33 @@ impl Visualizer {
         side: Option<&[f32]>,
         size: Option<Vec2>,
     ) {
+        self.feed_ahead(visual, heard, 0, side, size);
+    }
+
+    /// As `feed`, the frames (and the side) followed by `ahead` written
+    /// after those heard (`audio::vis::Tap::latest_ahead`), which only the
+    /// analysis looks into (`Analysis::feed_ahead`).
+    pub fn feed_ahead(
+        &mut self,
+        visual: Visual,
+        heard: Option<(&[f32], Heard)>,
+        ahead: usize,
+        side: Option<&[f32]>,
+        size: Option<Vec2>,
+    ) {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = now;
         self.switch(visual);
-        let heard = heard.filter(|(s, h)| s.len() >= spectrum::N && h.rate > 0);
+        let all = heard.filter(|(s, h)| s.len() >= spectrum::N + ahead && h.rate > 0);
+        let ahead = if all.is_some() { ahead } else { 0 };
+        let heard = all.map(|(s, h)| (&s[..s.len() - ahead], h));
+        let side = side.and_then(|d| d.get(..d.len().checked_sub(ahead)?));
         let Some(size) = size else {
             self.analysis.skip(heard.map(|(_, h)| h), dt);
             return;
         };
-        self.analysis.feed(heard, dt, self.scene.needs(size));
+        self.analysis.feed_ahead(all, ahead, dt, self.scene.needs(size));
         let stereo = self.scene.stereo();
         let sound = Sound {
             clock: self.analysis.clock(),
@@ -505,7 +523,9 @@ pub(crate) mod tests {
         assert!(v.scene_as::<Spectrogram>().unwrap().history[0].iter().all(|&l| l == 0.0));
         assert!(v.scene_as::<Spectrogram>().unwrap().history[2].iter().any(|&l| l > 0.5));
         assert!(v.scene_as::<Spectrogram>().unwrap().history[4].iter().all(|&l| l == 0.0));
-        assert!(v.analysis.pulse().kick > 0.0);
+        // No beat told yet: the picker learns the scale in its first 0.3 s
+        // (`flux::Tuning::warm_s`); beats over long frames are
+        // `analysis::tests::beats_follow_the_kicks_in_music`.
     }
 
     /// Frames between two steps of the device's clock hear nothing new:

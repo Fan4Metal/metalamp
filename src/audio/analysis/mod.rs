@@ -1,16 +1,19 @@
 //! The analysis of the sound heard that every visualization reads: the
-//! spectrum (`spectrum`) and the attacks in it (`onset`), on the sound's
-//! own time line.
+//! spectrum (`spectrum`), the beat (`flux`) and the notes starting
+//! (`onset`), on the sound's own time line.
 //!
-//! `Analysis::feed` takes, each frame of the display, the window of
-//! samples heard now (the tap's) and where it ends. The detectors run on
-//! steps of `HOP_S` laid on the frames' count (a step ends on a multiple
-//! of its frames), every step heard since the frame before in turn, so what
-//! they find does not depend on the display's frame rate. One beat
-//! (`Pulse`) serves every scene; the notes starting in the bands
-//! (`starts`) follow the bands the scene showing asks for (`OnsetLayout`).
-//! The levels shown are those of the window ending where the sound heard
-//! ends (`levels`), worked out once a frame for every scene.
+//! `Analysis::feed_ahead` takes, each frame of the display, the window of
+//! samples heard now (the tap's), where it ends and the frames written
+//! after it (what the device plays next, final). The detectors run on steps
+//! of `flux::FINE_S` laid on the frames' count (a step ends on a multiple
+//! of its frames), every step written since the frame before in turn, so
+//! what they find does not depend on the display's frame rate. A beat is
+//! told some time after its kick (`TELL_S`: the window, the lag, the
+//! confirmation); found in what is written ahead, it is held until the
+//! kick is heard. One beat (`Pulse`) serves every scene; the notes starting
+//! in the bands (`starts`) follow the bands the scene showing asks for
+//! (`OnsetLayout`). The levels shown are those of the window ending where
+//! the sound heard ends (`levels`), worked out once a frame for every scene.
 
 pub mod notes;
 #[cfg(test)]
@@ -22,19 +25,28 @@ pub mod spectrum;
 use std::collections::VecDeque;
 
 use crate::audio::vis::Heard;
-use notes::Notes;
 use flux::{Flux, Picker};
-use onset::{Beat, KICK_S, Onsets};
+use notes::Notes;
+use onset::{KICK_S, Onsets};
 use spectrum::{Fft, N};
 
 /// The frames asked of the tap each frame: the analyzer's window, and
 /// what is heard between two frames at 50 frames a second up to 192 kHz.
 pub const FETCH: usize = 8192;
-/// The detectors of `onset` run every so many of the flux's steps
-/// (`flux::FINE_S`): 20 ms, the display's 50 frames a second, which their
-/// thresholds were set at.
+/// The most written ahead of the sound heard the analysis looks into, in
+/// seconds: the device holds about `audio::WRITE_AHEAD` (60 ms).
+pub const AHEAD_S: f32 = 0.08;
+/// How long after its kick a beat is told (the window, the lag, the
+/// smoothing and the confirmation): a beat found ahead is struck this much
+/// before the step it was told at, when the kick is heard. `bench`: the
+/// scenes struck 3-12 ms after the kicks at 50 frames a second looking
+/// `AHEAD_S` ahead (59-66 ms with nothing ahead; 0.045 here gave 12-25).
+const TELL_S: f32 = 0.055;
+/// The notes' detectors (`onset`) run every so many of the flux's steps:
+/// 20 ms, the display's 50 frames a second, which their thresholds were
+/// set at.
 const FINE_PER_HOP: u64 = 4;
-/// The bands the beat is found in (its bass is the lowest sixth of them).
+/// The bands of the pulse's bass and level (`onset::bass_and_level`).
 pub const BEAT_BANDS: usize = 48;
 /// The beats kept for `kick_at`, in seconds.
 const BEATS_KEPT_S: f32 = 1.0;
@@ -152,16 +164,19 @@ pub struct Analysis {
     /// (`None`: the detectors start again from the sound heard).
     rate: u32,
     next: Option<u64>,
-    beat: Beat,
-    /// The beats found: the step's end and the strength, `BEATS_KEPT_S`.
-    beats: VecDeque<(u64, f32)>,
-    /// The spectral flux of the steps and the beats found in it (the step
-    /// they were told at and the strength), the same time.
+    /// The spectral flux of the steps and the beats found in it.
     flux: Flux,
-    flux_beat: Picker,
-    flux_beats: VecDeque<(u64, f32)>,
+    picker: Picker,
+    /// The beats found and not heard yet: the frame they are struck at
+    /// and the strength.
+    coming: VecDeque<(u64, f32)>,
+    /// The beats struck, the frame and the strength, `BEATS_KEPT_S`.
+    beats: VecDeque<(u64, f32)>,
     layout: Option<OnsetLayout>,
     onsets: Onsets,
+    /// The notes started in the steps not heard yet: the step's end and
+    /// each group's.
+    coming_starts: VecDeque<(u64, Vec<f32>)>,
     /// The strongest note started in each group since the frame before.
     starts: Vec<f32>,
     pulse: Pulse,
@@ -187,13 +202,13 @@ impl Analysis {
             unspent: 0.0,
             rate: 0,
             next: None,
-            beat: Beat::default(),
-            beats: VecDeque::new(),
             flux: Flux::default(),
-            flux_beat: Picker::default(),
-            flux_beats: VecDeque::new(),
+            picker: Picker::default(),
+            coming: VecDeque::new(),
+            beats: VecDeque::new(),
             layout: None,
             onsets: Onsets::default(),
+            coming_starts: VecDeque::new(),
             starts: Vec::new(),
             pulse: Pulse::default(),
             notes: Notes::new(),
@@ -204,9 +219,19 @@ impl Analysis {
     /// Moves on by a frame of `dt` seconds with the samples heard now and
     /// where they end (`None`: nothing is heard; at least `N` of them),
     /// finding what the scene shown `needs`.
+    #[cfg(test)]
     pub fn feed(&mut self, heard: Option<(&[f32], Heard)>, dt: f32, needs: Needs) {
+        self.feed_ahead(heard, 0, dt, needs);
+    }
+
+    /// As `feed`, the samples followed by `ahead` frames written after
+    /// those heard (`Heard::end` is the end of those heard).
+    pub fn feed_ahead(&mut self, heard: Option<(&[f32], Heard)>, ahead: usize, dt: f32, needs: Needs) {
         let layout = needs.onsets;
-        let heard = heard.filter(|(s, h)| s.len() >= N && h.rate > 0);
+        let all = heard.filter(|(s, h)| s.len() >= N + ahead && h.rate > 0);
+        let ahead = if all.is_some() { ahead } else { 0 };
+        // The frames heard, without those ahead.
+        let heard = all.map(|(s, h)| (&s[..s.len() - ahead], h));
         let new = match (heard, self.end) {
             (Some((s, h)), Some(end)) if h.end >= end => ((h.end - end) as usize).min(s.len()),
             _ => 0,
@@ -222,14 +247,16 @@ impl Analysis {
         if layout != self.layout {
             self.layout = layout;
             self.onsets = Onsets::default();
+            self.coming_starts.clear();
         }
         self.starts.clear();
         self.starts.resize(layout.map_or(0, |l| l.groups), 0.0);
         self.pulse.struck = None;
-        match heard {
-            Some((samples, h)) => {
-                self.steps(samples, h);
-                self.fft.magnitudes(&samples[samples.len() - N..], &mut self.magnitudes);
+        match (all, heard) {
+            (Some((samples, h)), Some((heard, _))) => {
+                self.steps(samples, h, ahead);
+                self.strike(h);
+                self.fft.magnitudes(&heard[heard.len() - N..], &mut self.magnitudes);
                 // Paused (or between two steps of the device's clock):
                 // the pulse stands, as the scenes do.
                 if new > 0 {
@@ -237,7 +264,7 @@ impl Analysis {
                     self.show(Some(&now), dt_heard, new as f32 / h.rate as f32);
                 }
             }
-            None => {
+            _ => {
                 // The first sound after nothing only sets the means.
                 self.next = None;
                 self.restart();
@@ -275,83 +302,96 @@ impl Analysis {
             rate: heard.map_or(0, |h| h.rate),
         };
         self.next = None;
+        self.coming.clear();
+        self.coming_starts.clear();
         self.pulse.struck = None;
         self.starts.fill(0.0);
     }
 
-    /// The steps heard since the frame before through the detectors.
-    fn steps(&mut self, samples: &[f32], h: Heard) {
+    /// The steps written since the frame before through the detectors:
+    /// `samples` end `ahead` frames after `h.end`.
+    fn steps(&mut self, samples: &[f32], h: Heard, ahead: usize) {
         if h.rate != self.rate {
             self.rate = h.rate;
             self.next = None;
         }
         let fine = ((h.rate as f32 * flux::FINE_S).round() as u64).max(1);
         let hop = fine * FINE_PER_HOP;
-        let start = h.end - samples.len() as u64;
+        let written = h.end + ahead as u64;
+        let start = written - samples.len() as u64;
         // The first step with its whole window in what was given.
         let first = start + N as u64;
         // Steps missed (nothing shown for a while) or the count started
-        // again (another device, a stop): the detectors start again, the
-        // steps in the window only setting their means.
-        let warming = !self.next.is_some_and(|next| next >= first && next <= h.end + fine);
+        // again (another device, a stop, a seek): the detectors start
+        // again, the steps in the window only setting their means.
+        let warming = !self.next.is_some_and(|next| next >= first && next <= written + fine);
         if warming {
             self.next = Some(first.div_ceil(fine) * fine);
             self.restart();
-            self.beats.clear();
-            self.flux_beats.clear();
         }
         let seconds = hop as f32 / h.rate as f32;
         let fine_s = fine as f32 / h.rate as f32;
+        let tell = (TELL_S * h.rate as f32) as u64;
         let mut next = self.next.unwrap_or(first);
-        while next <= h.end {
+        while next <= written {
             let at = (next - start) as usize;
             self.fft.magnitudes(&samples[at - N..at], &mut self.step);
             let flux = self.flux.feed(&self.step, h.rate, fine as usize);
-            let told = self.flux_beat.feed(flux::beat_function(&flux), fine_s);
-            if let Some(strength) = told
+            if let Some(strength) = self.picker.feed(flux::beat_function(&flux), fine_s)
                 && !warming
             {
-                self.flux_beats.push_back((next, strength));
+                self.coming.push_back((next.saturating_sub(tell), strength));
             }
-            if !next.is_multiple_of(hop) {
-                next += fine;
-                continue;
-            }
-            let levels = spectrum::levels(&self.step, h.rate, BEAT_BANDS);
-            let struck = self.beat.feed(Some(&levels), seconds);
-            let starts = self.layout.map(|layout| {
+            if next.is_multiple_of(hop)
+                && let Some(layout) = self.layout
+            {
                 let levels = spectrum::levels(&self.step, h.rate, layout.bands);
                 let groups = grouped(&levels, layout.groups);
-                self.onsets.feed(Some(&groups), layout.groups, seconds)
-            });
-            if !warming {
-                if let Some(strength) = struck {
-                    self.beats.push_back((next, strength));
-                    self.pulse.struck = Some(self.pulse.struck.map_or(strength, |s| s.max(strength)));
-                    self.pulse.last = strength;
-                    self.pulse.since = (h.end - next) as f32 / h.rate as f32;
-                }
-                for (shown, s) in self.starts.iter_mut().zip(starts.iter().flatten()) {
-                    *shown = shown.max(*s);
+                let starts = self.onsets.feed(Some(&groups), layout.groups, seconds);
+                if !warming && starts.iter().any(|&s| s > 0.0) {
+                    self.coming_starts.push_back((next, starts));
                 }
             }
             next += fine;
         }
         self.next = Some(next);
-        let kept = (BEATS_KEPT_S * h.rate as f32) as u64;
-        for beats in [&mut self.beats, &mut self.flux_beats] {
-            while beats.front().is_some_and(|&(at, _)| at + kept < h.end) {
-                beats.pop_front();
+    }
+
+    /// The beats and the notes started that are heard by now (`h.end`)
+    /// struck; those older than `BEATS_KEPT_S` forgotten.
+    fn strike(&mut self, h: Heard) {
+        while let Some(&(at, strength)) = self.coming.front()
+            && at <= h.end
+        {
+            self.coming.pop_front();
+            self.beats.push_back((at, strength));
+            let p = &mut self.pulse;
+            p.struck = Some(p.struck.map_or(strength, |s| s.max(strength)));
+            p.last = strength;
+            p.since = (h.end - at) as f32 / h.rate as f32;
+        }
+        while let Some((at, _)) = self.coming_starts.front()
+            && *at <= h.end
+        {
+            let (_, starts) = self.coming_starts.pop_front().expect("looked at");
+            for (shown, s) in self.starts.iter_mut().zip(starts) {
+                *shown = shown.max(s);
             }
+        }
+        let kept = (BEATS_KEPT_S * h.rate as f32) as u64;
+        while self.beats.front().is_some_and(|&(at, _)| at + kept < h.end) {
+            self.beats.pop_front();
         }
     }
 
     /// The detectors start again: the steps next only set their means.
     fn restart(&mut self) {
-        self.beat = Beat::default();
         self.onsets = Onsets::default();
         self.flux = Flux::default();
-        self.flux_beat = Picker::default();
+        self.picker = Picker::default();
+        self.coming.clear();
+        self.coming_starts.clear();
+        self.beats.clear();
     }
 
     /// The pulse moved on by `dt` with the levels heard now; `elapsed`:
@@ -404,18 +444,11 @@ impl Analysis {
             .map_or(0.0, |&(t, s)| (s - (at - t) as f32 / self.rate as f32 / KICK_S).max(0.0))
     }
 
-    /// The beats found, the step's end (in the tap's count) and the
-    /// strength, the last `BEATS_KEPT_S`.
+    /// The beats struck, the frame (in the tap's count) and the strength,
+    /// the last `BEATS_KEPT_S`.
     #[cfg(test)]
     pub fn beats(&self) -> impl Iterator<Item = (u64, f32)> + '_ {
         self.beats.iter().copied()
-    }
-
-    /// The beats found in the spectral flux, the step they were told at
-    /// and the strength, the last `BEATS_KEPT_S`.
-    #[cfg(test)]
-    pub fn flux_beats(&self) -> impl Iterator<Item = (u64, f32)> + '_ {
-        self.flux_beats.iter().copied()
     }
 }
 
@@ -455,10 +488,13 @@ pub fn grouped(levels: &[f32], groups: usize) -> Vec<f32> {
 /// What the analysis gives a scene, worked out from the levels a scene's
 /// test feeds it, as the scene's own detectors did before: for the scenes'
 /// tests (`Driven`).
+///
+/// A beat is struck on the frame its bass rises (`onset::Attack`), as the
+/// analysis strikes one looking ahead: on the frame its kick is heard.
 #[cfg(test)]
 #[derive(Default)]
 pub struct Driver {
-    beat: Beat,
+    bass: Option<onset::Attack>,
     onsets: Onsets,
     pulse: Pulse,
 }
@@ -472,15 +508,23 @@ impl Driver {
         p.struck = None;
         let starts = match levels {
             Some(l) => {
-                p.struck = self.beat.feed(Some(l), seconds);
+                let (bass, _) = onset::bass_and_level(l);
+                p.struck = match &mut self.bass {
+                    Some(attack) => attack.feed(bass, seconds, 0.16, 0.045),
+                    None => {
+                        self.bass = Some(onset::Attack::at(bass));
+                        None
+                    }
+                };
                 self.onsets.feed(Some(&grouped(l, groups)), groups, seconds)
             }
             None => {
-                self.beat = Beat::default();
-                self.onsets = Onsets::default();
+                *self = Driver { pulse: *p, ..Driver::default() };
+                self.pulse.struck = None;
                 vec![0.0; groups]
             }
         };
+        let p = &mut self.pulse;
         let (bass, level) = levels.map_or((0.0, 0.0), onset::bass_and_level);
         p.bass = bass.max(p.bass - seconds / onset::FALL_S).max(0.0);
         p.level = level.max(p.level - seconds / onset::FALL_S).max(0.0);
@@ -601,9 +645,12 @@ mod tests {
     }
 
     /// 125 BPM gives one kick every 480 ms. The first window sets the
-    /// background. The following sixteen kicks should each register
-    /// once, within 60 ms, even at low gain, whatever the display's frame
-    /// rate; the steps they are found on are the same at any.
+    /// background. The following sixteen kicks should each be struck
+    /// once, at the kick give or take 20 ms (looking ahead or not, the
+    /// frames struck at being where the kick is heard and not the frames
+    /// the beat was found at), even at low gain, whatever
+    /// the display's frame rate; the frames they are struck at the same
+    /// at any.
     #[test]
     fn beats_follow_the_kicks_in_music() {
         let sound: Vec<_> = (0..48_000 * 8).map(music).collect();
@@ -611,7 +658,7 @@ mod tests {
             let samples: Vec<_> = sound.iter().map(|s| s * gain).collect();
             let mut found = Vec::new();
             for step in [480, 960, 1600] {
-                let (mut beats, mut flux) = (Vec::new(), Vec::new());
+                let mut beats = Vec::new();
                 let mut a = Analysis::new();
                 for end in (FETCH..=samples.len()).step_by(step) {
                     let heard = Heard { rate: 48_000, end: end as u64 };
@@ -621,22 +668,16 @@ mod tests {
                             beats.push(b);
                         }
                     }
-                    for b in a.flux_beats() {
-                        if flux.last().is_none_or(|&(t, _)| b.0 > t) {
-                            flux.push(b);
-                        }
-                    }
                 }
                 let hits: Vec<_> = beats.iter().map(|&(t, _)| t as usize / 48).collect();
                 assert_eq!(hits.len(), 16, "gain {gain}, step {step}: {hits:?}");
+                // The first before the picker has heard a kick: a swell of
+                // the bass line 40 ms before it is taken for it.
                 for (i, &hit) in hits.iter().enumerate() {
                     let expected = (i + 1) * 480;
-                    assert!((expected..=expected + 60).contains(&hit), "{hits:?}");
+                    let early = if i == 0 { 60 } else { 20 };
+                    assert!((expected - early..=expected + 20).contains(&hit), "{hits:?}");
                 }
-                // The flux's beats too: each kick once, whatever the frames.
-                let told: Vec<_> = flux.iter().map(|&(t, _)| t as usize / 48).collect();
-                assert_eq!(told.len(), 16, "gain {gain}, step {step}: {told:?}");
-                assert!(told.iter().enumerate().all(|(i, &t)| ((i + 1) * 480..=(i + 1) * 480 + 70).contains(&t)), "{told:?}");
                 found.push(beats);
             }
             assert!(found.windows(2).all(|w| w[0] == w[1]), "gain {gain}: {found:?}");
@@ -647,9 +688,10 @@ mod tests {
     fn each_beat_is_struck_once_and_its_kick_fades() {
         let sound: Vec<_> = (0..48_000 * 4).map(music).collect();
         let (a, struck, _) = play(&sound, 800, None);
-        // The kicks after the first, 0.48 s apart.
+        // The kicks after the first, 0.48 s apart (the first of them
+        // early: `beats_follow_the_kicks_in_music`).
         assert_eq!(struck.len(), 8, "{struck:?}");
-        assert!(struck.windows(2).all(|w| (w[1].0 - w[0].0).abs_diff(23_040) <= 2000), "{struck:?}");
+        assert!(struck.windows(2).skip(1).all(|w| (w[1].0 - w[0].0).abs_diff(23_040) <= 2000), "{struck:?}");
         assert!(a.pulse().bass > 0.0 && a.pulse().level > 0.0);
         let kick = a.kick_at(a.beats().last().unwrap().0);
         assert!(kick >= 0.4, "{kick}");

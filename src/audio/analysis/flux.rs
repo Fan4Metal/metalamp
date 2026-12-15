@@ -31,7 +31,7 @@ use super::spectrum::N;
 pub const FINE_S: f32 = 0.005;
 /// How far back a band's level is compared, in seconds (the window of `N`
 /// frames moves on slowly: a step back it has hardly changed).
-const LAG_S: f32 = 0.03;
+pub(super) const LAG_S: f32 = 0.03;
 /// The bands: so many an octave from `F_LOW` up to `F_HIGH` (or near
 /// Nyquist), each at least a bin wide.
 const BANDS_PER_OCTAVE: f32 = 12.0;
@@ -39,7 +39,7 @@ const F_LOW: f32 = 30.0;
 const F_HIGH: f32 = 16_000.0;
 /// The compression: an amplitude of `1 / GAMMA` (-20 dB) adds log10(2);
 /// quieter, a band is nearly linear.
-const GAMMA: f32 = 10.0;
+pub(super) const GAMMA: f32 = 10.0;
 /// The groups' upper edges, in hertz: the bass (a kick's body), the low
 /// middle (a kick's and a bass's upper part), the middle and the treble.
 pub const GROUPS: usize = 4;
