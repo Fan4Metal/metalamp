@@ -455,8 +455,9 @@ pub fn about(path: &Path, track: Option<&crate::library::Track>) -> (String, Str
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let mut facts = Vec::new();
-    if let Some(ext) = path.extension() {
-        facts.push(ext.to_string_lossy().to_uppercase());
+    let format = crate::library::cue::format_name(path);
+    if !format.is_empty() {
+        facts.push(format);
     }
     let Some(t) = track else {
         return (name, facts.join("  ·  "));

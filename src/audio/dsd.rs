@@ -1085,6 +1085,8 @@ mod tests {
         // The file info's format: the image's, then the sheet.
         let details = crate::library::details::read(&cue::track_path(&sheet, 2)).unwrap();
         assert_eq!(details.format, "DFF · CUE");
+        assert_eq!(cue::format_name(&cue::track_path(&sheet, 2)), "DFF · CUE");
+        assert_eq!(cue::format_name(&dir.join("Album.dff")), "DFF");
         // The statistics count the tracks as of the image's format.
         let tracks: Vec<_> = (1..=3).map(|n| cue::read_track(&cue::track_path(&sheet, n)).unwrap()).collect();
         let library = crate::library::Library::new(tracks);

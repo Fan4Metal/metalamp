@@ -492,6 +492,22 @@ pub fn real_file(path: &Path) -> PathBuf {
     }
 }
 
+/// The format of `path` as the windows name it: its file's extension in
+/// capitals (`FLAC`), a sheet's track its image's with `· CUE` after it
+/// (`DFF · CUE`; the sheet is read), not the `CUE#17` of its path.
+pub fn format_name(path: &Path) -> String {
+    let upper = |p: &Path| {
+        p.extension()
+            .map(|e| e.to_string_lossy().to_uppercase())
+            .unwrap_or_default()
+    };
+    if is_track(path) {
+        let image = upper(&real_file(path));
+        return if image == "CUE" { image } else { format!("{image} · CUE") };
+    }
+    upper(path)
+}
+
 /// A sheet taken by the library in place of the files it names.
 pub struct Image {
     pub cue: PathBuf,
