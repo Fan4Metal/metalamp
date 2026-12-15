@@ -21,6 +21,8 @@ mod bench;
 pub mod flux;
 pub mod onset;
 pub mod spectrum;
+#[cfg(test)]
+mod tempo;
 
 use std::collections::VecDeque;
 

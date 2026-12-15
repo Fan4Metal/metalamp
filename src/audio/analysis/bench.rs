@@ -699,6 +699,121 @@ fn beat_tuning() {
     }
 }
 
+/// `told` against `truth` (both in order) from `from` seconds on, a hit
+/// within `tolerance` either way, each true one taken once: the F-measure
+/// and the mean time from a true one to its hit.
+fn score_around(told: &[f32], truth: &[f32], from: f32, tolerance: f32) -> (f32, f32) {
+    let told: Vec<f32> = told.iter().copied().filter(|&t| t >= from).collect();
+    let truth: Vec<f32> = truth.iter().copied().filter(|&t| t >= from).collect();
+    let mut taken = vec![false; told.len()];
+    let (mut hits, mut off) = (0, 0.0);
+    for &t in &truth {
+        let near = (0..told.len())
+            .filter(|&i| !taken[i] && (told[i] - t).abs() <= tolerance)
+            .min_by(|&a, &b| (told[a] - t).abs().total_cmp(&(told[b] - t).abs()));
+        if let Some(i) = near {
+            taken[i] = true;
+            hits += 1;
+            off += told[i] - t;
+        }
+    }
+    let (p, r) = (hits as f32 / told.len().max(1) as f32, hits as f32 / truth.len().max(1) as f32);
+    let f = if p + r == 0.0 { 0.0 } else { 2.0 * p * r / (p + r) };
+    (f, if hits > 0 { off / hits as f32 } else { 0.0 })
+}
+
+/// The tempo bench (plan stage 4, item 12): the tempo tracker (`tempo`)
+/// on the made-up tracks and the labelled files, against the beats of the
+/// bar: the share of the estimates (from 8 s, every 0.5 s) within 4% of the
+/// tempo of the true beats about them (6 s), and with twice or half of it
+/// taken too; the beats told against the true ones (F, within 70 ms either
+/// way, from 5 s) and how late; the tempo's confidence. The function tried
+/// with two weighings of the flux's groups. `METALAMP_TRACK=<part of a
+/// name>` prints that track's estimates over time.
+/// `METALAMP_BEATS=<folder> cargo test --release tempo_bench -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn tempo_bench() {
+    use super::tempo::Tempo;
+    let mut tracks = synthetic();
+    tracks.extend(labelled());
+    let show = std::env::var("METALAMP_TRACK").ok();
+    let weighings = [("bass", [1.0, 0.5, 0.0, 0.0]), ("all", [1.0, 0.5, 0.3, 0.2])];
+    for (label, weights) in weighings {
+        println!("\nfunction: {label} {weights:?}");
+        println!("{:<34} {:>6} {:>6} | {:>5} {:>5} | {:>5} {:>5} | {:>5}", "track", "true", "found", "acc1", "acc2", "F", "ms", "conf");
+        let mut sums = [0.0f32; 4];
+        let mut n = 0;
+        for track in &tracks {
+            if track.beats.len() < 8 {
+                continue;
+            }
+            let series = flux_series(&track.sound, track.rate, flux::GAMMA, flux::LAG_S);
+            let fine_s = (track.rate as f32 * flux::FINE_S).round() / track.rate as f32;
+            let mut tempo = Tempo::new(fine_s);
+            let (mut told, mut estimates) = (Vec::new(), Vec::new());
+            let mut next = 0.0;
+            for &(end, f) in &series {
+                let t = end as f32 / track.rate as f32;
+                let v: f32 = f.iter().zip(&weights).map(|(f, w)| f * w).sum();
+                if tempo.feed(v) {
+                    told.push(t);
+                }
+                if t >= next {
+                    estimates.push((t, tempo.bpm(), tempo.confidence()));
+                    next = t + 0.5;
+                }
+            }
+            // The true tempo about `t`: the median of the times between the
+            // true beats within 3 s.
+            let true_at = |t: f32| -> Option<f32> {
+                let near: Vec<f32> = track.beats.iter().copied().filter(|&b| (b - t).abs() <= 3.0).collect();
+                let mut gaps: Vec<f32> = near.windows(2).map(|w| w[1] - w[0]).collect();
+                if gaps.len() < 3 {
+                    return None;
+                }
+                gaps.sort_by(f32::total_cmp);
+                Some(60.0 / gaps[gaps.len() / 2])
+            };
+            let (mut ok1, mut ok2, mut counted, mut conf) = (0, 0, 0, 0.0);
+            for &(t, bpm, c) in estimates.iter().filter(|e| e.0 >= 8.0) {
+                let Some(truth) = true_at(t) else { continue };
+                let near = |b: f32| (b - truth).abs() / truth <= 0.04;
+                counted += 1;
+                ok1 += usize::from(near(bpm));
+                ok2 += usize::from(near(bpm) || near(bpm * 2.0) || near(bpm / 2.0));
+                conf += c;
+                if show.as_ref().is_some_and(|s| track.name.contains(s.as_str())) && (t * 2.0).round() as i32 % 4 == 0 {
+                    println!("    {t:6.1} s  true {truth:6.1}  found {bpm:6.1}  conf {c:.2}");
+                }
+            }
+            let (f, off) = score_around(&told, &track.beats, 5.0, 0.07);
+            let counted_f = counted.max(1) as f32;
+            let mut all: Vec<f32> = estimates.iter().filter(|e| e.0 >= 8.0).map(|e| e.1).collect();
+            all.sort_by(f32::total_cmp);
+            let overall = true_at(track.sound.len() as f32 / track.rate as f32 / 2.0).unwrap_or(0.0);
+            println!(
+                "{:<34} {:>6.1} {:>6.1} | {:>5.2} {:>5.2} | {:>5.2} {:>5.0} | {:>5.2}",
+                track.name.chars().take(34).collect::<String>(),
+                overall,
+                all.get(all.len() / 2).copied().unwrap_or(0.0),
+                ok1 as f32 / counted_f,
+                ok2 as f32 / counted_f,
+                f,
+                off * 1000.0,
+                conf / counted_f
+            );
+            sums[0] += ok1 as f32 / counted_f;
+            sums[1] += ok2 as f32 / counted_f;
+            sums[2] += f;
+            sums[3] += conf / counted_f;
+            n += 1;
+        }
+        let n = n.max(1) as f32;
+        println!("mean of {n} tracks: acc1 {:.3}, acc2 {:.3}, F {:.3}, conf {:.2}", sums[0] / n, sums[1] / n, sums[2] / n, sums[3] / n);
+    }
+}
+
 /// Where the detector errs on the made-up tracks: the beats told that
 /// match no kick and the kicks missed, as places in the bar (beats).
 /// `cargo test --release beat_misses -- --ignored --nocapture`.

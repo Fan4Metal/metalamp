@@ -1,0 +1,343 @@
+//! The tempo and the beats of the bar, followed in the beat's function
+//! (plan stage 4), after Davies and Plumbley ("Context-dependent beat
+//! tracking of musical audio", 2007), Ellis ("Beat tracking by dynamic
+//! programming", 2007) and Stark, Davies and Plumbley ("Real-time
+//! beat-synchronous analysis of musical audio", DAFx 2009); written from
+//! the papers (BTrack, their code, is GPL).
+//!
+//! The function's steps are summed in pairs into frames of about 10 ms.
+//! Every `TEMPO_EVERY_S` the last `HISTORY_S` of it, less its moving mean,
+//! give an autocorrelation; a comb over each tempo's period and its
+//! multiples, weighed by a prior about `PRIOR_BPM`, is what that tempo is
+//! seen to be worth, and the tempo goes from one estimate to the next by a
+//! transition favouring small changes. A change to twice or half the tempo
+//! is taken only when it holds `OCTAVE_HOLD_S`.
+//!
+//! The phase: a cumulative score, each frame its function's value and,
+//! weighed by `ALPHA`, the best score a beat period before (a window from
+//! half to twice the period, weighed by a log-Gaussian about it). Half way
+//! between two beats the score is carried on a period ahead with nothing
+//! more heard, and the next beat is where it peaks near a period after the
+//! last; the beat is told when its frame comes.
+
+use std::collections::VecDeque;
+
+/// Frames of two of the function's steps.
+const STEPS_PER_FRAME: u32 = 2;
+/// The function kept for the tempo, in seconds.
+const HISTORY_S: f32 = 6.0;
+const TEMPO_EVERY_S: f32 = 0.5;
+pub const BPM_LOW: f32 = 60.0;
+pub const BPM_HIGH: f32 = 200.0;
+const BPM_STEP: f32 = 1.0;
+const PRIOR_BPM: f32 = 120.0;
+/// The weight of the past in the cumulative score.
+const ALPHA: f32 = 0.9;
+/// How narrow the log-Gaussian about a period is.
+const TIGHT: f32 = 5.0;
+/// A tempo's step to the next estimate: a Gaussian of the log ratio of
+/// their periods.
+const TRANSITION: f32 = 0.04;
+const OCTAVE_HOLD_S: f32 = 2.5;
+/// No beats told before this much was heard.
+const WARM_S: f32 = 3.0;
+/// A beat is told this long before the frame it is predicted at: the
+/// function peaks that much after the onset (the window, the flux's lag).
+const LEAD_S: f32 = 0.04;
+/// The weight of a tempo's half and double in what it is worth (a tempo
+/// whose half and double are pulses too is the metre's).
+const SUPPORT: f32 = 0.5;
+
+/// The tempo and the beats followed so far.
+pub struct Tempo {
+    frame_s: f32,
+    /// Steps summed into the frame being made.
+    pending: (u32, f32),
+    odf: VecDeque<f32>,
+    score: VecDeque<f32>,
+    /// Frames made so far.
+    frames: i64,
+    since_tempo: usize,
+    /// Each tempo's worth now (`bpms`), summing to 1.
+    states: Vec<f32>,
+    bpms: Vec<f32>,
+    /// The tempo followed, its period in frames, and an octave away
+    /// waiting to be taken: its tempo and since when.
+    bpm: f32,
+    period: f32,
+    octave: Option<(f32, usize)>,
+    confidence: f32,
+    last_beat: Option<i64>,
+    next_beat: Option<i64>,
+    predicted: bool,
+}
+
+impl Tempo {
+    /// For the function's steps of `step_s` seconds.
+    pub fn new(step_s: f32) -> Tempo {
+        let frame_s = step_s * STEPS_PER_FRAME as f32;
+        let n = ((BPM_HIGH - BPM_LOW) / BPM_STEP).round() as usize + 1;
+        let bpms: Vec<f32> = (0..n).map(|i| BPM_LOW + i as f32 * BPM_STEP).collect();
+        Tempo {
+            frame_s,
+            pending: (0, 0.0),
+            odf: VecDeque::new(),
+            score: VecDeque::new(),
+            frames: 0,
+            since_tempo: 0,
+            states: vec![1.0 / n as f32; n],
+            bpms,
+            bpm: PRIOR_BPM,
+            period: 60.0 / (PRIOR_BPM * frame_s),
+            octave: None,
+            confidence: 0.0,
+            last_beat: None,
+            next_beat: None,
+            predicted: false,
+        }
+    }
+
+    pub fn bpm(&self) -> f32 {
+        self.bpm
+    }
+
+    /// How clear the tempo is (0-1): its comb's peak over the comb's mean.
+    pub fn confidence(&self) -> f32 {
+        self.confidence
+    }
+
+    /// The function's next step: whether a beat of the bar is told at it.
+    pub fn feed(&mut self, value: f32) -> bool {
+        self.pending.0 += 1;
+        self.pending.1 += value;
+        if self.pending.0 < STEPS_PER_FRAME {
+            return false;
+        }
+        let odf = std::mem::take(&mut self.pending).1;
+        self.frame(odf)
+    }
+
+    fn frame(&mut self, odf: f32) -> bool {
+        let kept = (HISTORY_S / self.frame_s) as usize;
+        self.odf.push_back(odf);
+        if self.odf.len() > kept {
+            self.odf.pop_front();
+        }
+        let past = self.best_before(&self.score, self.score.len() as isize);
+        self.score.push_back((1.0 - ALPHA) * odf + ALPHA * past);
+        if self.score.len() > kept {
+            self.score.pop_front();
+        }
+        let t = self.frames;
+        self.frames += 1;
+        self.since_tempo += 1;
+        if self.since_tempo as f32 * self.frame_s >= TEMPO_EVERY_S {
+            self.since_tempo = 0;
+            self.estimate();
+        }
+        if (t as f32) * self.frame_s < WARM_S {
+            return false;
+        }
+        let period = self.period.round() as i64;
+        let Some(last) = self.last_beat else {
+            // The first: the score's peak in the last period.
+            let n = self.score.len();
+            let back = (0..(period as usize).min(n))
+                .max_by(|&a, &b| self.score[n - 1 - a].total_cmp(&self.score[n - 1 - b]))
+                .unwrap_or(0);
+            self.last_beat = Some(t - back as i64);
+            self.next_beat = Some(t - back as i64 + period);
+            self.predicted = false;
+            return false;
+        };
+        let lead = (LEAD_S / self.frame_s).round() as i64;
+        if let Some(next) = self.next_beat.filter(|&next| t >= next - lead) {
+            self.last_beat = Some(next);
+            self.next_beat = Some(next + period);
+            self.predicted = false;
+            return true;
+        }
+        if !self.predicted && t - last >= period / 2 {
+            self.predicted = true;
+            self.next_beat = Some(t + self.predict(last + period - t));
+        }
+        false
+    }
+
+    /// The best of `score` a period before index `at` (the index past its
+    /// end: the next frame), weighed by the log-Gaussian about the period.
+    fn best_before(&self, score: &VecDeque<f32>, at: isize) -> f32 {
+        let tau = self.period;
+        let (from, to) = ((2.0 * tau).round() as isize, (tau / 2.0).round().max(1.0) as isize);
+        (to..=from)
+            .filter_map(|v| {
+                let i = at - v;
+                (i >= 0 && (i as usize) < score.len()).then(|| weight(v as f32, tau) * score[i as usize])
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// The frames from now to the next beat: the score carried on a period
+    /// and a half with nothing heard, weighed by a Gaussian about
+    /// `expected` frames ahead.
+    fn predict(&self, expected: i64) -> i64 {
+        let tau = self.period;
+        let ahead = (1.5 * tau).round() as usize;
+        let mut score = self.score.clone();
+        let start = score.len();
+        for _ in 0..ahead {
+            let best = self.best_before(&score, score.len() as isize);
+            score.push_back(ALPHA * best);
+        }
+        let sigma = tau / 4.0;
+        (1..=ahead)
+            .max_by(|&a, &b| {
+                let w = |k: usize| {
+                    let d = k as f32 - expected as f32;
+                    score[start + k - 1] * (-d * d / (2.0 * sigma * sigma)).exp()
+                };
+                w(a).total_cmp(&w(b))
+            })
+            .unwrap_or(expected.max(1) as usize) as i64
+    }
+
+    /// The tempo from the function kept.
+    fn estimate(&mut self) {
+        let n = self.odf.len();
+        let longest = 60.0 / (BPM_LOW * self.frame_s);
+        if (n as f32) < 2.5 * longest {
+            return;
+        }
+        // Less its moving mean over 16 frames, the rises only.
+        let odf: Vec<f32> = self.odf.iter().copied().collect();
+        let half = 8usize;
+        let flat: Vec<f32> = (0..n)
+            .map(|i| {
+                let (a, b) = (i.saturating_sub(half), (i + half + 1).min(n));
+                let mean = odf[a..b].iter().sum::<f32>() / (b - a) as f32;
+                (odf[i] - mean).max(0.0)
+            })
+            .collect();
+        let lags = ((4.0 * longest).ceil() as usize + 4).min(n - 1);
+        let acf: Vec<f32> = (0..=lags)
+            .map(|l| flat[l..].iter().zip(&flat).map(|(a, b)| a * b).sum::<f32>() / (n - l) as f32)
+            .collect();
+        let at = |x: f32| -> f32 {
+            let i = x.floor() as usize;
+            if i + 1 >= acf.len() {
+                return 0.0;
+            }
+            let f = x - i as f32;
+            acf[i] * (1.0 - f) + acf[i + 1] * f
+        };
+        let beta = 60.0 / (PRIOR_BPM * self.frame_s);
+        let raw = |bpm: f32| -> f32 {
+            let tau = 60.0 / (bpm * self.frame_s);
+            (1..=4)
+                .map(|p| {
+                    let width = 2 * p - 1;
+                    (1 - p..p).map(|v| at(p as f32 * tau + v as f32)).sum::<f32>() / width as f32
+                })
+                .sum()
+        };
+        let comb: Vec<f32> = self
+            .bpms
+            .iter()
+            .map(|&bpm| {
+                let tau = 60.0 / (bpm * self.frame_s);
+                let prior = tau / (beta * beta) * (-tau * tau / (2.0 * beta * beta)).exp();
+                (raw(bpm) + SUPPORT * (raw(bpm / 2.0) + raw(bpm * 2.0))) * prior
+            })
+            .collect();
+        let top = comb.iter().copied().fold(0.0, f32::max);
+        if top <= 0.0 {
+            return;
+        }
+        let mean = comb.iter().sum::<f32>() / comb.len() as f32;
+        self.confidence = ((top - mean) / top).clamp(0.0, 1.0);
+        // Less its moving mean over the tempos, the rises only.
+        let m = comb.len();
+        let seen: Vec<f32> = (0..m)
+            .map(|i| {
+                let (a, b) = (i.saturating_sub(8), (i + 9).min(m));
+                let mean = comb[a..b].iter().sum::<f32>() / (b - a) as f32;
+                (comb[i] - mean).max(0.0) + 1e-6
+            })
+            .collect();
+        let states: Vec<f32> = (0..m)
+            .map(|j| {
+                let from = (0..m)
+                    .map(|i| {
+                        let d = (self.bpms[i] / self.bpms[j]).ln() / TRANSITION;
+                        self.states[i] * (-d * d / 2.0).exp()
+                    })
+                    .fold(0.0, f32::max);
+                from * seen[j]
+            })
+            .collect();
+        let total: f32 = states.iter().sum();
+        if total <= 0.0 {
+            return;
+        }
+        self.states = states.iter().map(|s| s / total).collect();
+        let best = (0..m).max_by(|&a, &b| self.states[a].total_cmp(&self.states[b])).unwrap_or(0);
+        let bpm = self.bpms[best];
+        let ratio = bpm / self.bpm;
+        let octave = (ratio - 2.0).abs() < 0.12 || (ratio - 0.5).abs() < 0.03;
+        if octave {
+            let hold = (OCTAVE_HOLD_S / TEMPO_EVERY_S).round() as usize;
+            let held = match self.octave {
+                Some((b, n)) if (b / bpm - 1.0).abs() < 0.04 => n + 1,
+                _ => 1,
+            };
+            self.octave = Some((bpm, held));
+            if held < hold {
+                return;
+            }
+        }
+        self.octave = None;
+        self.bpm = bpm;
+        self.period = 60.0 / (bpm * self.frame_s);
+    }
+}
+
+/// The log-Gaussian about `tau` frames back of a frame `v` back.
+fn weight(v: f32, tau: f32) -> f32 {
+    let x = TIGHT * (v / tau).ln();
+    (-x * x / 2.0).exp()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A click every `beat` seconds at steps of 5 ms: the tempo found and
+    /// the beats told on the clicks. Clicks at 174 may as well be 87 a
+    /// minute (the half nearer the prior, as heard in drum and bass).
+    #[test]
+    fn a_steady_click_gives_its_tempo_and_beats_on_it() {
+        for bpm in [90.0f32, 128.0, 174.0] {
+            let mut t = Tempo::new(0.005);
+            let beat = 60.0 / bpm;
+            let mut told = Vec::new();
+            for i in 0..(20.0 / 0.005) as usize {
+                let time = i as f32 * 0.005;
+                let phase = time % beat;
+                let v = if phase < 0.005 { 1.0 } else { 0.0 };
+                if t.feed(v) {
+                    told.push(time);
+                }
+            }
+            let found = t.bpm();
+            assert!((found - bpm).abs() <= 2.0 || (bpm > 160.0 && (found - bpm / 2.0).abs() <= 1.5), "{bpm}: {found}");
+            // The clicks' function peaks on them: the beats come `LEAD_S`
+            // before them, give or take a frame.
+            let off: Vec<f32> = told
+                .iter()
+                .filter(|&&x| x > 10.0)
+                .map(|&x| (x + beat / 2.0) % beat - beat / 2.0)
+                .collect();
+            assert!(!off.is_empty() && off.iter().all(|&d| (d + LEAD_S).abs() < 0.015), "{bpm}: {off:?}");
+        }
+    }
+}
