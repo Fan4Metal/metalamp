@@ -24,6 +24,12 @@
 //! the dimming does not stall at a dark grey as it would in bytes), shown
 //! as a texture stretched over the display with linear filtering. Paused,
 //! it stands; stopped, it moves on and fades until nothing is left.
+//!
+//! While the tempo is sure (`BeatInfo::locked`) the vortex breathes with
+//! the beats of the bar: it draws in towards each (its growth less
+//! `BREATH` by the square of the phase) and surges out on it
+//! (`BeatInfo::hit`); a scene past `SCENE_LEAST` gives way on every fourth
+//! beat.
 
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
@@ -31,7 +37,7 @@ use std::f32::consts::{PI, TAU};
 use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2};
 
 use crate::palette::{self, VisualPalette};
-use crate::audio::analysis::Pulse;
+use crate::audio::analysis::{BeatInfo, Pulse};
 use super::draw::Rng;
 use super::scene;
 
@@ -52,6 +58,9 @@ const CUT: f32 = 0.2;
 /// kick the other way: the user found it rocking).
 const KICK_ZOOM: f32 = 1.2;
 const KICK_S: f32 = 0.5;
+/// The tempo sure, the growth taken off just before a beat (the square of
+/// the phase of it): the picture draws in, then surges out on the beat.
+const BREATH: f32 = 0.5;
 /// The ripple's waves per half height, and per second.
 const RIPPLE_K: f32 = 5.0;
 const RIPPLE_HZ: f32 = 1.0;
@@ -367,9 +376,14 @@ pub struct Vortex {
     time: f32,
     /// How far the colours' places have run.
     hue: f32,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
+    /// The beat heard, and the tempo and the beats of the bar, set by the
+    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
     pub beat: Pulse,
+    pub rhythm: BeatInfo,
+    /// The tempo sure: the surge of the last hit, fading in `KICK_S`, and
+    /// the growth taken off before the next beat (`BREATH`).
+    surge: f32,
+    breath: f32,
     /// The samples' peak followed.
     peak: f32,
     /// The scene playing, the one it blends from, how far (1: done), and
@@ -414,6 +428,9 @@ impl Vortex {
             time: 0.0,
             hue: 0.0,
             beat: Pulse::default(),
+            rhythm: BeatInfo::default(),
+            surge: 0.0,
+            breath: 0.0,
             peak: PEAK_LEAST,
             scene: 0,
             from: 0,
@@ -444,8 +461,25 @@ impl Vortex {
         if w < 8 || h < 8 || (heard.is_some() && !moved) {
             return;
         }
-        let kicked = self.beat.struck.is_some();
-        self.beat.kick = self.beat.kick_with(KICK_S);
+        let r = self.rhythm;
+        let locked = r.locked && heard.is_some();
+        let kicked;
+        if locked {
+            if let Some(strength) = r.hit {
+                self.surge = self.surge.max(strength);
+            } else {
+                self.surge = (self.surge - dt / KICK_S).max(0.0);
+            }
+            self.beat.kick = self.surge;
+            self.breath = BREATH * r.phase * r.phase;
+            // A new scene on every fourth beat of the bar.
+            kicked = r.struck && r.count.is_multiple_of(4);
+        } else {
+            kicked = self.beat.struck.is_some();
+            self.beat.kick = self.beat.kick_with(KICK_S);
+            self.surge = self.beat.kick;
+            self.breath = 0.0;
+        }
         if heard.is_none() && !self.lit {
             return;
         }
@@ -532,7 +566,7 @@ impl Vortex {
         let t = self.time;
         let (cx, cy) = self.middle();
         let reach = (w as f32 / h as f32).sqrt();
-        let zoom = look.zoom + KICK_ZOOM * self.beat.kick;
+        let zoom = look.zoom + KICK_ZOOM * self.beat.kick - self.breath;
         let ln_edge = look.edge.max(0.01).ln();
         let turn = -look.swirl * dt;
         let (sn, cs) = turn.sin_cos();
@@ -966,6 +1000,7 @@ impl scene::Scene for Vortex {
         });
         let heard = heard.map(|(wave, side)| Sound { wave, side });
         self.beat = sound.pulse();
+        self.rhythm = sound.rhythm();
         self.feed(heard, sound.clock.moved(), sound.clock.dt_heard, size);
     }
 
@@ -1094,6 +1129,46 @@ mod tests {
             }
             assert!(!v.active(), "scene {i} still lit");
         }
+    }
+
+    /// The tempo sure: the vortex draws in towards a beat, surges out on
+    /// it, and a scene past `SCENE_LEAST` gives way on every fourth.
+    #[test]
+    fn the_vortex_breathes_with_the_beats_of_the_bar() {
+        let mut v = Vortex::new();
+        let size = vec2(200.0, 60.0);
+        let wave = tone(1000, 5.0, 0.4);
+        let mut changes = Vec::new();
+        // A beat every 25 frames (120 a minute), the phase running between.
+        for frame in 0..2500usize {
+            let struck = frame % 25 == 0;
+            v.rhythm = BeatInfo {
+                bpm: 120.0,
+                locked: true,
+                phase: (frame % 25) as f32 / 25.0,
+                count: (frame / 25) as u32,
+                struck,
+                hit: struck.then_some(0.9),
+                ..BeatInfo::default()
+            };
+            let before = v.scene;
+            v.feed(sound(&wave), true, 0.02, size);
+            if frame % 25 == 24 {
+                assert!(v.breath > 0.4 * BREATH && v.beat.kick < 0.2, "{frame}: {} {}", v.breath, v.beat.kick);
+            }
+            if struck {
+                assert!(v.breath == 0.0 && v.beat.kick >= 0.9, "{frame}");
+            }
+            if v.scene != before {
+                changes.push(frame);
+            }
+        }
+        assert!(!changes.is_empty());
+        assert!(changes.iter().all(|f| f % 100 == 0), "{changes:?}");
+        // Not sure: no breath.
+        v.rhythm = BeatInfo::default();
+        v.feed(sound(&wave), true, 0.02, size);
+        assert_eq!(v.breath, 0.0);
     }
 
     #[test]
