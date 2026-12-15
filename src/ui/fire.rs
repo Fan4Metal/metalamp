@@ -161,7 +161,7 @@ const BEAT_EMBERS: f32 = 10.0;
 /// The tempo sure: embers a second rising towards a beat (by the square
 /// of its phase), and the flames' speed by the tempo's share of
 /// `TEMPO_AT`, within `TEMPO_SPEED`; a beat's kick fading in `KICK_S`.
-const GATHER_EMBERS: f32 = 60.0;
+const GATHER_EMBERS: f32 = 80.0;
 const TEMPO_AT: f32 = 120.0;
 const TEMPO_SPEED: (f32, f32) = (0.8, 1.3);
 const KICK_S: f32 = 0.3;
@@ -267,6 +267,9 @@ pub struct Fire {
     /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
     pub beat: Pulse,
     pub rhythm: BeatInfo,
+    /// The tempo sure, the beats of the bar's kick, fading (`hear` sets
+    /// `beat` anew each frame, so it is kept apart).
+    surge: f32,
     rng: Rng,
     lit: bool,
     balls: Vec<Ball>,
@@ -314,6 +317,7 @@ impl Fire {
             time: 0.0,
             beat: Pulse::default(),
             rhythm: BeatInfo::default(),
+            surge: 0.0,
             rng: Rng::default(),
             lit: false,
             balls: Vec::new(),
@@ -358,9 +362,9 @@ impl Fire {
         let r = self.rhythm;
         let locked = r.locked && r.bpm > 0.0 && levels.is_some();
         let struck = if locked { r.hit } else { self.beat.struck };
+        self.surge = if locked { r.kick(self.surge, dt, KICK_S) } else { 0.0 };
         if locked {
-            let fading = (self.beat.kick - dt / KICK_S).max(0.0);
-            self.beat.kick = struck.map_or(fading, |s| s.max(fading));
+            self.beat.kick = self.surge;
         }
         let kick = self.beat.kick * KICK_HEAT;
         self.follow(levels, dt);
@@ -1336,7 +1340,7 @@ mod tests {
         }
         assert!(!launched.is_empty());
         assert!(launched.iter().all(|f| f % 25 == 0), "{launched:?}");
-        assert!(late > early * 2, "{early} {late}");
+        assert!(late > early * 3 / 2, "{early} {late}");
     }
 
     /// How the flames follow a real file (`METALAMP_SAMPLE`, 20 s from

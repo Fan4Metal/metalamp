@@ -162,6 +162,33 @@ pub struct BeatInfo {
     pub hit: Option<f32>,
 }
 
+impl BeatInfo {
+    /// The swell the gentle scenes sway by: 1 on each beat of the bar,
+    /// easing to 0 halfway to the next and back (a raised cosine of the
+    /// phase); 0 while the tempo is unsure.
+    pub fn swell(&self) -> f32 {
+        if self.locked {
+            0.5 + 0.5 * (std::f32::consts::TAU * self.phase).cos()
+        } else {
+            0.0
+        }
+    }
+
+    /// How far into a bar of four beats the music is (0-1), the bars
+    /// counted from where the tempo was followed anew (not the music's
+    /// own downbeat, which is not known).
+    pub fn bar(&self) -> f32 {
+        ((self.count % 4) as f32 + self.phase.clamp(0.0, 1.0)) / 4.0
+    }
+
+    /// A kick following the beats of the bar: `was` faded over `fade_s`
+    /// in `dt` seconds, raised to a hit's strength.
+    pub fn kick(&self, was: f32, dt: f32, fade_s: f32) -> f32 {
+        let fading = (was - dt / fade_s).max(0.0);
+        self.hit.map_or(fading, |h| h.max(fading))
+    }
+}
+
 /// The bands a scene wants notes starting in: the spectrum's `bands`
 /// gathered into `groups` (each the loudest of its bands; as many groups as
 /// bands: each its own).
@@ -843,6 +870,28 @@ mod tests {
             }
             assert!(found.windows(2).all(|w| w[0] == w[1]), "gain {gain}: {found:?}");
         }
+    }
+
+    #[test]
+    fn the_swell_the_bar_and_the_kick_follow_the_beats() {
+        let at = |phase: f32, count: u32, hit: Option<f32>| BeatInfo {
+            bpm: 120.0,
+            locked: true,
+            phase,
+            count,
+            hit,
+            ..BeatInfo::default()
+        };
+        assert!((at(0.0, 0, None).swell() - 1.0).abs() < 1e-6);
+        assert!(at(0.5, 0, None).swell() < 1e-6);
+        assert!(at(0.25, 0, None).swell() > 0.4 && at(0.25, 0, None).swell() < 0.6);
+        assert_eq!(BeatInfo { locked: false, ..at(0.0, 0, None) }.swell(), 0.0);
+        assert_eq!(at(0.0, 4, None).bar(), 0.0);
+        assert!((at(0.5, 6, None).bar() - 0.625).abs() < 1e-6);
+        assert!(at(1.0, 3, None).bar() <= 1.0);
+        assert_eq!(at(0.3, 0, Some(0.8)).kick(0.5, 0.1, 0.5), 0.8);
+        assert!((at(0.3, 0, None).kick(0.5, 0.1, 0.5) - 0.3).abs() < 1e-6);
+        assert_eq!(at(0.3, 0, None).kick(0.1, 0.1, 0.5), 0.0);
     }
 
     /// The made-up music, 125 a minute, looked into 60 ms ahead: the tempo
