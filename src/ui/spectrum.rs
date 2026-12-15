@@ -89,7 +89,16 @@ impl Analyzer {
             self.update_bars(vec![0.0; 2 * bands], dt);
             return;
         };
-        let levels = if let Some(side) = side.filter(|s| s.len() == N) {
+        let levels = self.stereo_levels(mid, side, rate, bands);
+        self.update_bars(levels, dt);
+    }
+
+    /// The levels of `bands` bands of the left channel then the right,
+    /// made again from the mid and the side of the same `N` frames (the
+    /// mid twice without a side); for the mirrored spectrum and the
+    /// liquid metal.
+    pub fn stereo_levels(&mut self, mid: &[f32], side: Option<&[f32]>, rate: u32, bands: usize) -> Vec<f32> {
+        if let Some(side) = side.filter(|s| s.len() == N) {
             let mut channel = [0.0; N];
             let mut both = Vec::with_capacity(2 * bands);
             for sign in [1.0, -1.0] {
@@ -101,8 +110,7 @@ impl Analyzer {
             both
         } else {
             self.levels(mid, rate, bands).repeat(2)
-        };
-        self.update_bars(levels, dt);
+        }
     }
 
     fn update_bars(&mut self, levels: Vec<f32>, dt: f32) {

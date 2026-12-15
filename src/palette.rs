@@ -611,6 +611,15 @@ fn scheme(visual: Visual) -> Scheme {
             by_level: false,
         },
         // A vibrating plate, from copper at the ends to gold in the centre.
+        // Chrome: steel blue, ice blue and amber, with warm white glints.
+        Visual::LiquidMetal => Scheme {
+            rows: &[
+                (0.0, &[0x101c28, 0x183744, 0x4a2508]),
+                (1.0, &[0x508cb6, 0x97e5ff, 0xffa131]),
+            ],
+            peak: &[0xfffaeb],
+            by_level: false,
+        },
         Visual::Sand => Scheme {
             rows: &[
                 (0.0, &[0x692416, 0x754508, 0x692416]),

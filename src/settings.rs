@@ -831,7 +831,7 @@ impl BarLayout {
 }
 
 /// The visualizations, declared once: the enum (its key in `settings.json`
-/// the variant's name in lower case) and `Visual::ALL`, in the order
+/// the variant's name in snake case, `liquid_metal`) and `Visual::ALL`, in the order
 /// declared. A new one is a line here, where the menu should show it; the
 /// compiler then asks for its name (`Visual::label`), its colours
 /// (`palette::scheme`) and its scene (`ui::scene::scene_for`).
@@ -839,7 +839,7 @@ macro_rules! visuals {
     ($($(#[$meta:meta])* $visual:ident,)*) => {
         /// What the display on the right of the player bar shows (`ui::visual`).
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-        #[serde(rename_all = "lowercase")]
+        #[serde(rename_all = "snake_case")]
         pub enum Visual {
             $($(#[$meta])* $visual,)*
         }
@@ -897,6 +897,8 @@ visuals! {
     Ripples,
     /// Grains gather along the nodes of a vibrating plate.
     Sand,
+    /// Two sheets of liquid metal meet on the beats and part in droplets.
+    LiquidMetal,
     /// Three ribbons of light (the bass, the middle, the treble) winding
     /// across, turning, swelling with their bands, bent by the beats.
     Ribbons,
@@ -940,6 +942,7 @@ impl Visual {
             Visual::Cloth => tr!("Cloth", "Полотно"),
             Visual::Ripples => tr!("Ripples", "Рябь"),
             Visual::Sand => tr!("Sound sand", "Звуковой песок"),
+            Visual::LiquidMetal => tr!("Liquid metal", "Жидкий металл"),
             Visual::Ribbons => tr!("Ribbons", "Ленты"),
             Visual::Waveform => tr!("Waveform", "Волна"),
             Visual::Scope => tr!("Oscilloscope", "Осциллограф"),
@@ -1519,7 +1522,14 @@ mod tests {
         assert_eq!(Visual::Spectrum.next(), Visual::Led);
         // Kept by their names, each once in the list.
         for v in Visual::ALL {
-            let name = format!("{v:?}").to_lowercase();
+            let name: String = format!("{v:?}")
+                .chars()
+                .enumerate()
+                .flat_map(|(i, c)| {
+                    let under = (i > 0 && c.is_uppercase()).then_some('_');
+                    under.into_iter().chain(c.to_lowercase())
+                })
+                .collect();
             assert_eq!(serde_json::to_string(&v).unwrap(), format!("\"{name}\""));
             assert_eq!(Visual::ALL.iter().filter(|&&w| w == v).count(), 1);
         }

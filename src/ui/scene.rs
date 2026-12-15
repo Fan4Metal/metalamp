@@ -253,6 +253,7 @@ pub fn scene_for(visual: Visual) -> Box<dyn Scene> {
         Visual::Ribbons => Box::new(ribbons::Ribbons::new()),
         Visual::Ripples => Box::new(ripples::Ripples::new()),
         Visual::Sand => Box::new(sand::Sand::default()),
+        Visual::LiquidMetal => Box::new(liquid_metal::LiquidMetal::default()),
         Visual::Scope => Box::new(scope::Scope::default()),
         Visual::Strata => Box::new(strata::Strata::new()),
         Visual::Strings => Box::new(strings::Strings::new()),

@@ -28,6 +28,7 @@ pub mod raster;
 pub mod ridges;
 pub mod ribbons;
 pub mod ripples;
+pub mod liquid_metal;
 pub mod sand;
 pub mod scene;
 pub mod scheme_window;
