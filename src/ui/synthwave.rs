@@ -12,13 +12,19 @@
 //! beat sends a wave of light along the grid towards the viewer. Over the
 //! horizon a striped sun, behind the mountains, and a glow. Paused, it
 //! stands; stopped, flat rows come in until the mountains are gone.
+//!
+//! While the tempo is sure (`BeatInfo::locked`) the flight keeps to it:
+//! `ROWS_PER_BEAT` rows a beat (the speed eased to the tempo over
+//! `FOLLOW_S`), the row coming in on a beat of the bar drawn brighter, so
+//! the beats cross the horizon and come on as lines; a wave of light, sent
+//! by `BeatInfo::hit`, takes a beat to cross the grid.
 
 use std::collections::VecDeque;
 
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-use crate::audio::analysis::Pulse;
+use crate::audio::analysis::{BeatInfo, Pulse};
 use super::draw::smoothed;
 use super::scene::{Scene, Sound};
 use super::draw::{glow, ribbon};
@@ -36,6 +42,13 @@ const FAR: f32 = 12.0;
 /// the lit band as a fraction of that journey.
 const WAVE_S: f32 = 0.48;
 const WAVE_WIDTH: f32 = 0.18;
+/// The tempo sure: rows a beat, and the seconds a row takes at the
+/// fastest and the slowest; the speed follows the tempo in about
+/// `FOLLOW_S`. A wave then crosses in a beat, within `WAVE_RANGE_S`.
+const ROWS_PER_BEAT: f32 = 8.0;
+const ROW_RANGE_S: (f32, f32) = (0.035, 0.12);
+const FOLLOW_S: f32 = 1.0;
+const WAVE_RANGE_S: (f32, f32) = (0.3, 1.0);
 /// The horizon, as a share of the display's height from its top.
 const HORIZON: f32 = 0.48;
 /// The world's width at depth 1, in display widths.
@@ -53,13 +66,20 @@ const SUN: f32 = 0.85;
 const STRIPES: f32 = 0.16;
 
 pub struct Synthwave {
-    /// The rows, the nearest (oldest) first: the bands' levels.
+    /// The rows, the nearest (oldest) first: the bands' levels; beside
+    /// them, whether each came in on a beat of the bar.
     rows: VecDeque<Vec<f32>>,
-    /// Rows owed (the fraction: how far towards the next one).
+    accents: VecDeque<bool>,
+    /// A beat of the bar heard, for the next row to come in.
+    accent_due: bool,
+    /// Rows owed (the fraction: how far towards the next one), and the
+    /// seconds a row takes now.
     due: f32,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
+    row_s: f32,
+    /// The beat heard, and the tempo and the beats of the bar, set by the
+    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
     pub beat: Pulse,
+    pub rhythm: BeatInfo,
     /// Distance travelled and strength of each pulse still on the grid.
     waves: Vec<(f32, f32)>,
 }
@@ -74,8 +94,12 @@ impl Synthwave {
     pub fn new() -> Synthwave {
         Synthwave {
             rows: VecDeque::new(),
+            accents: VecDeque::new(),
+            accent_due: false,
             due: 0.0,
+            row_s: ROW_S,
             beat: Pulse::default(),
+            rhythm: BeatInfo::default(),
             waves: Vec::new(),
         }
     }
@@ -84,11 +108,13 @@ impl Synthwave {
     /// sound heard since the frame before; `None`: nothing is heard, and
     /// flat rows come in for `dt` seconds.
     pub fn feed(&mut self, heard: Option<(Vec<f32>, f32)>, dt: f32) {
+        let sounding = heard.is_some();
         let (row, seconds) = match heard {
             Some((levels, seconds)) => {
                 if self.rows.is_empty() {
                     // A flat field to fly over from the start.
                     self.rows = VecDeque::from(vec![vec![0.0; levels.len()]; ROWS]);
+                    self.accents = VecDeque::from(vec![false; ROWS]);
                 }
                 (levels, seconds)
             }
@@ -105,23 +131,36 @@ impl Synthwave {
         if seconds <= 0.0 {
             return;
         }
+        // The tempo sure, the flight and the waves keep to its beat.
+        let r = self.rhythm;
+        let locked = r.locked && r.bpm > 0.0 && sounding;
+        let beat_s = if locked { 60.0 / r.bpm } else { 0.0 };
+        let target = if locked { (beat_s / ROWS_PER_BEAT).clamp(ROW_RANGE_S.0, ROW_RANGE_S.1) } else { ROW_S };
+        self.row_s += (target - self.row_s) * (1.0 - (-seconds / FOLLOW_S).exp());
+        let wave_s = if locked { beat_s.clamp(WAVE_RANGE_S.0, WAVE_RANGE_S.1) } else { WAVE_S };
         // A stroke can fall between two rows. Follow the audio clock,
         // including its pauses, independently of the landscape's speed.
         for (distance, _) in &mut self.waves {
-            *distance += seconds / WAVE_S;
+            *distance += seconds / wave_s;
         }
         self.waves.retain(|&(d, _)| d < 1.0 + WAVE_WIDTH);
-        if let Some(strength) = self.beat.struck {
+        let kick = if locked { r.hit } else { self.beat.struck };
+        if let Some(strength) = kick {
             self.waves.push((0.0, strength));
         }
-        self.due += seconds / ROW_S;
+        self.accent_due |= locked && r.struck;
+        self.due += seconds / self.row_s;
         let new = self.due as usize;
         self.due -= new as f32;
         for _ in 0..new.min(ROWS) {
             self.rows.push_back(row.clone());
+            self.accents.push_back(std::mem::take(&mut self.accent_due));
         }
         while self.rows.len() > ROWS {
             self.rows.pop_front();
+        }
+        while self.accents.len() > self.rows.len() {
+            self.accents.pop_front();
         }
     }
 
@@ -294,9 +333,12 @@ impl Synthwave {
                     );
                 }
             }
+            // A row that came in on a beat of the bar: a brighter line.
+            let accent = self.accents.get(j).copied().unwrap_or(false);
+            let (width, lit) = if accent { (1.8, light.max(0.45)) } else { (1.0, light) };
             painter.add(Shape::line(
                 line.clone(),
-                PathStroke::new_uv(1.0 + 0.8 * light, move |_, p| grid(p, shade, light)),
+                PathStroke::new_uv(width + 0.8 * light, move |_, p| grid(p, shade, lit)),
             ));
         }
     }
@@ -321,6 +363,7 @@ impl Scene for Synthwave {
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
         let _ = size;
         self.beat = sound.pulse();
+        self.rhythm = sound.rhythm();
         let row = sound.levels_heard(BANDS).map(|(l, t)| (smoothed(&l), t));
         self.feed(row, sound.clock.dt);
     }
@@ -408,6 +451,49 @@ mod tests {
             s.feed(None, 0.02);
         }
         assert!(s.waves.is_empty());
+    }
+
+    /// The tempo sure at 100 a minute: the rows eased to 8 a beat, the
+    /// row coming in on a beat marked, a wave crossing in a beat (0.6 s).
+    #[test]
+    fn the_flight_keeps_to_the_beats_of_the_bar() {
+        let mut s = Synthwave::new();
+        let level = vec![0.3; BANDS];
+        let rhythm = |struck: bool| BeatInfo {
+            bpm: 100.0,
+            locked: true,
+            struck,
+            hit: struck.then_some(0.9),
+            ..BeatInfo::default()
+        };
+        s.rhythm = rhythm(false);
+        for _ in 0..300 {
+            s.feed(Some((level.clone(), 0.02)), 0.02);
+        }
+        assert!((s.row_s - 0.6 / ROWS_PER_BEAT).abs() < 0.002, "{}", s.row_s);
+        s.rhythm = rhythm(true);
+        s.feed(Some((level.clone(), 0.02)), 0.02);
+        s.rhythm = rhythm(false);
+        for _ in 0..4 {
+            s.feed(Some((level.clone(), 0.02)), 0.02);
+        }
+        assert_eq!(s.accents.len(), s.rows.len());
+        assert_eq!(s.accents.iter().filter(|&&a| a).count(), 1);
+        // The wave: half way across after 0.3 s, gone after a beat and its width.
+        for _ in 0..11 {
+            s.feed(Some((level.clone(), 0.02)), 0.02);
+        }
+        assert!((s.waves[0].0 - 0.5).abs() < 0.04, "{:?}", s.waves);
+        for _ in 0..25 {
+            s.feed(Some((level.clone(), 0.02)), 0.02);
+        }
+        assert!(s.waves.is_empty());
+        // Not sure: the speed goes back to `ROW_S`.
+        s.rhythm = BeatInfo::default();
+        for _ in 0..300 {
+            s.feed(Some((level.clone(), 0.02)), 0.02);
+        }
+        assert!((s.row_s - ROW_S).abs() < 0.002);
     }
 
     #[test]
