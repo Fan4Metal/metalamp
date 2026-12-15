@@ -738,29 +738,36 @@ fn tempo_bench() {
     let mut tracks = synthetic();
     tracks.extend(labelled());
     let show = std::env::var("METALAMP_TRACK").ok();
-    let weighings = [("bass", [1.0, 0.5, 0.0, 0.0]), ("all", [1.0, 0.5, 0.3, 0.2])];
+    let weighings = [("bass", [1.0, 0.5, 0.0, 0.0])];
     for (label, weights) in weighings {
         println!("\nfunction: {label} {weights:?}");
-        println!("{:<34} {:>6} {:>6} | {:>5} {:>5} | {:>5} {:>5} | {:>5}", "track", "true", "found", "acc1", "acc2", "F", "ms", "conf");
+        println!("{:<34} {:>6} {:>6} | {:>5} {:>5} | {:>5} {:>5} | {:>5} {:>5} {:>5} {:>5}", "track", "true", "found", "acc1", "acc2", "F", "ms", "conf", "sal", "agree", "lock");
         let mut sums = [0.0f32; 4];
         let mut n = 0;
         for track in &tracks {
-            if track.beats.len() < 8 {
-                continue;
-            }
             let series = flux_series(&track.sound, track.rate, flux::GAMMA, flux::LAG_S);
             let fine_s = (track.rate as f32 * flux::FINE_S).round() / track.rate as f32;
             let mut tempo = Tempo::new(fine_s);
+            let mut picker = Picker::default();
+            let tell = (super::TELL_S / fine_s).round() as i64;
             let (mut told, mut estimates) = (Vec::new(), Vec::new());
-            let mut next = 0.0;
+            let (mut next, mut parts, mut locked) = (0.0, [0.0f32; 2], 0);
             for &(end, f) in &series {
                 let t = end as f32 / track.rate as f32;
                 let v: f32 = f.iter().zip(&weights).map(|(f, w)| f * w).sum();
                 if tempo.feed(v) {
                     told.push(t);
                 }
+                if picker.feed(flux::beat_function(&f), fine_s).is_some() {
+                    tempo.attack(tell);
+                }
                 if t >= next {
                     estimates.push((t, tempo.bpm(), tempo.confidence()));
+                    if t >= 8.0 {
+                        parts[0] += tempo.salience();
+                        parts[1] += tempo.agreement();
+                        locked += usize::from(tempo.locked());
+                    }
                     next = t + 0.5;
                 }
             }
@@ -792,8 +799,9 @@ fn tempo_bench() {
             let mut all: Vec<f32> = estimates.iter().filter(|e| e.0 >= 8.0).map(|e| e.1).collect();
             all.sort_by(f32::total_cmp);
             let overall = true_at(track.sound.len() as f32 / track.rate as f32 / 2.0).unwrap_or(0.0);
+            let late = estimates.iter().filter(|e| e.0 >= 8.0).count().max(1) as f32;
             println!(
-                "{:<34} {:>6.1} {:>6.1} | {:>5.2} {:>5.2} | {:>5.2} {:>5.0} | {:>5.2}",
+                "{:<34} {:>6.1} {:>6.1} | {:>5.2} {:>5.2} | {:>5.2} {:>5.0} | {:>5.2} {:>5.2} {:>5.2} {:>5.2}",
                 track.name.chars().take(34).collect::<String>(),
                 overall,
                 all.get(all.len() / 2).copied().unwrap_or(0.0),
@@ -801,7 +809,10 @@ fn tempo_bench() {
                 ok2 as f32 / counted_f,
                 f,
                 off * 1000.0,
-                conf / counted_f
+                conf / counted_f,
+                parts[0] / late,
+                parts[1] / late,
+                locked as f32 / late
             );
             sums[0] += ok1 as f32 / counted_f;
             sums[1] += ok2 as f32 / counted_f;

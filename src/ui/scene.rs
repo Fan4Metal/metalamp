@@ -10,7 +10,7 @@ use std::any::Any;
 use egui::{Painter, Rect, Vec2};
 
 use crate::audio::analysis::notes::Notes;
-use crate::audio::analysis::{Analysis, Clock, Needs, Pulse};
+use crate::audio::analysis::{Analysis, BeatInfo, Clock, Needs, Pulse};
 use crate::audio::vis::Heard;
 use crate::settings::Visual;
 
@@ -62,6 +62,11 @@ impl<'a> Sound<'a> {
     /// The beat (`Analysis::pulse`).
     pub fn pulse(&self) -> Pulse {
         self.analysis.pulse()
+    }
+
+    /// The tempo and the beats of the bar (`Analysis::rhythm`).
+    pub fn rhythm(&self) -> BeatInfo {
+        self.analysis.rhythm()
     }
 
     /// The notes started in each group of the scene's `Needs::onsets`

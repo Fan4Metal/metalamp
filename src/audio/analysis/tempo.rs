@@ -19,6 +19,11 @@
 //! between two beats the score is carried on a period ahead with nothing
 //! more heard, and the next beat is where it peaks near a period after the
 //! last; the beat is told when its frame comes.
+//!
+//! The confidence: how clear the comb's peak is (`salience`) and how many
+//! of the last beats told had an attack of the beat (`flux::Picker`, told
+//! to it by `attack`) within `NEAR_S` (`agreement`); `locked` once it is
+//! over `LOCK_ON`, until it falls under `LOCK_OFF`.
 
 use std::collections::VecDeque;
 
@@ -47,6 +52,18 @@ const LEAD_S: f32 = 0.04;
 /// The weight of a tempo's half and double in what it is worth (a tempo
 /// whose half and double are pulses too is the metre's).
 const SUPPORT: f32 = 0.5;
+/// An attack this near a beat told is on it.
+pub const NEAR_S: f32 = 0.05;
+/// A beat is judged this long after it, when the attacks about it are
+/// known (they are told some 55 ms late).
+const JUDGE_S: f32 = 0.15;
+/// The weight of each beat judged in `agreement`.
+const AGREEMENT_STEP: f32 = 0.2;
+/// The salience counted from this (a comb of noise has about 0.4) to
+/// 0.4 over it.
+const SALIENCE_FROM: f32 = 0.4;
+const LOCK_ON: f32 = 0.55;
+const LOCK_OFF: f32 = 0.35;
 
 /// The tempo and the beats followed so far.
 pub struct Tempo {
@@ -66,7 +83,15 @@ pub struct Tempo {
     bpm: f32,
     period: f32,
     octave: Option<(f32, usize)>,
-    confidence: f32,
+    salience: f32,
+    /// The share of the last beats with an attack on them, and the steps
+    /// of the attacks heard lately and of the beats told not judged yet.
+    agreement: f32,
+    attacks: VecDeque<i64>,
+    judged: VecDeque<i64>,
+    locked: bool,
+    /// Steps fed so far.
+    steps: i64,
     last_beat: Option<i64>,
     next_beat: Option<i64>,
     predicted: bool,
@@ -90,7 +115,12 @@ impl Tempo {
             bpm: PRIOR_BPM,
             period: 60.0 / (PRIOR_BPM * frame_s),
             octave: None,
-            confidence: 0.0,
+            salience: 0.0,
+            agreement: 0.0,
+            attacks: VecDeque::new(),
+            judged: VecDeque::new(),
+            locked: false,
+            steps: 0,
             last_beat: None,
             next_beat: None,
             predicted: false,
@@ -101,20 +131,79 @@ impl Tempo {
         self.bpm
     }
 
-    /// How clear the tempo is (0-1): its comb's peak over the comb's mean.
+    /// How clear the comb's peak is (0-1): over the comb's mean.
+    #[cfg(test)]
+    pub fn salience(&self) -> f32 {
+        self.salience
+    }
+
+    /// The share of the last beats told with an attack on them.
+    #[cfg(test)]
+    pub fn agreement(&self) -> f32 {
+        self.agreement
+    }
+
+    /// How sure the tempo and the beats are (0-1): the salience and the
+    /// agreement together.
     pub fn confidence(&self) -> f32 {
-        self.confidence
+        let salience = ((self.salience - SALIENCE_FROM) / 0.4).clamp(0.0, 1.0);
+        (salience * self.agreement).sqrt()
+    }
+
+    /// Sure enough to go by (`LOCK_ON`, then down to `LOCK_OFF`).
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// The step (counted from the first fed) the next beat is heard at,
+    /// once one is predicted.
+    pub fn next_step(&self) -> Option<i64> {
+        let lead = (LEAD_S / self.frame_s).round() as i64;
+        let per = STEPS_PER_FRAME as i64;
+        self.next_beat.map(|n| (n - lead) * per + per - 1)
+    }
+
+    /// An attack of the beat heard `ago` steps before the step last fed.
+    pub fn attack(&mut self, ago: i64) {
+        self.attacks.push_back(self.steps - 1 - ago);
     }
 
     /// The function's next step: whether a beat of the bar is told at it.
     pub fn feed(&mut self, value: f32) -> bool {
+        self.steps += 1;
+        let step_s = self.frame_s / STEPS_PER_FRAME as f32;
+        self.judge(step_s);
         self.pending.0 += 1;
         self.pending.1 += value;
         if self.pending.0 < STEPS_PER_FRAME {
             return false;
         }
         let odf = std::mem::take(&mut self.pending).1;
-        self.frame(odf)
+        let told = self.frame(odf);
+        if told {
+            self.judged.push_back(self.steps - 1);
+        }
+        told
+    }
+
+    /// The beats told `JUDGE_S` ago judged by the attacks about them; the
+    /// lock taken or let go.
+    fn judge(&mut self, step_s: f32) {
+        let after = (JUDGE_S / step_s).round() as i64;
+        let near = (NEAR_S / step_s).round() as i64;
+        while let Some(&beat) = self.judged.front()
+            && beat + after <= self.steps
+        {
+            self.judged.pop_front();
+            let hit = self.attacks.iter().any(|&a| (a - beat).abs() <= near);
+            self.agreement += (f32::from(u8::from(hit)) - self.agreement) * AGREEMENT_STEP;
+        }
+        let keep = (2.0 / step_s) as i64;
+        while self.attacks.front().is_some_and(|&a| a + keep < self.steps) {
+            self.attacks.pop_front();
+        }
+        let c = self.confidence();
+        self.locked = if self.locked { c >= LOCK_OFF } else { c >= LOCK_ON };
     }
 
     fn frame(&mut self, odf: f32) -> bool {
@@ -254,7 +343,7 @@ impl Tempo {
             return;
         }
         let mean = comb.iter().sum::<f32>() / comb.len() as f32;
-        self.confidence = ((top - mean) / top).clamp(0.0, 1.0);
+        self.salience = ((top - mean) / top).clamp(0.0, 1.0);
         // Less its moving mean over the tempos, the rises only.
         let m = comb.len();
         let seen: Vec<f32> = (0..m)

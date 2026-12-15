@@ -1,12 +1,14 @@
 //! Sound sand. Two standing waves on a plate form a Chladni figure.
 //! Grains drift to the still lines between the vibrating regions. A
 //! kick scatters them, then the same notes bring back the same figure.
+//! While the tempo is sure (`BeatInfo::locked`) the kicks are the beats of
+//! the bar (`BeatInfo::hit`) and a new figure waits for every fourth.
 
 use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, vec2};
 
-use crate::audio::analysis::{Needs, Pulse};
+use crate::audio::analysis::{BeatInfo, Needs, Pulse};
 use super::scene::{Scene, Sound};
 use super::draw::{Rng, glow};
 use crate::{palette, settings::Visual};
@@ -40,9 +42,10 @@ struct Grain {
 #[derive(Default)]
 pub struct Sand {
     grains: Vec<Grain>,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
+    /// The beat heard, and the tempo and the beats of the bar, set by the
+    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
     pub beat: Pulse,
+    pub rhythm: BeatInfo,
     rng: Rng,
     pitch: [f32; 12],
     mode: usize,
@@ -110,7 +113,8 @@ impl Sand {
         // changes the force on the grains, never their positions directly.
         self.time += dt;
         self.held += dt;
-        let kick = self.beat.struck;
+        let locked = self.rhythm.locked;
+        let kick = if locked { self.rhythm.hit } else { self.beat.struck };
         self.since_kick = if kick.is_some() { 0.0 } else { self.since_kick + dt };
         for (mean, &level) in self.pitch.iter_mut().zip(chroma) {
             *mean += (level * level - *mean) * (1.0 - (-dt / 0.3).exp());
@@ -119,8 +123,14 @@ impl Sand {
         let (best, &score) = fit.iter().enumerate()
             .max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
         // Without a beat, arpeggios would turn it over every moment: a
-        // figure then stays longer.
-        let due = if kick.is_some() { self.held >= 0.6 } else { self.since_kick > 1.5 && self.held >= 1.5 };
+        // figure then stays longer. The tempo sure, on every fourth beat.
+        let due = if locked {
+            self.rhythm.struck && self.rhythm.count.is_multiple_of(4) && self.held >= 0.6
+        } else if kick.is_some() {
+            self.held >= 0.6
+        } else {
+            self.since_kick > 1.5 && self.held >= 1.5
+        };
         if (!self.active() && score > 0.0) || (due && score > fit[self.mode] * 1.15 + 0.02)
         {
             self.mode = best;
@@ -238,6 +248,7 @@ impl Scene for Sand {
         let levels = sound.levels(BANDS);
         let chroma = &sound.notes().chroma;
         self.beat = sound.pulse();
+        self.rhythm = sound.rhythm();
         self.feed(levels.as_deref().map(|l| (l, chroma)), sound.clock.elapsed(), size);
     }
 
@@ -309,6 +320,29 @@ mod tests {
         }
         assert_eq!(sand.mode, 7);
         assert!(sand.grains.iter().all(|g| g.pos.min_elem() >= 0.0 && g.pos.max_elem() <= 1.0));
+        // The tempo sure: the beats of the bar scatter it, a new figure
+        // only on every fourth.
+        note.swap(7, 4);
+        let locked = |count: u32, struck: bool| BeatInfo {
+            locked: true,
+            struck,
+            count,
+            hit: struck.then_some(0.8),
+            ..BeatInfo::default()
+        };
+        for count in 1..=3 {
+            for _ in 0..20 {
+                sand.scene.rhythm = locked(count, false);
+                sand.feed(Some((&levels, &note)), 0.02, size);
+            }
+            sand.scene.rhythm = locked(count, true);
+            sand.feed(Some((&levels, &note)), 0.02, size);
+            assert_eq!((sand.mode, sand.since_kick), (7, 0.0), "{count}");
+        }
+        sand.scene.rhythm = locked(4, true);
+        sand.feed(Some((&levels, &note)), 0.02, size);
+        assert_eq!(sand.mode, 4);
+        sand.scene.rhythm = BeatInfo::default();
         for _ in 0..30 {
             sand.feed(None, 0.02, Vec2::ZERO);
         }

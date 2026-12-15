@@ -14,6 +14,12 @@
 //! in the bands (`starts`) follow the bands the scene showing asks for
 //! (`OnsetLayout`). The levels shown are those of the window ending where
 //! the sound heard ends (`levels`), worked out once a frame for every scene.
+//!
+//! The tempo and the beats of the bar (`tempo`) follow the beat's function
+//! on the same steps; their beats, found ahead too, are held until heard
+//! (`BeatInfo`, `rhythm`). `BeatInfo::hit` is the beat a scene that moves
+//! on the beats of the bar takes: once the tempo is sure, an attack weighed
+//! by how near it is to one, and a soft one on a beat without an attack.
 
 pub mod notes;
 #[cfg(test)]
@@ -21,8 +27,7 @@ mod bench;
 pub mod flux;
 pub mod onset;
 pub mod spectrum;
-#[cfg(test)]
-mod tempo;
+pub mod tempo;
 
 use std::collections::VecDeque;
 
@@ -31,6 +36,7 @@ use flux::{Flux, Picker};
 use notes::Notes;
 use onset::{KICK_S, Onsets};
 use spectrum::{Fft, N};
+use tempo::Tempo;
 
 /// The frames asked of the tap each frame: the analyzer's window, and
 /// what is heard between two frames at 50 frames a second up to 192 kHz.
@@ -55,6 +61,11 @@ const BEATS_KEPT_S: f32 = 1.0;
 /// The most time owed to a scene standing without new sound: a few of the
 /// device clock's steps, so a pause owes it no jump when it plays on.
 const UNSPENT_MOST: f32 = 0.05;
+/// An attack off the beats of the bar, the tempo sure, counts this much
+/// of its strength (`BeatInfo::hit`).
+const OFF_BEAT: f32 = 0.6;
+/// The strength of a beat of the bar heard without an attack on it.
+const SOFT_BEAT: f32 = 0.4;
 
 /// The time of a frame of the display.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -126,6 +137,31 @@ impl Pulse {
     }
 }
 
+/// The tempo and the beats of the bar as the scenes see them at a frame
+/// (`tempo::Tempo`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BeatInfo {
+    /// Beats a minute (0: none followed yet).
+    pub bpm: f32,
+    /// How sure the tempo and the beats are (0-1), and whether that is
+    /// enough to go by (with some hysteresis).
+    pub confidence: f32,
+    pub locked: bool,
+    /// From 0 at the last beat heard to 1 at the next.
+    pub phase: f32,
+    /// The seconds to the next beat (0 once it is due).
+    pub next_in: f32,
+    /// The beats heard since the tempo was followed anew.
+    pub count: u32,
+    /// A beat of the bar heard since the frame before.
+    pub struck: bool,
+    /// The beat for a scene moving on the beats of the bar: locked, an
+    /// attack (`Pulse::struck`) on a beat of the bar at its strength and
+    /// off one at `OFF_BEAT` of it, and a beat of the bar with no attack
+    /// on it at `SOFT_BEAT`; not locked, the attack as it is.
+    pub hit: Option<f32>,
+}
+
 /// The bands a scene wants notes starting in: the spectrum's `bands`
 /// gathered into `groups` (each the loudest of its bands; as many groups as
 /// bands: each its own).
@@ -182,6 +218,13 @@ pub struct Analysis {
     /// The strongest note started in each group since the frame before.
     starts: Vec<f32>,
     pulse: Pulse,
+    /// The tempo followed (`None` until the steps start) and the end of
+    /// its first step; its beats not heard yet; the last heard.
+    tempo: Option<Tempo>,
+    tempo_from: u64,
+    coming_rhythm: VecDeque<u64>,
+    last_rhythm: Option<u64>,
+    rhythm: BeatInfo,
     /// The notes heard, worked out while a scene wants them (`notes_on`).
     notes: Notes,
     notes_on: bool,
@@ -213,6 +256,11 @@ impl Analysis {
             coming_starts: VecDeque::new(),
             starts: Vec::new(),
             pulse: Pulse::default(),
+            tempo: None,
+            tempo_from: 0,
+            coming_rhythm: VecDeque::new(),
+            last_rhythm: None,
+            rhythm: BeatInfo::default(),
             notes: Notes::new(),
             notes_on: false,
         }
@@ -254,10 +302,13 @@ impl Analysis {
         self.starts.clear();
         self.starts.resize(layout.map_or(0, |l| l.groups), 0.0);
         self.pulse.struck = None;
+        self.rhythm.struck = false;
+        self.rhythm.hit = None;
         match (all, heard) {
             (Some((samples, h)), Some((heard, _))) => {
                 self.steps(samples, h, ahead);
                 self.strike(h);
+                self.follow(h);
                 self.fft.magnitudes(&heard[heard.len() - N..], &mut self.magnitudes);
                 // Paused (or between two steps of the device's clock):
                 // the pulse stands, as the scenes do.
@@ -306,7 +357,10 @@ impl Analysis {
         self.next = None;
         self.coming.clear();
         self.coming_starts.clear();
+        self.coming_rhythm.clear();
         self.pulse.struck = None;
+        self.rhythm.struck = false;
+        self.rhythm.hit = None;
         self.starts.fill(0.0);
     }
 
@@ -334,15 +388,26 @@ impl Analysis {
         let seconds = hop as f32 / h.rate as f32;
         let fine_s = fine as f32 / h.rate as f32;
         let tell = (TELL_S * h.rate as f32) as u64;
+        let tell_steps = (TELL_S / fine_s).round() as i64;
         let mut next = self.next.unwrap_or(first);
         while next <= written {
             let at = (next - start) as usize;
             self.fft.magnitudes(&samples[at - N..at], &mut self.step);
             let flux = self.flux.feed(&self.step, h.rate, fine as usize);
-            if let Some(strength) = self.picker.feed(flux::beat_function(&flux), fine_s)
-                && !warming
-            {
-                self.coming.push_back((next.saturating_sub(tell), strength));
+            let value = flux::beat_function(&flux);
+            if self.tempo.is_none() {
+                self.tempo = Some(Tempo::new(fine_s));
+                self.tempo_from = next;
+            }
+            let tempo = self.tempo.as_mut().expect("made");
+            if tempo.feed(value) && !warming {
+                self.coming_rhythm.push_back(next);
+            }
+            if let Some(strength) = self.picker.feed(value, fine_s) {
+                tempo.attack(tell_steps);
+                if !warming {
+                    self.coming.push_back((next.saturating_sub(tell), strength));
+                }
             }
             if next.is_multiple_of(hop)
                 && let Some(layout) = self.layout
@@ -386,6 +451,54 @@ impl Analysis {
         }
     }
 
+    /// The beats of the bar heard by now (`h.end`) struck, and what the
+    /// scenes see of the tempo (`rhythm`).
+    fn follow(&mut self, h: Heard) {
+        let attack = self.pulse.struck;
+        let mut struck = false;
+        while let Some(&at) = self.coming_rhythm.front()
+            && at <= h.end
+        {
+            self.coming_rhythm.pop_front();
+            self.last_rhythm = Some(at);
+            self.rhythm.count += 1;
+            struck = true;
+        }
+        let Some(tempo) = &self.tempo else { return };
+        let fine = ((h.rate as f32 * flux::FINE_S).round() as u64).max(1);
+        let next = self.coming_rhythm.front().copied().or_else(|| {
+            tempo.next_step().map(|s| self.tempo_from.saturating_add_signed(s * fine as i64))
+        });
+        let rate = h.rate as f32;
+        let r = &mut self.rhythm;
+        r.bpm = if next.is_some() { tempo.bpm() } else { 0.0 };
+        r.confidence = tempo.confidence();
+        r.locked = tempo.locked() && next.is_some();
+        r.struck = struck;
+        r.next_in = next.map_or(0.0, |n| n.saturating_sub(h.end) as f32 / rate);
+        r.phase = match (self.last_rhythm, next) {
+            (Some(last), Some(next)) if next > last => ((h.end.saturating_sub(last)) as f32 / (next - last) as f32).min(1.0),
+            _ => 0.0,
+        };
+        r.hit = if !r.locked {
+            attack
+        } else if let Some(strength) = attack {
+            // How near the beats of the bar, the last heard and the next.
+            let since = self.last_rhythm.map_or(f32::MAX, |l| h.end.saturating_sub(l) as f32 / rate);
+            let on = since.min(r.next_in) <= tempo::NEAR_S;
+            Some(if on { strength } else { strength * OFF_BEAT })
+        } else if struck {
+            // No attack on it, before (struck already) or after (found ahead).
+            let near = (tempo::NEAR_S * rate) as u64;
+            let at = self.last_rhythm.unwrap_or(h.end);
+            let before = self.beats.iter().any(|&(b, _)| b + near >= at && b <= at);
+            let after = self.coming.iter().any(|&(b, _)| b <= at + near);
+            (!before && !after).then_some(SOFT_BEAT)
+        } else {
+            None
+        };
+    }
+
     /// The detectors start again: the steps next only set their means.
     fn restart(&mut self) {
         self.onsets = Onsets::default();
@@ -394,6 +507,10 @@ impl Analysis {
         self.coming.clear();
         self.coming_starts.clear();
         self.beats.clear();
+        self.tempo = None;
+        self.coming_rhythm.clear();
+        self.last_rhythm = None;
+        self.rhythm = BeatInfo::default();
     }
 
     /// The pulse moved on by `dt` with the levels heard now; `elapsed`:
@@ -415,6 +532,11 @@ impl Analysis {
 
     pub fn pulse(&self) -> Pulse {
         self.pulse
+    }
+
+    /// The tempo and the beats of the bar heard (`BeatInfo`).
+    pub fn rhythm(&self) -> BeatInfo {
+        self.rhythm
     }
 
     /// The notes heard (while a scene wants them, `Needs::notes`).
@@ -684,6 +806,49 @@ mod tests {
             }
             assert!(found.windows(2).all(|w| w[0] == w[1]), "gain {gain}: {found:?}");
         }
+    }
+
+    /// The made-up music, 125 a minute, looked into 60 ms ahead: the tempo
+    /// followed and sure within 8 s, the beats of the bar heard on the
+    /// kicks (each 480 ms) give or take 25 ms, the phase and the time to
+    /// the next beat between them; nothing heard, it starts anew.
+    #[test]
+    fn the_tempo_and_the_beats_of_the_bar_follow_the_music() {
+        let sound: Vec<_> = (0..48_000 * 14).map(music).collect();
+        let ahead = 2880;
+        let mut a = Analysis::new();
+        let (mut struck, mut hits, mut phases) = (Vec::new(), Vec::new(), Vec::new());
+        for end in (FETCH..=sound.len() - ahead).step_by(960) {
+            let heard = Heard { rate: 48_000, end: end as u64 };
+            a.feed_ahead(Some((&sound[end - FETCH..end + ahead], heard)), ahead, 0.02, Needs::default());
+            let r = a.rhythm();
+            if end > 48_000 * 8 {
+                assert!(r.locked && (r.bpm - 125.0).abs() <= 2.0, "{end}: {r:?}");
+                assert!((0.0..=1.0).contains(&r.phase) && r.next_in <= 0.5, "{r:?}");
+                phases.push(r.phase);
+                if r.struck {
+                    struck.push(end);
+                }
+                if let Some(h) = r.hit {
+                    hits.push((end, h));
+                }
+            }
+        }
+        assert!(struck.len() >= 11, "{struck:?}");
+        for &end in &struck {
+            let off = (end as i64 + 11_520) % 23_040 - 11_520;
+            assert!(off.abs() <= 1200 + 960, "{end}: {off}");
+        }
+        // The kicks are on the beats: a hit at an attack's full strength
+        // within a frame or two of each (the attack's frame, not twice).
+        for &end in &struck {
+            assert!(hits.iter().any(|&(at, h)| at.abs_diff(end) <= 1920 && h >= 0.4), "{end}: {hits:?}");
+        }
+        assert!(hits.len() <= struck.len() + 2, "{hits:?}");
+        // The phase goes from 0 to 1 between the beats.
+        assert!(phases.iter().any(|&p| p < 0.1) && phases.iter().any(|&p| p > 0.9));
+        a.feed(None, 0.02, Needs::default());
+        assert_eq!(a.rhythm(), BeatInfo::default());
     }
 
     #[test]
