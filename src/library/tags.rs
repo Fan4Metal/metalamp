@@ -110,7 +110,8 @@ fn open_dsd(path: &Path) -> Result<TaggedFile, FileParseError> {
     let properties = FileProperties::new(
         std::time::Duration::from_millis(ms),
         kbps(u128::from(size) * 8),
-        Some((u64::from(info.rate) * u64::from(info.channels) / 1000) as u32),
+        // DST's, as a FLAC's, by the file's bytes; plain DSD's by its rate.
+        (!info.is_dst()).then_some((u64::from(info.rate) * u64::from(info.channels) / 1000) as u32),
         Some(info.rate),
         Some(1),
         u8::try_from(info.channels).ok(),

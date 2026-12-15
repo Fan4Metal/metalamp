@@ -44,6 +44,12 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 # seek (a CUE sheet's track must start on its sample) and which has no Ogg
 # source on Windows 10. Only the formats used are turned on.
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "ogg", "vorbis"] }
+# DST, the SACD's lossless compression of DSD, in a DSDIFF (audio/dsd.rs):
+# a Rust port of Philips' reference decoder (all of DST, segmented frames
+# too; AVX2 where the CPU has it). Measured against dsd-dst (pure Rust, no
+# dependencies, no segmentation) on a real album: the same bytes, 15x real
+# time against 11x.
+dst-decoder = "0.1.2"
 
 [target.'cfg(windows)'.dependencies]
 # Keep the feature list minimal; add a feature only for an API that is used.

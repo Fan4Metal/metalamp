@@ -26,7 +26,7 @@ MetalAMP is an audio player for Windows built around a media library: the music 
 - **A media library**: artists with their numbers of albums and tracks, a grid of album covers (or a table), the tracks; choosing an artist narrows the albums, an album the tracks; views narrow the library by rules, a genre or a folder, as Winamp's smart views (see [The library](#the-library) and [Views](#views)).
 - **Fast**: a library of 4942 tracks is shown from its index in about 12 ms at start-up, and a check of its folders that finds nothing changed takes about 26 ms; a search narrows every pane in under a millisecond.
 - **Gapless playback**: the next track is opened before the current one ends, and MP3 files are cut to their music by their LAME tags (see [Playback](#playback)).
-- **Formats**: MP3, AAC (M4A), WMA and WAV, decoded by Media Foundation, as well as FLAC, Ogg Vorbis and DSD (DSF and DFF, uncompressed: DST is not decoded; converted to PCM at 88.2 kHz); M3U and M3U8 playlists.
+- **Formats**: MP3, AAC (M4A), WMA and WAV, decoded by Media Foundation, as well as FLAC, Ogg Vorbis and DSD (DSF and DFF, the latter also compressed with DST; converted to PCM at 88.2 kHz); M3U and M3U8 playlists.
 - **CUE sheets**: an album ripped as one file with a `.cue` beside it or inside a FLAC is shown and played as its tracks, without a gap between them (see [The library](#the-library)).
 - **Sound processing**: the same loudness for every track, a ten-band equalizer, an enhancer, crossfade and a limiter, all off by default (see [Sound processing](#sound-processing)).
 - **External input**: what a streaming app plays into a virtual cable, heard through the sound processing and the visualizations, as Winamp's line in (see [External input](#external-input)).
@@ -512,6 +512,7 @@ MetalAMP is built on the following open-source projects:
 - [egui / eframe](https://github.com/emilk/egui): the user interface and the window;
 - [lofty](https://github.com/Serial-ATA/lofty-rs): reading tags and audio properties;
 - [Symphonia](https://github.com/pdeljanov/Symphonia): decoding FLAC and Ogg Vorbis;
+- [dst-decoder](https://github.com/bleggett/dst-decoder): decoding DST (compressed DSD), a port of the MPEG-4 reference decoder;
 - [image](https://github.com/image-rs/image): decoding covers and writing their thumbnails;
 - [walkdir](https://github.com/BurntSushi/walkdir) and [rayon](https://github.com/rayon-rs/rayon): walking the folders and reading tags in parallel;
 - [serde](https://serde.rs) and [serde_json](https://github.com/serde-rs/json): the settings and the library index;

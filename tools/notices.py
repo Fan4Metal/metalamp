@@ -146,6 +146,15 @@ def license_texts(package):
         elif mit:
             files = mit + [f for f in files if f.name.upper().startswith("NOTICE") and f not in mit]
     texts = [(f.name, f.read_text(encoding="utf-8", errors="replace").strip()) for f in files]
+    if package["name"] == "dst-decoder":
+        # A port of Philips' MPEG-4 reference decoder, whose notice asks to
+        # be kept with every derivative work: the crate has it only in its
+        # README, as its first block of text.
+        readme = (folder / "README.md").read_text(encoding="utf-8")
+        notice = re.search(r"```\n(.*?)```", readme, re.S)
+        if not notice:
+            sys.exit("dst-decoder: the reference decoder's notice is no longer in its README")
+        texts.append(("the MPEG-4 reference decoder's notice (README.md)", notice.group(1).strip()))
     if texts:
         return texts
     authors = ", ".join(a.split("<")[0].strip() for a in package.get("authors") or []) or (

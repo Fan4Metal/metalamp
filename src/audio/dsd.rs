@@ -1,7 +1,8 @@
 //! DSD, the one-bit stream of a SACD, in its two files: DSF (Sony's,
-//! `.dsf`) and DSDIFF (Philips', `.dff`), uncompressed; a DSDIFF of DST
-//! (the SACD's lossless compression) is not decoded. Neither Media
-//! Foundation nor Symphonia reads them.
+//! `.dsf`) and DSDIFF (Philips', `.dff`), plain or, a DSDIFF, of DST (the
+//! SACD's lossless compression: frames of 1/75 s, each decoded alone by the
+//! `dst-decoder` crate, a port of Philips' reference decoder, found by the file's `DSTI` index or else by walking its
+//! `DSTF` chunks). Neither Media Foundation nor Symphonia reads them.
 //!
 //! The stream is made PCM here by one low-pass FIR filter that keeps a
 //! bit in `decimation` (`Dsd::rate`: DSD's rate halved down to 88.2 kHz,
@@ -52,6 +53,10 @@ enum Layout {
     /// DSF: `block` bytes of each channel in turn; the earliest bit the
     /// lowest, unless `msb_first` (8 bits a sample in its header).
     Blocks { block: u64, msb_first: bool },
+    /// DSDIFF of DST: `DSTF` chunks from `data` to `end` (the `DST `
+    /// chunk), each a frame of 1/75 s decoding to bytes as `Interleaved`;
+    /// `index`: where the `DSTI` chunk is and its length.
+    Dst { end: u64, index: Option<(u64, u64)> },
 }
 
 /// What a DSD file's header says.
@@ -80,6 +85,11 @@ impl Info {
     /// The length in milliseconds.
     pub fn duration_ms(&self) -> u64 {
         (u128::from(self.samples) * 1000 / u128::from(self.rate.max(1))) as u64
+    }
+
+    /// Whether the stream is DST, compressed.
+    pub fn is_dst(&self) -> bool {
+        matches!(self.layout, Layout::Dst { .. })
     }
 
     /// Bits of the stream a PCM frame keeps one of, a power of two.
@@ -191,7 +201,9 @@ fn chunks(file: &mut File, from: u64, to: u64) -> std::io::Result<Vec<([u8; 4], 
 }
 
 /// A DSDIFF: `FRM8` holding `PROP` (the rate, the channels, the
-/// compression), `DSD ` (the stream) or `DST `, and maybe `DIIN` and `ID3 `.
+/// compression), `DSD ` (the stream) or `DST ` (`FRTE`, the frames, first;
+/// then a `DSTF` chunk a frame) with its index `DSTI`, and maybe `DIIN` and
+/// `ID3 `.
 fn dff(file: &mut File, len: u64) -> std::io::Result<Info> {
     let mut head = [0u8; 16];
     file.read_exact(&mut head)?;
@@ -202,6 +214,9 @@ fn dff(file: &mut File, len: u64) -> std::io::Result<Info> {
     let end = 12u64.saturating_add(size).min(len);
     let (mut rate, mut channels, mut dsd) = (0u32, 0u16, true);
     let mut stream: Option<(u64, u64)> = None;
+    // The `DST ` chunk and the `DSTI` one: where each starts, its length.
+    let mut dst: Option<(u64, u64)> = None;
+    let mut index: Option<(u64, u64)> = None;
     let (mut tag, mut title, mut artist) = (None, String::new(), String::new());
     let read = |file: &mut File, at: u64, n: u64| -> std::io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -228,7 +243,8 @@ fn dff(file: &mut File, len: u64) -> std::io::Result<Info> {
                 }
             }
             b"DSD " => stream = Some((at, size)),
-            b"DST " => dsd = false,
+            b"DST " => dst = Some((at, size)),
+            b"DSTI" => index = Some((at, size)),
             b"DIIN" => {
                 for (id, at, size) in chunks(file, at, at + size)? {
                     let bytes = read(file, at, size)?;
@@ -248,8 +264,35 @@ fn dff(file: &mut File, len: u64) -> std::io::Result<Info> {
             _ => {}
         }
     }
+    if let (false, Some((at, size))) = (dsd, dst) {
+        // `FRTE`: the frames (u32) and their rate a second (u16, 75).
+        let head = read(file, at, 18)?;
+        if head.len() < 18 || &head[..4] != b"FRTE" {
+            return Err(invalid("a DST stream without its frame count"));
+        }
+        let frames = u64::from(u32::from_be_bytes(head[12..16].try_into().unwrap_or_default()));
+        let per_second = u64::from(u16::from_be_bytes([head[16], head[17]]));
+        if per_second != 75 {
+            return Err(invalid("a DST stream not of 75 frames a second"));
+        }
+        let samples = frames * u64::from(rate) / 75;
+        return Ok(Info {
+            rate,
+            channels,
+            samples,
+            layout: Layout::Dst {
+                end: at + size,
+                index,
+            },
+            data: at,
+            bytes: samples / 8,
+            tag,
+            title,
+            artist,
+        });
+    }
     if !dsd {
-        return Err(invalid("a DSDIFF of DST (compressed DSD) is not decoded"));
+        return Err(invalid("a DSDIFF of DST without its frames"));
     }
     let (data, size) = stream.ok_or_else(|| invalid("a DSDIFF without its stream"))?;
     let per_channel = size / u64::from(channels.max(1));
@@ -351,12 +394,154 @@ pub struct Dsd {
     /// before the start), the earliest bit the highest.
     held: Vec<Vec<u8>>,
     at: i64,
+    /// A DST stream's frames and decoder.
+    dst: Option<Box<Dst>>,
+}
+
+/// The largest `DSTI` index read: 12 bytes a frame, 75 frames a second.
+const MOST_INDEX: u64 = 128 << 20;
+
+/// A DST stream: where each frame is, the decoder, the frame decoded last
+/// (a block of PCM begins in the frame the one before ended in).
+struct Dst {
+    /// The file, named in the log of a panic.
+    path: std::path::PathBuf,
+    decoder: dst_decoder::decoder::DstDecoder,
+    rate: u32,
+    channels: usize,
+    /// Bytes of a channel a frame (4704 of DSD64).
+    per_channel: usize,
+    /// Each frame's place in the file and length (its `DSTF` chunk's).
+    frames: Vec<(u64, u32)>,
+    coded: Vec<u8>,
+    /// The frame `last` decoded: a byte of each channel in turn.
+    decoded: Vec<u8>,
+    last: Option<usize>,
+}
+
+impl Dst {
+    fn open(file: &mut File, path: &Path, info: &Info) -> std::io::Result<Dst> {
+        let Layout::Dst { end, index } = info.layout else {
+            return Err(invalid("not a DST stream"));
+        };
+        let channels = usize::from(info.channels);
+        let decoder = dst_decoder::decoder::DstDecoder::new(channels, info.rate as usize)
+            .map_err(|e| invalid(&format!("DST: {e}")))?;
+        let bytes = decoder.dsd_frame_bytes();
+        let len = file.metadata()?.len();
+        let mut frames = match index {
+            Some((at, size)) => indexed(file, at, size, len)?,
+            None => Vec::new(),
+        };
+        if frames.is_empty() {
+            log::debug!("dst: no index (DSTI) to be used; the frames found by their chunks");
+            frames = walked(file, info.data, end)?;
+        }
+        Ok(Dst {
+            path: path.to_path_buf(),
+            decoded: vec![SILENCE; bytes],
+            decoder,
+            rate: info.rate,
+            channels,
+            per_channel: bytes / channels,
+            frames,
+            coded: Vec::new(),
+            last: None,
+        })
+    }
+
+    /// The frame `n` decoded; silence for a frame that is not there or
+    /// cannot be decoded (damaged: a gap, not the stream's end). The decoder
+    /// parses the user's file: under `guard::catch`, made anew after a panic.
+    fn frame(&mut self, file: &mut File, n: usize) -> std::io::Result<&[u8]> {
+        if self.last == Some(n) {
+            return Ok(&self.decoded);
+        }
+        self.last = None;
+        let decoded = match self.frames.get(n) {
+            Some(&(at, length)) => {
+                file.seek(SeekFrom::Start(at))?;
+                self.coded.clear();
+                file.take(u64::from(length)).read_to_end(&mut self.coded)?;
+                let (decoder, coded, decoded) = (&mut self.decoder, &self.coded, &mut self.decoded);
+                match crate::guard::catch(&self.path, || decoder.decode_frame(coded, decoded)) {
+                    Some(done) => done.map(|_| ()).map_err(|e| e.to_string()),
+                    None => {
+                        if let Ok(fresh) = dst_decoder::decoder::DstDecoder::new(self.channels, self.rate as usize) {
+                            self.decoder = fresh;
+                        }
+                        Err("a panic".to_owned())
+                    }
+                }
+            }
+            None => Err("not in the file".to_owned()),
+        };
+        if let Err(e) = decoded {
+            log::warn!("dst: frame {n}: {e}; silence");
+            self.decoded.fill(SILENCE);
+        }
+        self.last = Some(n);
+        Ok(&self.decoded)
+    }
+}
+
+/// The frames a `DSTI` chunk at `at` of `size` bytes lists: none when
+/// it is too long or names a place past the file's end.
+fn indexed(file: &mut File, at: u64, size: u64, len: u64) -> std::io::Result<Vec<(u64, u32)>> {
+    if size > MOST_INDEX {
+        return Ok(Vec::new());
+    }
+    file.seek(SeekFrom::Start(at))?;
+    let mut bytes = Vec::new();
+    file.take(size).read_to_end(&mut bytes)?;
+    let frames: Vec<(u64, u32)> = bytes
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .map(|e| {
+            let at = u64::from_be_bytes(e[..8].try_into().unwrap_or_default());
+            (at, u32::from_be_bytes(e[8..].try_into().unwrap_or_default()))
+        })
+        .collect();
+    let fits = frames
+        .iter()
+        .all(|&(at, length)| at.checked_add(u64::from(length)).is_some_and(|e| e <= len));
+    Ok(if fits { frames } else { Vec::new() })
+}
+
+/// The frames of the `DST ` chunk from `from` to `end`, by walking its
+/// chunks (a `DSTF` a frame, maybe a `DSTC` checksum after each).
+fn walked(file: &mut File, from: u64, end: u64) -> std::io::Result<Vec<(u64, u32)>> {
+    use std::io::BufReader;
+    file.seek(SeekFrom::Start(from))?;
+    let mut reader = BufReader::with_capacity(1 << 20, &mut *file);
+    let mut frames = Vec::new();
+    let mut at = from;
+    while at.saturating_add(12) <= end {
+        let mut head = [0u8; 12];
+        if reader.read_exact(&mut head).is_err() {
+            break;
+        }
+        let size = u64::from_be_bytes(head[4..].try_into().unwrap_or_default());
+        let size = size.min(end - at - 12);
+        if &head[..4] == b"DSTF" {
+            frames.push((at + 12, size.min(u64::from(u32::MAX)) as u32));
+        }
+        let skip = size + (size & 1);
+        reader.seek_relative(skip as i64)?;
+        at = at + 12 + skip;
+    }
+    Ok(frames)
 }
 
 impl Dsd {
     pub fn open(path: &Path) -> Result<Dsd, String> {
         let info = info(path).map_err(|e| format!("dsd: {e}"))?;
-        let file = File::open(path).map_err(|e| format!("dsd: {e}"))?;
+        let mut file = File::open(path).map_err(|e| format!("dsd: {e}"))?;
+        let dst = match info.layout {
+            Layout::Dst { .. } => Some(Box::new(Dst::open(&mut file, path, &info).map_err(|e| format!("dsd: {e}"))?)),
+            _ => None,
+        };
         let decimation = info.decimation();
         Ok(Dsd {
             file,
@@ -368,6 +553,7 @@ impl Dsd {
             next: 0,
             held: vec![Vec::new(); usize::from(info.channels)],
             at: 0,
+            dst,
             info,
         })
     }
@@ -465,6 +651,25 @@ impl Dsd {
                     }
                 }
             }
+            Layout::Dst { .. } => {
+                let Some(dst) = self.dst.as_mut() else {
+                    return Ok(out);
+                };
+                let per = dst.per_channel as u64;
+                let mut at = lo;
+                while at < hi {
+                    let (n, within) = (at / per, at % per);
+                    let run = (per - within).min(hi - at) as usize;
+                    let frame = dst.frame(&mut self.file, n as usize)?;
+                    let target = offset + (at - lo) as usize;
+                    for (i, bytes) in frame.chunks_exact(channels).skip(within as usize).take(run).enumerate() {
+                        for (c, &b) in bytes.iter().enumerate() {
+                            out[c][target + i] = b;
+                        }
+                    }
+                    at += run as u64;
+                }
+            }
             Layout::Blocks { block, msb_first } => {
                 let (g0, g1) = (lo / block, (hi - 1) / block);
                 let group = block * channels as u64;
@@ -542,6 +747,16 @@ pub mod testing {
 
     /// A DSDIFF of the stream, with `DIIN`'s title and artist.
     pub fn dff(stream: &[Vec<bool>], title: &str, artist: &str) -> Vec<u8> {
+        dff_of(stream, title, artist, None)
+    }
+
+    /// A DSDIFF of the stream as DST, each frame stored plainly (a frame
+    /// may be: a zero byte, then its bytes), with its `DSTI` index or not.
+    pub fn dff_dst(stream: &[Vec<bool>], indexed: bool) -> Vec<u8> {
+        dff_of(stream, "", "", Some(indexed))
+    }
+
+    fn dff_of(stream: &[Vec<bool>], title: &str, artist: &str, dst: Option<bool>) -> Vec<u8> {
         let chunk = |id: &[u8], content: &[u8]| {
             let mut out = id.to_vec();
             out.extend_from_slice(&(content.len() as u64).to_be_bytes());
@@ -559,7 +774,10 @@ pub mod testing {
             chnl.extend_from_slice(if c == 0 { b"SLFT" } else { b"SRGT" });
         }
         prop.extend(chunk(b"CHNL", &chnl));
-        prop.extend(chunk(b"CMPR", b"DSD \x0enot compressed\x00"));
+        prop.extend(chunk(b"CMPR", match dst {
+            None => b"DSD \x0enot compressed\x00",
+            Some(_) => b"DST \x0bDST Encoded",
+        }));
         let per: Vec<Vec<u8>> = stream.iter().map(|s| bytes(s, true)).collect();
         let mut data = Vec::new();
         for i in 0..per[0].len() {
@@ -577,7 +795,31 @@ pub mod testing {
         let mut form = b"DSD ".to_vec();
         form.extend(chunk(b"FVER", &[1, 5, 0, 0]));
         form.extend(chunk(b"PROP", &prop));
-        form.extend(chunk(b"DSD ", &data));
+        match dst {
+            None => form.extend(chunk(b"DSD ", &data)),
+            Some(indexed) => {
+                let per_frame = 2_822_400 / 75 / 8 * channels;
+                let frames = data.len().div_ceil(per_frame);
+                // The DST chunk's content in the file: after FRM8's 12
+                // bytes, the form so far and its own 12.
+                let start = 12 + form.len() + 12;
+                let mut frte = (frames as u32).to_be_bytes().to_vec();
+                frte.extend_from_slice(&75u16.to_be_bytes());
+                let mut body = chunk(b"FRTE", &frte);
+                let mut index = Vec::new();
+                for f in data.chunks(per_frame) {
+                    let mut frame = vec![0u8];
+                    frame.extend_from_slice(f);
+                    index.extend_from_slice(&((start + body.len() + 12) as u64).to_be_bytes());
+                    index.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+                    body.extend(chunk(b"DSTF", &frame));
+                }
+                form.extend(chunk(b"DST ", &body));
+                if indexed {
+                    form.extend(chunk(b"DSTI", &index));
+                }
+            }
+        }
         form.extend(chunk(b"DIIN", &diin));
         chunk(b"FRM8", &form)
     }
@@ -752,7 +994,7 @@ mod tests {
         let info = super::info(&dsf).unwrap();
         assert_eq!((info.rate, info.channels, info.samples), (2_822_400, 1, 282_240));
         assert_eq!(tag(&dsf, &info).unwrap(), Some(id3));
-        // Not DSD, and DSD compressed: refused.
+        // Not DSD, and DST without its frames: refused.
         let junk = dir.join("junk.dsf");
         std::fs::write(&junk, b"RIFF not a DSD file at all").unwrap();
         assert_eq!(super::info(&junk).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
@@ -763,6 +1005,36 @@ mod tests {
         bytes[at..at + 4].copy_from_slice(b"DST ");
         std::fs::write(&dst, bytes).unwrap();
         assert!(Dsd::open(&dst).err().unwrap().contains("DST"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A DSDIFF of DST, by its index and without one (its frames found by
+    /// their chunks), decodes as the plain DSDIFF of the same stream, and
+    /// seeks so too.
+    #[test]
+    fn dst_frames_decode_as_the_plain_stream() {
+        let dir = temp_dir("dst");
+        // 30 frames of 1/75 s.
+        let stream = testing::stream(&[1000.0, 3000.0], 0.4, 0.4);
+        let plain = dir.join("plain.dff");
+        std::fs::write(&plain, testing::dff(&stream, "", "")).unwrap();
+        let mut whole = Dsd::open(&plain).unwrap();
+        let expected = all(&mut whole);
+        for indexed in [true, false] {
+            let path = dir.join(format!("dst_{indexed}.dff"));
+            std::fs::write(&path, testing::dff_dst(&stream, indexed)).unwrap();
+            let info = super::info(&path).unwrap();
+            assert!(info.is_dst());
+            assert_eq!((info.samples, info.duration_ms()), (stream[0].len() as u64, 400));
+            let mut dst = Dsd::open(&path).unwrap();
+            assert_eq!(dst.dst.as_ref().unwrap().frames.len(), 30);
+            assert_eq!((dst.rate, dst.frames), (whole.rate, whole.frames));
+            assert!(all(&mut dst) == expected, "indexed: {indexed}");
+            for frame in [0u64, 1175, 1176, 20_000] {
+                dst.seek(frame).unwrap();
+                assert!(all(&mut dst)[..] == expected[frame as usize * 2..], "from {frame}");
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
