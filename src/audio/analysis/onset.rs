@@ -1,15 +1,16 @@
-//! Attacks in the levels of the spectrum's bands (`spectrum::levels`):
-//! `Attack`, a level rising over its running means, which the scenes' own
-//! detectors (the lightning's, the waves') and the scenes' tests use, and
-//! `Onsets` (tests: the notes the scenes' tests feed them); the bass and the
-//! level shown (`bass_and_level`). The beat and the notes the analysis
-//! gives the scenes are the flux's (`flux`).
+//! The bass and the level shown (`bass_and_level`), and for the scenes'
+//! tests, which feed levels, what the analysis found in levels before the
+//! flux (`flux`) took over the beat and the notes: `Attack`, a level rising
+//! over its running means, and `Onsets`, an `Attack` a band.
 
 /// A transient must stand out both from the last few frames and from
 /// the surrounding passage. The levels cover 60 dB, so a rise of
 /// 0.07 is 4.2 dB, even on a quiet track.
+#[cfg(test)]
 const FAST_S: f32 = 0.04;
+#[cfg(test)]
 const SLOW_S: f32 = 0.24;
+#[cfg(test)]
 const GAP_S: f32 = 0.12;
 /// A beat's kick fades to nothing in this long.
 pub const KICK_S: f32 = 0.3;
@@ -18,6 +19,7 @@ pub const FALL_S: f32 = 0.3;
 
 /// Two exponential averages of a logarithmic level. The fast one
 /// rejects gradual swells, the slow one rejects a brief dip and return.
+#[cfg(test)]
 #[derive(Default)]
 pub struct Attack {
     fast: f32,
@@ -25,6 +27,7 @@ pub struct Attack {
     wait: f32,
 }
 
+#[cfg(test)]
 impl Attack {
     /// Means already at `level`: it is no attack.
     pub fn at(level: f32) -> Self {

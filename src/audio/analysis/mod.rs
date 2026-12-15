@@ -123,6 +123,12 @@ impl Pulse {
         (self.last - self.since / decay).max(0.0)
     }
 
+    /// The seconds heard since the last beat: with `struck`, how long
+    /// before the end of the sound heard it was (the waveform's column).
+    pub fn since(&self) -> f32 {
+        self.since
+    }
+
     /// A beat of `strength` struck now (for a scene's tests).
     #[cfg(test)]
     pub fn beat(strength: f32) -> Pulse {

@@ -4,8 +4,9 @@
 //! of their own colours, the bass at the back, the middle and the treble
 //! in front, each as high as its band's peak in the column (the bands
 //! split by two-pole filters as the samples come), over a faint outline of
-//! the whole sound's peak. A column where the bass jumps (a kick) lights
-//! up, the light fading over the columns after it; the oldest columns fade
+//! the whole sound's peak. The column a beat is heard in (the analysis's
+//! beat, `Pulse::struck`: the flux's kick) lights up, the light fading
+//! over the columns after it; the oldest columns fade
 //! out on the left, and the newest moves in smoothly as its frames come.
 //! Scaled to the loudest column in sight (at most `GAIN` times), so a
 //! quiet track fills the display too. Paused, it stands; stopped, silence
@@ -15,7 +16,6 @@ use std::collections::VecDeque;
 
 use egui::{Color32, Mesh, Painter, Rect, Stroke, pos2};
 
-use crate::audio::analysis::onset::Attack;
 use crate::palette;
 use super::draw::columns;
 use super::scene::{Scene, Sound};
@@ -67,7 +67,6 @@ pub struct Waveform {
     /// The filters' one-pole low-passes: the bass's two; the middle's two
     /// taken away (a high-pass each) and two; the treble's two taken away.
     poles: [f32; 8],
-    attack: Attack,
     /// The share of the next column gathered (or of silence owed).
     part: f32,
     idle: f32,
@@ -76,8 +75,10 @@ pub struct Waveform {
 impl Waveform {
     /// Moves on with the `new` samples heard at a rate (`None`: nothing
     /// is heard: silence rolls in by the clock, `dt` seconds, while
-    /// anything shows, then it goes), keeping `cap` columns.
-    pub fn feed(&mut self, heard: Option<(&[f32], u32)>, dt: f32, cap: usize) {
+    /// anything shows, then it goes), keeping `cap` columns; `beat`: a
+    /// beat heard since the frame before, its strength and how many seconds
+    /// before the last sample.
+    pub fn feed(&mut self, heard: Option<(&[f32], u32)>, dt: f32, cap: usize, beat: Option<(f32, f32)>) {
         match heard {
             Some((new, rate)) => {
                 self.idle = 0.0;
@@ -119,11 +120,13 @@ impl Waveform {
                     }
                 }
                 self.part = self.frames as f32 / per as f32;
+                if let Some((strength, before)) = beat {
+                    self.strike(strength, (before * rate as f32) as usize, per);
+                }
             }
             None => {
                 // A partial column and the filters' tails must not put
                 // a kick from the previous track into the next one.
-                self.attack = Attack::default();
                 self.gathering = Column::default();
                 self.frames = 0;
                 self.poles.fill(0.0);
@@ -145,7 +148,23 @@ impl Waveform {
         }
     }
 
-    /// The column gathered is done: its RMS, whether the bass kicked.
+    /// Lights the column `back` samples before the last with a beat of
+    /// `strength` (columns of `per` samples).
+    fn strike(&mut self, strength: f32, back: usize, per: usize) {
+        let column = if back < self.frames {
+            Some(&mut self.gathering)
+        } else {
+            // Columns back from the newest closed.
+            let ago = (back - self.frames) / per;
+            let n = self.columns.len();
+            n.checked_sub(ago + 1).and_then(|k| self.columns.get_mut(k))
+        };
+        if let Some(c) = column {
+            c.kick = c.kick.max(strength);
+        }
+    }
+
+    /// The column gathered is done: its RMS.
     fn close(&mut self) {
         let mut c = std::mem::take(&mut self.gathering);
         c.rms = (c.rms / self.frames.max(1) as f32).sqrt().min(1.0);
@@ -153,10 +172,6 @@ impl Waveform {
         for b in &mut c.bands {
             *b = b.min(1.0);
         }
-        // Measure the attack in dB over a 60 dB range, as the scenes
-        // do. The waveform itself keeps the original linear peaks.
-        let bass = 1.0 + c.bands[0].max(0.001).log10() / 3.0;
-        c.kick = self.attack.feed(bass, COLUMN_S, 0.3, 0.06).unwrap_or(0.0);
         self.columns.push_back(c);
         self.frames = 0;
     }
@@ -273,7 +288,8 @@ impl Waveform {
 
 impl Scene for Waveform {
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
-        self.feed(sound.fresh(), sound.clock.dt, columns(size.x, PITCH));
+        let p = sound.pulse();
+        self.feed(sound.fresh(), sound.clock.dt, columns(size.x, PITCH), p.struck.map(|s| (s, p.since())));
     }
 
     fn paint(&mut self, painter: &Painter, rect: Rect) {
@@ -300,52 +316,82 @@ mod tests {
     fn the_bands_take_their_tones() {
         for (hz, band) in [(60.0, 0), (800.0, 1), (8000.0, 2)] {
             let mut w = Waveform::default();
-            w.feed(Some((&tone(hz, 0.5, 48_000), 48_000)), 0.0, 1000);
+            w.feed(Some((&tone(hz, 0.5, 48_000), 48_000)), 0.0, 1000, None);
             let c = w.columns[w.columns.len() - 1];
             let loudest = (0..3).max_by(|&a, &b| c.bands[a].total_cmp(&c.bands[b])).unwrap();
             assert_eq!(loudest, band, "{hz} Hz: {:?}", c.bands);
         }
     }
 
+    /// A beat lights the column it was heard in: 50 ms before the end, two
+    /// columns back from the last; the column still gathering when it is
+    /// heard just now, which keeps it when done.
     #[test]
-    fn a_kick_lights_its_column() {
+    fn a_beat_lights_the_column_it_is_heard_in() {
         let mut w = Waveform::default();
-        // Quiet treble, then a bass thump.
-        w.feed(Some((&tone(6000.0, 0.1, 24_000), 48_000)), 0.0, 1000);
+        w.feed(Some((&tone(60.0, 0.5, 4800), 48_000)), 0.0, 1000, Some((0.8, 0.05)));
+        let kicks: Vec<f32> = w.columns.iter().map(|c| c.kick).collect();
+        assert_eq!(kicks, [0.0, 0.0, 0.8, 0.0, 0.0]);
+        w.feed(Some((&tone(60.0, 0.5, 100), 48_000)), 0.0, 1000, Some((0.6, 0.0)));
+        w.feed(Some((&tone(60.0, 0.5, 960), 48_000)), 0.0, 1000, None);
+        assert_eq!(w.columns.len(), 6);
+        assert_eq!(w.columns[5].kick, 0.6);
+        assert_eq!(w.gathering.kick, 0.0);
+        // Older than every column: none lit.
+        let mut w = Waveform::default();
+        w.feed(Some((&tone(60.0, 0.5, 960), 48_000)), 0.0, 1000, Some((0.8, 0.5)));
         assert!(w.columns.iter().all(|c| c.kick == 0.0));
-        w.feed(Some((&tone(60.0, 0.8, 4800), 48_000)), 0.0, 1000);
-        assert!(w.columns.iter().rev().take(5).any(|c| c.kick >= 0.5));
     }
-
+    /// Played through the analysis, looking ahead as the visualizer does,
+    /// the made-up music's kicks (every 0.48 s) light their own columns.
     #[test]
-    fn a_quiet_bass_note_only_lights_its_attack() {
-        let mut w = Waveform::default();
-        w.feed(Some((&[0.0; 4800], 48_000)), 0.0, 1000);
-        w.feed(Some((&tone(60.0, 0.025, 48_000), 48_000)), 0.0, 1000);
-        assert!(w.columns[5].kick > 0.0);
-        assert_eq!(w.columns.iter().filter(|c| c.kick > 0.0).count(), 1);
+    fn the_analysis_beats_light_the_kicks_columns() {
+        use crate::audio::analysis::music::music;
+        use crate::audio::analysis::{AHEAD_S, Analysis, FETCH, Needs};
+        use crate::audio::vis::Heard;
+        let sound: Vec<f32> = (0..48_000 * 6).map(music).collect();
+        let ahead = (AHEAD_S * 48_000.0) as usize;
+        let (mut a, mut w) = (Analysis::new(), Waveform::default());
+        let step = 800;
+        let mut last = FETCH;
+        for end in (FETCH..sound.len() - ahead).step_by(step) {
+            let heard = Heard { rate: 48_000, end: end as u64 };
+            a.feed_ahead(Some((&sound[end - FETCH..end + ahead], heard)), ahead, step as f32 / 48_000.0, Needs::default());
+            let p = a.pulse();
+            w.feed(Some((&sound[last..end], 48_000)), 0.0, 1000, p.struck.map(|s| (s, p.since())));
+            last = end;
+        }
+        // The columns start at `FETCH`, a kick at a multiple of 0.48 s: in
+        let lit: Vec<f32> = w.columns.iter().enumerate().filter(|(_, c)| c.kick > 0.0).map(|(i, _)| FETCH as f32 / 48_000.0 + i as f32 * COLUMN_S).collect();
+        // its column or the one before (the beat struck within 20 ms of
+        // it), past the first, which teaches the beat's gain.
+        assert!(lit.len() >= 10, "{lit:?}");
+        for t in lit.iter().filter(|&&t| t > 0.5) {
+            let into = (0.48 - t.rem_euclid(0.48)).rem_euclid(0.48);
+            assert!(into < 2.0 * COLUMN_S + 0.001, "{t}: {into}");
+        }
     }
 
     #[test]
     fn stopping_discards_a_partial_kick() {
         let mut w = Waveform::default();
-        w.feed(Some((&tone(60.0, 0.8, 480), 48_000)), 0.0, 1000);
-        w.feed(None, 0.02, 1000);
-        w.feed(Some((&[0.0; 960], 48_000)), 0.0, 1000);
+        w.feed(Some((&tone(60.0, 0.8, 480), 48_000)), 0.0, 1000, None);
+        w.feed(None, 0.02, 1000, None);
+        w.feed(Some((&[0.0; 960], 48_000)), 0.0, 1000, None);
         assert_eq!(w.columns[0], Column::default());
     }
 
     #[test]
     fn stopped_it_rolls_silence_then_goes() {
         let mut w = Waveform::default();
-        w.feed(Some((&tone(440.0, 0.5, 9600), 48_000)), 0.0, 100);
+        w.feed(Some((&tone(440.0, 0.5, 9600), 48_000)), 0.0, 100, None);
         assert_eq!(w.columns.len(), 10);
         // Nothing heard: silence rolls in, the sound rolls out.
         for _ in 0..60 {
-            w.feed(None, 0.05, 100);
+            w.feed(None, 0.05, 100, None);
         }
         assert!(w.columns.iter().all(|c| c.peak == 0.0));
-        w.feed(None, 0.05, 100);
+        w.feed(None, 0.05, 100, None);
         assert!(!w.active());
     }
 }
