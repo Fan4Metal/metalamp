@@ -11,6 +11,8 @@ use crate::audio::analysis::spectrum::{self as analysis, Fft};
 pub use crate::audio::analysis::spectrum::N;
 use crate::palette;
 use super::draw::{glow, ribbon};
+use super::scene::{Scene, Sound};
+use crate::settings::Visual;
 
 /// A bar falls the whole height in this many seconds.
 const FALL_S: f32 = 0.45;
@@ -397,6 +399,58 @@ fn bar(
         mesh.colored_vertex(pos2(x0, ya), ca);
         mesh.add_triangle(i, i + 1, i + 2);
         mesh.add_triangle(i, i + 2, i + 3);
+    }
+}
+
+/// The spectrum as a scene: the analyzer's bars (`Visual::Spectrum`), LEDs,
+/// curve, or the left and right channels about the middle line
+/// (`Visual::Mirror`, stereo).
+pub struct Spectrum {
+    analyzer: Analyzer,
+    visual: Visual,
+}
+
+impl Spectrum {
+    pub fn new(visual: Visual) -> Spectrum {
+        Spectrum {
+            analyzer: Analyzer::new(),
+            visual,
+        }
+    }
+}
+
+impl Scene for Spectrum {
+    fn stereo(&self) -> bool {
+        self.visual == Visual::Mirror
+    }
+
+    fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        let pitch = match self.visual {
+            Visual::Led => LED_PITCH,
+            Visual::Curve => CURVE_PITCH,
+            _ => BAR_PITCH,
+        };
+        let bands = Analyzer::bands_for(size.x, pitch);
+        if self.visual == Visual::Mirror {
+            let (mid, side) = sound.last(N).unzip();
+            let (rate, elapsed) = (sound.clock.rate, sound.clock.elapsed());
+            self.analyzer.feed_mirror(mid, side.flatten(), rate, bands, elapsed);
+        } else {
+            self.analyzer.feed(sound.levels(bands), bands);
+        }
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        match self.visual {
+            Visual::Led => self.analyzer.paint_led(painter, rect),
+            Visual::Curve => self.analyzer.paint_curve(painter, rect),
+            Visual::Mirror => self.analyzer.paint_mirror(painter, rect),
+            _ => self.analyzer.paint(painter, rect),
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.analyzer.active()
     }
 }
 

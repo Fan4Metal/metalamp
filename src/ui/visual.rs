@@ -1,122 +1,32 @@
 //! The player bar's display: one of the visualizations (`Visual`, a
 //! setting), chosen by the right button on it, the next one by a click.
-//! All of them are fed the samples heard at this moment (`audio::vis::Tap`,
-//! mid and, for stereo displays, side): the spectrum analyzer (`spectrum`)
-//! as bars, LEDs, a curve or left and right about the middle line; ridges
-//! (the analyzer's levels across the display every
-//! 50 ms, the newest line in front at the bottom and the older ones
-//! behind it, higher, narrower and fainter, each hiding what is behind
-//! it, as the cover of "Unknown Pleasures"); a waveform rolling from the
-//! right as DJ software draws a track (`waveform`: the bass, the middle
-//! and the treble as layers of their own colours), an oscilloscope (`scope`:
-//! 25 ms of the wave as a tube's trace with an afterglow, held still on a
-//! tone), a spectrogram (the analyzer's bands as a column of colours
-//! every 20 ms, the loud ones bright, rolling left out of the live
-//! spectrum drawn as bars on the right; brighter on the beats), three
-//! scenes: a
-//! synthwave flight (`synthwave`) and lightning striking on the beats
-//! (`lightning`) of the analyzer's levels, a vortex of the waves heard
-//! (`vortex`, a picture with feedback as MilkDrop's), strata (`strata`:
-//! a string per band held at a nut on the left, the levels running right
-//! along them as vibrating swells, plucked by the beats), and
-//! the notes (`notes`): the twelve pitch classes as trails (a chromagram)
-//! or a piano's keys lit by their notes with a bar over each. The
-//! waveform, the ridges, the strata and the spectrogram count the frames
-//! heard since the frame before (the tap's `end`), so they roll with the
-//! sound, whatever the frame rate; paused, they stand; stopped, they roll
-//! silence until they are empty. None ("No visualization"), the display shows the app icon
-//! and the name, and the app repaints only as the time needs; switched
-//! off in the settings, nothing is painted (`player_bar::visual_display`).
+//! `Visualizer` hands the samples heard at this moment (`audio::vis::Tap`:
+//! mid and, for a stereo scene, side) to the analysis (`audio::analysis`),
+//! then both to the scene shown (`scene::Scene`, made by `scene_for`),
+//! which paints itself. Paused, the scenes stand; stopped, they fade or
+//! roll silence out. "No visualization" (`logo`) shows the app icon and
+//! the name; switched off in the settings, nothing is painted
+//! (`player_bar::visual_display`).
 
-use std::collections::VecDeque;
 use std::time::Instant;
 
-use egui::epaint::PathStroke;
-use egui::{
-    Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureOptions,
-    Vec2, pos2,
-};
+use egui::{Painter, Rect, Vec2};
 
-use crate::audio::vis::Heard;
-use crate::palette;
-use crate::settings::Visual;
-use crate::ui::scene::{Roll, Scene, Sound, scene_for};
-use crate::audio::analysis::{Analysis, Needs};
+use crate::audio::analysis::Analysis;
 pub use crate::audio::analysis::FETCH;
-use super::draw::{columns, level_at, smoothed};
-use crate::ui::spectrum::{self, Analyzer};
+use crate::audio::vis::Heard;
+use crate::settings::Visual;
+use crate::ui::scene::{Scene, Sound, scene_for};
+use crate::ui::spectrum;
 
-/// The time of a column of the spectrogram, and its width in points.
-const COLUMN_S: f32 = 0.02;
-const GRAM_PITCH: f32 = 2.0;
-/// The spectrogram's colours: a level's place among the ground, the
-/// analyzer's foot, its top and its peaks.
-const GRAM_STOPS: [f32; 4] = [0.0, 0.4, 0.75, 1.0];
-const GRAM_CONTRAST: f32 = 1.62;
-/// The spectrogram's live spectrum on the right (the bands now, as bars
-/// from the history's edge, which it flows out of): its share of the
-/// width (within `GRAM_EMITTER`), rows a bar (one of them a gap), the
-/// bars falling the whole way in `GRAM_FALL_S`, their peaks held
-/// `GRAM_HOLD_S` and falling in `GRAM_PEAK_FALL_S`.
-const GRAM_EMITTER_SHARE: f32 = 0.09;
-const GRAM_EMITTER: [f32; 2] = [20.0, 64.0];
-const GRAM_BAR: usize = 3;
-const GRAM_FALL_S: f32 = 0.5;
-const GRAM_HOLD_S: f32 = 0.4;
-const GRAM_PEAK_FALL_S: f32 = 0.9;
-/// A beat (`Analysis::kick_at`) brightens the columns written while its
-/// kick lasts by this share, and lights the live spectrum.
-const GRAM_KICK: f32 = 0.25;
-/// The share of the history's width on the left over which it fades.
-const GRAM_FADE: f32 = 0.2;
-/// The ridges: a line every `RIDGE_S`, points across every `RIDGE_PITCH`,
-/// a line every `RIDGE_SPACING` points of height; the front line's height
-/// as a share of the display's, the levels raised to `RIDGE_POWER` (music
-/// fills the upper half of the analyzer's range), the share of the width
-/// at each end that slopes down to the base line, and how much narrower,
-/// lower and fainter the line furthest back is.
-const RIDGE_S: f32 = 0.05;
-const RIDGE_PITCH: f32 = 4.0;
-const RIDGE_SPACING: f32 = 4.5;
-const RIDGE_HEIGHT: f32 = 0.5;
-const RIDGE_POWER: f32 = 2.0;
-const RIDGE_EDGE: f32 = 0.12;
-const RIDGE_NARROWER: f32 = 0.3;
-const RIDGE_LOWER: f32 = 0.35;
-const RIDGE_FAINTER: f32 = 0.75;
 pub struct Visualizer {
     /// The analysis of the sound heard, which every scene reads; it goes
     /// on when another visualization is chosen.
     analysis: Analysis,
-    /// The scene shown, for the visualizations that are scenes
-    /// (`scene_for`); the others are drawn here.
-    scene: Option<Box<dyn Scene>>,
-    analyzer: Analyzer,
-    /// The ridges' lines, oldest first: the levels across, the lowest
-    /// band first.
-    ridges: VecDeque<Vec<f32>>,
-    /// The ridges' line heard now (the front one, not kept yet), and the
-    /// share of the way the lines have moved on to their next places.
-    ridge_live: Vec<f32>,
-    ridge_moved: f32,
-    /// Columns (or lines) owed to the history shown.
-    roll: Roll,
-    /// The spectrogram's columns, oldest first: the bands' levels, the
-    /// lowest band first.
-    gram: VecDeque<Vec<f32>>,
-    gram_texture: Option<egui::TextureHandle>,
-    /// What the texture shows: changed columns, colours or width make it
-    /// anew.
-    gram_drawn: Option<(u64, palette::VisualPalette, Color32, usize)>,
-    gram_count: u64,
-    /// The spectrogram's live spectrum and the live peaks (level, time
-    /// left held).
-    gram_live: Vec<f32>,
-    gram_peaks: Vec<(f32, f32)>,
+    /// The scene shown (`scene_for`).
+    scene: Box<dyn Scene>,
     last: Instant,
     shown: Visual,
-    /// The app icon shown while off.
-    icon: Option<egui::TextureHandle>,
 }
 
 impl Default for Visualizer {
@@ -130,29 +40,17 @@ impl Visualizer {
         Visualizer {
             analysis: Analysis::new(),
             scene: scene_for(Visual::default()),
-            analyzer: Analyzer::new(),
-            ridges: VecDeque::new(),
-            ridge_live: Vec::new(),
-            ridge_moved: 0.0,
-            roll: Roll::default(),
-            gram: VecDeque::new(),
-            gram_texture: None,
-            gram_drawn: None,
-            gram_count: 0,
-            gram_live: Vec::new(),
-            gram_peaks: Vec::new(),
             last: Instant::now(),
             shown: Visual::default(),
-            icon: None,
         }
     }
 
     /// Moves `visual` on with the `FETCH` frames heard now (`None`:
-    /// nothing is heard) and, for the stereo displays, their side,
-    /// for a display of `size` (`None`: none shown). The analysis
-    /// (`Analysis::feed`) moves on first; each scene takes from it the
-    /// levels of its bands, the beat (`Pulse`, set as its `beat` before its
-    /// feed) and the notes started in its bands (`starts`).
+    /// nothing is heard) and, for a stereo scene, their side, for a
+    /// display of `size` (`None`: none shown). The analysis
+    /// (`Analysis::feed`) moves on first, working out what the scene
+    /// asks for (`Scene::needs`); the scene hears the frames and the
+    /// analysis (`Sound`).
     pub fn feed(
         &mut self,
         visual: Visual,
@@ -169,552 +67,59 @@ impl Visualizer {
             self.analysis.skip(heard.map(|(_, h)| h), dt);
             return;
         };
-        let needs = match &self.scene {
-            Some(scene) => scene.needs(size),
-            None => Needs::default(),
+        self.analysis.feed(heard, dt, self.scene.needs(size));
+        let stereo = self.scene.stereo();
+        let sound = Sound {
+            clock: self.analysis.clock(),
+            heard,
+            side: side.filter(|d| stereo && heard.is_some_and(|(s, _)| d.len() == s.len())),
+            analysis: &self.analysis,
         };
-        self.analysis.feed(heard, dt, needs);
-        if let Some(scene) = &mut self.scene {
-            let wants_side = scene.stereo();
-            let sound = Sound {
-                clock: self.analysis.clock(),
-                heard,
-                side: side.filter(|d| {
-                    wants_side && heard.is_some_and(|(s, _)| d.len() == s.len())
-                }),
-                analysis: &self.analysis,
-            };
-            scene.hear(&sound, size);
-            return;
-        }
-        let clock = self.analysis.clock();
-        let (new, rate, dt_heard, elapsed) = (clock.new, clock.rate, clock.dt_heard, clock.elapsed());
-        match visual {
-            Visual::Mirror => {
-                let mid = heard.map(|(s, _)| &s[s.len() - spectrum::N..]);
-                let side = side.filter(|d| heard.is_some_and(|(s, _)| d.len() == s.len()))
-                    .map(|d| &d[d.len() - spectrum::N..]);
-                let bands = Analyzer::bands_for(size.x, spectrum::BAR_PITCH);
-                self.analyzer.feed_mirror(mid, side, rate, bands, elapsed);
-            }
-            Visual::Spectrum | Visual::Led | Visual::Curve => {
-                let bands = match visual {
-                    Visual::Led => Analyzer::bands_for(size.x, spectrum::LED_PITCH),
-                    Visual::Curve => Analyzer::bands_for(size.x, spectrum::CURVE_PITCH),
-                    _ => Analyzer::bands_for(size.x, spectrum::BAR_PITCH),
-                };
-                self.analyzer.feed(heard.map(|_| self.analysis.levels(bands)), bands);
-            }
-            Visual::Ridges => {
-                let cap = ridge_lines(size.y);
-                let points = ((size.x / RIDGE_PITCH) as usize).clamp(24, 160);
-                if self.ridges.front().is_some_and(|l| l.len() != points) {
-                    self.ridges.clear();
-                }
-                let shown = self.ridges.iter().any(|l| l.iter().any(|&v| v > 0.0));
-                // The line heard now, every frame: the front one, coming
-                // up into its place until it is kept.
-                let line = match heard {
-                    Some(_) => smoothed(&self.analysis.levels(points)),
-                    None => vec![0.0; points],
-                };
-                match self.roll.due(rate, new, RIDGE_S, dt, shown) {
-                    Some(due) => {
-                        for _ in 0..due.min(cap) {
-                            self.ridges.push_back(line.clone());
-                        }
-                        while self.ridges.len() > cap {
-                            self.ridges.pop_front();
-                        }
-                        // How far the lines have moved on to their next
-                        // places.
-                        self.ridge_moved = self.roll.part(rate > 0);
-                        self.ridge_live = line;
-                    }
-                    None => {
-                        self.ridges.clear();
-                        self.ridge_live.clear();
-                        self.ridge_moved = 0.0;
-                    }
-                }
-            }
-            Visual::Spectrogram => {
-                let cap = columns(size.x - gram_emitter(size.x), GRAM_PITCH);
-                let rows = (size.y.round() as usize).clamp(16, 256);
-                if self.gram.front().is_some_and(|c| c.len() != rows) {
-                    self.gram.clear();
-                }
-                // Nothing new heard (paused, or a frame between two steps
-                // of the device's clock): all stands. The frame's time is
-                // kept by the analysis and taken by the next one that hears
-                // something (`dt_heard`), so the live spectrum falls and
-                // its peaks hold as long at any frame rate.
-                if heard.is_some() && new == 0 && self.gram_live.len() == rows {
-                    return;
-                }
-                // The live spectrum falls, then takes the column heard.
-                self.gram_live.resize(rows, 0.0);
-                self.gram_peaks.resize(rows, (0.0, 0.0));
-                for l in &mut self.gram_live {
-                    *l = (*l - dt_heard / GRAM_FALL_S).max(0.0);
-                }
-                let shown = self.gram.iter().any(|c| c.iter().any(|&l| l > 0.0));
-                match self.roll.due(rate, new, COLUMN_S, dt, shown) {
-                    Some(due) => {
-                        // Work backwards from the tap's end to each
-                        // column boundary and feed them in time order.
-                        // Repeating the latest spectrum missed short
-                        // attacks between two display updates.
-                        for back in (0..due.min(cap)).rev() {
-                            let (mut column, kick) = match heard {
-                                Some((s, h)) => {
-                                    let ago = (back as f32 + self.roll.owed) * COLUMN_S * h.rate as f32;
-                                    let end = s.len().saturating_sub(ago.round() as usize).max(spectrum::N);
-                                    let at = h.end - (s.len() - end) as u64;
-                                    (
-                                        self.analyzer.levels(&s[end - spectrum::N..end], h.rate, rows),
-                                        self.analysis.kick_at(at),
-                                    )
-                                }
-                                None => (vec![0.0; rows], 0.0),
-                            };
-                            for (l, &c) in self.gram_live.iter_mut().zip(&column) {
-                                *l = l.max(c);
-                            }
-                            // Written brighter while a kick lasts.
-                            let boost = 1.0 + GRAM_KICK * kick;
-                            for l in &mut column {
-                                *l = (*l * boost).min(1.0);
-                            }
-                            self.gram.push_back(column);
-                            self.gram_count += 1;
-                        }
-                        while self.gram.len() > cap {
-                            self.gram.pop_front();
-                        }
-                    }
-                    None => self.gram.clear(),
-                }
-                for (p, &l) in self.gram_peaks.iter_mut().zip(&self.gram_live) {
-                    if l >= p.0 {
-                        *p = (l, GRAM_HOLD_S);
-                    } else if p.1 > 0.0 {
-                        p.1 -= dt_heard;
-                    } else {
-                        p.0 = (p.0 - dt_heard / GRAM_PEAK_FALL_S).max(0.0);
-                    }
-                }
-            }
-            Visual::Off => {}
-            // The scenes (`scene_for`).
-            _ => {}
-        }
+        self.scene.hear(&sound, size);
     }
 
     /// Whether the scene of `visual` wants the side of the samples heard
     /// (`Sound::side`), which the app then asks the tap for.
     pub fn wants_stereo(&mut self, visual: Visual) -> bool {
         self.switch(visual);
-        match visual {
-            Visual::Mirror => true,
-            _ => self.scene.as_ref().is_some_and(|s| s.stereo()),
-        }
+        self.scene.stereo()
     }
 
     /// Shows `visual`: another one than shown starts anew, the last one's
     /// state gone; the analysis goes on.
     fn switch(&mut self, visual: Visual) {
         if visual != self.shown {
-            *self = Visualizer {
-                analysis: std::mem::take(&mut self.analysis),
-                scene: scene_for(visual),
-                gram_texture: self.gram_texture.take(),
-                icon: self.icon.take(),
-                shown: visual,
-                last: self.last,
-                ..Visualizer::new()
-            };
+            self.scene = scene_for(visual);
+            self.shown = visual;
         }
     }
 
     /// The scene shown, if it is a `T` (tests look into it).
     #[cfg(test)]
     fn scene_as<T: Scene>(&mut self) -> Option<&mut T> {
-        let scene: &mut dyn std::any::Any = &mut **self.scene.as_mut()?;
+        let scene: &mut dyn std::any::Any = &mut *self.scene;
         scene.downcast_mut()
     }
 
     /// Something still shows: keep repainting.
     pub fn active(&self) -> bool {
-        if let Some(scene) = &self.scene {
-            return scene.active();
-        }
-        match self.shown {
-            Visual::Spectrum | Visual::Led | Visual::Curve | Visual::Mirror => {
-                self.analyzer.active()
-            }
-            Visual::Ridges => !self.ridges.is_empty(),
-            Visual::Spectrogram => {
-                !self.gram.is_empty() || self.gram_live.iter().any(|&l| l > 0.0)
-            }
-            Visual::Off => false,
-            _ => false,
-        }
+        self.scene.active()
     }
 
     /// Paints the visualization in `rect`.
     pub fn paint(&mut self, painter: &Painter, rect: Rect) {
-        if let Some(scene) = &mut self.scene {
-            scene.paint(painter, rect);
-            return;
-        }
-        match self.shown {
-            Visual::Spectrum => self.analyzer.paint(painter, rect),
-            Visual::Led => self.analyzer.paint_led(painter, rect),
-            Visual::Curve => self.analyzer.paint_curve(painter, rect),
-            Visual::Mirror => self.analyzer.paint_mirror(painter, rect),
-            Visual::Ridges => self.paint_ridges(painter, rect),
-            Visual::Spectrogram => self.paint_gram(painter, rect),
-            Visual::Off => self.paint_logo(painter, rect),
-            _ => {}
-        }
+        self.scene.paint(painter, rect);
     }
-
-    /// The ridges, the oldest line first: each fills the room down to its
-    /// base line with the display's ground, hiding the lines behind it,
-    /// then draws its line.
-    fn paint_ridges(&self, painter: &Painter, rect: Rect) {
-        let Some(points) = self.ridges.back().map(Vec::len) else {
-            return;
-        };
-        if points < 2 {
-            return;
-        }
-        let lines = ridge_lines(rect.height());
-        let n = self.ridges.len();
-        let height = rect.height() * RIDGE_HEIGHT;
-        let spacing = (rect.height() - height - 2.0) / (lines - 1).max(1) as f32;
-        let ground = palette::list_bg();
-        let colours = palette::visual_for(Visual::Ridges);
-        let cx = rect.center().x;
-        let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-        // Each line a share of the way on to its next place, so they glide
-        // up between the lines kept; in front the line heard now, coming
-        // up from under the bottom into the front place.
-        let moved = self.ridge_moved;
-        let live = Some(&self.ridge_live).filter(|l| l.len() == points);
-        let all = self
-            .ridges
-            .iter()
-            .enumerate()
-            .map(|(i, line)| ((n - 1 - i) as f32 + moved, line))
-            .chain(live.map(|line| (moved - 1.0, line)));
-        let mut previous: Option<&Vec<f32>> = None;
-        for (age, line) in all {
-            let depth = (age / (lines - 1).max(1) as f32).clamp(0.0, 1.0);
-            let base = rect.bottom() - 1.0 - spacing * age;
-            let width = rect.width() * (1.0 - RIDGE_NARROWER * depth);
-            let tall = height * (1.0 - RIDGE_LOWER * depth);
-            // The oldest fades as it goes.
-            let leaving = (lines as f32 - age).clamp(0.0, 1.0);
-            let shown: Vec<Pos2> = line
-                .iter()
-                .enumerate()
-                .map(|(j, &level)| {
-                    let u = j as f32 / (points - 1) as f32;
-                    let edge = (u.min(1.0 - u) / RIDGE_EDGE).min(1.0);
-                    let taper = edge * edge * (3.0 - 2.0 * edge);
-                    let h = level.clamp(0.0, 1.0).powf(RIDGE_POWER) * taper;
-                    pos2(cx + (u - 0.5) * width, base - tall * h)
-                })
-                .collect();
-            let mut mesh = Mesh::default();
-            for w in shown.windows(2) {
-                let (a, b) = (w[0], w[1]);
-                let i = mesh.vertices.len() as u32;
-                // A point under the base line: the line behind does not
-                // show through the seam.
-                for p in [a, b, pos2(b.x, base + 1.0), pos2(a.x, base + 1.0)] {
-                    mesh.colored_vertex(p, ground);
-                }
-                mesh.add_triangle(i, i + 1, i + 2);
-                mesh.add_triangle(i, i + 2, i + 3);
-            }
-            painter.add(mesh);
-            let fade = (1.0 - RIDGE_FAINTER * depth) * leaving;
-            let left = cx - width / 2.0;
-            // The attack belongs to this pair of rows, so its highlight
-            // recedes with the peak when newer audio enters the history.
-            let attacks: Vec<f32> = previous.into_iter().flat_map(|older| {
-                line.iter().zip(older).map(|(now, then)| {
-                    ((now - then - 0.035) * 7.0).clamp(0.0, 1.0)
-                })
-            }).collect();
-            previous = Some(line);
-            painter.add(Shape::line(
-                shown,
-                PathStroke::new_uv(1.2, move |_, p| {
-                    let level = ((base - p.y) / tall.max(1.0)).clamp(0.0, 1.0).sqrt();
-                    let place = ((p.x - left) / width).clamp(0.0, 1.0);
-                    let accent = level_at(&attacks, place) * (1.0 - 0.55 * depth);
-                    colours.at(level.max(0.3), place)
-                        .lerp_to_gamma(colours.peak(place), accent)
-                        .gamma_multiply(fade)
-                }),
-            ));
-        }
-    }
-
-    /// Off: the app icon and the name in the middle of the display,
-    /// "AMP" in the accent, over a faint glow of it; the icon alone when
-    /// the name does not fit.
-    fn paint_logo(&mut self, painter: &Painter, rect: Rect) {
-        let side = (rect.height() * 0.62).clamp(16.0, 64.0);
-        let size = (side * 0.52).max(12.0);
-        let mut job = egui::text::LayoutJob::default();
-        let (name, amp) = crate::APP_NAME.split_at(crate::APP_NAME.len() - 3);
-        for (text, colour) in [(name, palette::text_bright()), (amp, palette::accent())] {
-            job.append(
-                text,
-                0.0,
-                egui::TextFormat::simple(egui::FontId::proportional(size), colour),
-            );
-        }
-        let galley = painter.layout_job(job);
-        let gap = side * 0.22;
-        let with_name = side + gap + galley.size().x <= rect.width() - 16.0;
-        let width = if with_name {
-            side + gap + galley.size().x
-        } else {
-            side
-        };
-        let left = rect.center().x - width / 2.0;
-        // The glow: the accent fading out from behind the logo to the
-        // display's ends.
-        let glow = palette::accent().gamma_multiply(0.10);
-        let clear = glow.gamma_multiply(0.0);
-        let mut mesh = Mesh::default();
-        let (cx, half) = (rect.center().x, (width * 0.9).max(rect.height()));
-        for (x0, x1, c0, c1) in [(cx - half, cx, clear, glow), (cx, cx + half, glow, clear)] {
-            let (x0, x1) = (x0.max(rect.left()), x1.min(rect.right()));
-            let i = mesh.vertices.len() as u32;
-            mesh.colored_vertex(pos2(x0, rect.top()), c0);
-            mesh.colored_vertex(pos2(x1, rect.top()), c1);
-            mesh.colored_vertex(pos2(x1, rect.bottom()), c1);
-            mesh.colored_vertex(pos2(x0, rect.bottom()), c0);
-            mesh.add_triangle(i, i + 1, i + 2);
-            mesh.add_triangle(i, i + 2, i + 3);
-        }
-        painter.add(mesh);
-        let icon = crate::ui::app_icon(painter.ctx(), side, &mut self.icon);
-        let icon_rect = Rect::from_min_size(
-            pos2(left, rect.center().y - side / 2.0),
-            egui::vec2(side, side),
-        );
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        painter.image(icon.id(), icon_rect, uv, Color32::WHITE);
-        if with_name {
-            let pos = pos2(
-                icon_rect.right() + gap,
-                rect.center().y - galley.size().y / 2.0,
-            );
-            painter.galley(pos, galley, palette::text_bright());
-        }
-    }
-
-    /// The spectrogram: the history rolling left out of the live spectrum
-    /// on the right (the bands now as bars from the history's edge, with
-    /// their peaks), moving smoothly between columns, fading out on the
-    /// left; the columns heard on a beat brighter, the live spectrum lit.
-    fn paint_gram(&mut self, painter: &Painter, rect: Rect) {
-        let Some(rows) = self.gram.front().map(Vec::len).or_else(|| {
-            let n = self.gram_live.len();
-            (n > 0).then_some(n)
-        }) else {
-            return;
-        };
-        let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-        let emitter = gram_emitter(rect.width());
-        let edge = rect.right() - emitter;
-        let cap = columns(rect.width() - emitter, GRAM_PITCH);
-        let visual = palette::visual_for(Visual::Spectrogram);
-        let ground = palette::list_bg();
-        // Each band's colours, from the ground up: the floor's, the top's
-        // and the peaks' at its place (a rainbow from the bass up), or
-        // along the level's when the colours tell it.
-        let colours: Vec<[Color32; 4]> = (0..rows)
-            .map(|band| {
-                let place = band as f32 / (rows - 1).max(1) as f32;
-                if visual.by_level() {
-                    [
-                        ground,
-                        visual.at(0.0, place),
-                        visual.at(0.6, place),
-                        visual.at(1.0, place),
-                    ]
-                } else {
-                    [
-                        ground,
-                        visual.at(0.0, place),
-                        visual.at(1.0, place),
-                        visual.peak(place),
-                    ]
-                }
-            })
-            .collect();
-        if !self.gram.is_empty() {
-            // Also the width: resized while paused, it is drawn anew.
-            let drawn = (self.gram_count, visual, ground, cap);
-            if self.gram_drawn != Some(drawn) || self.gram_texture.is_none() {
-                // Right-aligned: the newest column at the right edge, the
-                // top row the highest band.
-                let mut image = ColorImage::filled([cap, rows], ground);
-                let skip = cap.saturating_sub(self.gram.len());
-                for (i, column) in self.gram.iter().enumerate().take(cap) {
-                    for (band, &level) in column.iter().enumerate().take(rows) {
-                        let y = rows - 1 - band;
-                        image.pixels[y * cap + skip + i] = gram_colour(level, &colours[band]);
-                    }
-                }
-                match &mut self.gram_texture {
-                    Some(t) => t.set(image, TextureOptions::LINEAR),
-                    None => {
-                        self.gram_texture = Some(painter.ctx().load_texture(
-                            "spectrogram",
-                            image,
-                            TextureOptions::LINEAR,
-                        ));
-                    }
-                }
-                self.gram_drawn = Some(drawn);
-            }
-            if let Some(t) = &self.gram_texture {
-                // Moved left by the share of the next column due, so it
-                // rolls smoothly rather than a column at a time.
-                let part = self.roll.part(self.analysis.clock().heard());
-                let right = edge - part.clamp(0.0, 1.0) * GRAM_PITCH;
-                let image = Rect::from_min_max(
-                    pos2(right - cap as f32 * GRAM_PITCH, rect.top()),
-                    pos2(right, rect.bottom()),
-                );
-                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                painter
-                    .with_clip_rect(painter.clip_rect().intersect(Rect::from_min_max(
-                        rect.min,
-                        pos2(edge, rect.bottom()),
-                    )))
-                    .image(t.id(), image, uv, Color32::WHITE);
-            }
-            // The oldest fade into the ground on the left.
-            let fade = Rect::from_min_max(
-                rect.min,
-                pos2(rect.left() + (edge - rect.left()) * GRAM_FADE, rect.bottom()),
-            );
-            let mut mesh = Mesh::default();
-            mesh.colored_vertex(fade.left_top(), ground);
-            mesh.colored_vertex(fade.right_top(), Color32::TRANSPARENT);
-            mesh.colored_vertex(fade.right_bottom(), Color32::TRANSPARENT);
-            mesh.colored_vertex(fade.left_bottom(), ground);
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-            painter.add(mesh);
-        }
-        // The live spectrum: a bar a few rows, from the edge to the right.
-        let kick = self.analysis.pulse().kick;
-        let dark = visual.is_dark();
-        let row_h = rect.height() / rows as f32;
-        let mut mesh = Mesh::default();
-        if kick > 0.0 {
-            let lit = visual.peak(0.5).gamma_multiply(0.14 * kick);
-            let lit = if dark {
-                Color32::from_rgba_premultiplied(lit.r(), lit.g(), lit.b(), 0)
-            } else {
-                lit
-            };
-            let glow = Rect::from_min_max(pos2(edge, rect.top()), rect.max);
-            mesh.colored_vertex(glow.left_top(), lit);
-            mesh.colored_vertex(glow.right_top(), Color32::TRANSPARENT);
-            mesh.colored_vertex(glow.right_bottom(), Color32::TRANSPARENT);
-            mesh.colored_vertex(glow.left_bottom(), lit);
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-        }
-        let length = emitter - 3.0;
-        for first in (0..rows).step_by(GRAM_BAR) {
-            let last = (first + GRAM_BAR - 1).min(rows);
-            let band = first + (last - first) / 2;
-            let level = self.gram_live[first..last.max(first + 1)]
-                .iter()
-                .copied()
-                .fold(0.0, f32::max);
-            let peak = self.gram_peaks[first..last.max(first + 1)]
-                .iter()
-                .map(|p| p.0)
-                .fold(0.0, f32::max);
-            // The rows from the top: the highest band first.
-            let y1 = rect.bottom() - first as f32 * row_h;
-            let y0 = rect.bottom() - last as f32 * row_h;
-            let shown = level.powf(GRAM_CONTRAST);
-            if shown > 0.01 {
-                let colour = gram_colour(level, &colours[band]);
-                let tip = colour.lerp_to_gamma(colours[band][3], 0.35 + 0.4 * kick);
-                let bar = Rect::from_min_max(pos2(edge, y0), pos2(edge + shown * length, y1));
-                let i = mesh.vertices.len() as u32;
-                mesh.colored_vertex(bar.left_top(), colour);
-                mesh.colored_vertex(bar.right_top(), tip);
-                mesh.colored_vertex(bar.right_bottom(), tip);
-                mesh.colored_vertex(bar.left_bottom(), colour);
-                mesh.add_triangle(i, i + 1, i + 2);
-                mesh.add_triangle(i, i + 2, i + 3);
-            }
-            let peak_shown = peak.powf(GRAM_CONTRAST);
-            if peak_shown > 0.05 {
-                let x = edge + peak_shown * length;
-                mesh.add_colored_rect(
-                    Rect::from_min_max(pos2(x, y0), pos2(x + 1.5, y1)),
-                    colours[band][3].gamma_multiply(0.85),
-                );
-            }
-        }
-        painter.add(mesh);
-        // The seam the history flows out of.
-        painter.vline(
-            edge,
-            rect.y_range(),
-            Stroke::new(1.0, visual.at(0.5, 0.5).gamma_multiply(0.6 + 0.4 * kick)),
-        );
-    }
-}
-
-/// The width of the spectrogram's live spectrum in a display `width`
-/// points wide.
-fn gram_emitter(width: f32) -> f32 {
-    (width * GRAM_EMITTER_SHARE).clamp(GRAM_EMITTER[0], GRAM_EMITTER[1])
-}
-
-/// How many ridges a display `height` points high shows.
-fn ridge_lines(height: f32) -> usize {
-    ((height / RIDGE_SPACING) as usize).clamp(6, 32)
-}
-
-/// A level's colour among `colours` at `GRAM_STOPS`; raised to
-/// `GRAM_CONTRAST` first, so only the loud bands are bright (most of
-/// music's bands sit in the upper half of the analyzer's range).
-fn gram_colour(level: f32, colours: &[Color32; 4]) -> Color32 {
-    let level = level.clamp(0.0, 1.0).powf(GRAM_CONTRAST);
-    let i = GRAM_STOPS
-        .windows(2)
-        .position(|w| level <= w[1])
-        .unwrap_or(GRAM_STOPS.len() - 2);
-    let t = (level - GRAM_STOPS[i]) / (GRAM_STOPS[i + 1] - GRAM_STOPS[i]);
-    let c = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
-    let (a, b) = (colours[i], colours[i + 1]);
-    Color32::from_rgb(c(a.r(), b.r()), c(a.g(), b.g()), c(a.b(), b.b()))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ui::ridges::{Ridges, ridge_lines};
+    use crate::ui::spectrogram::{Spectrogram, gram_colour};
+    use crate::ui::spectrum::Analyzer;
+    use crate::palette;
+    use egui::{Color32, pos2};
     use crate::ui::chroma::{Chroma, NOTE_ROWS};
     use crate::audio::analysis::notes;
     use crate::ui::sand::Sand;
@@ -972,7 +377,7 @@ pub(crate) mod tests {
             None,
             size,
         );
-        assert!(v.ridges.is_empty());
+        assert!(v.scene_as::<Ridges>().unwrap().lines.is_empty());
         // 100 ms: two lines of 100 points, the band of 1 kHz loudest (its
         // neighbours averaged in).
         v.feed(
@@ -981,9 +386,9 @@ pub(crate) mod tests {
             None,
             size,
         );
-        assert_eq!(v.ridges.len(), 2);
-        assert_eq!(v.ridges[0].len(), 100);
-        assert!(v.ridges[0].iter().any(|&l| l > 0.5));
+        assert_eq!(v.scene_as::<Ridges>().unwrap().lines.len(), 2);
+        assert_eq!(v.scene_as::<Ridges>().unwrap().lines[0].len(), 100);
+        assert!(v.scene_as::<Ridges>().unwrap().lines[0].iter().any(|&l| l > 0.5));
         // 25 ms more: half the way on to the next places, the line heard
         // now coming up in front.
         v.feed(
@@ -992,18 +397,18 @@ pub(crate) mod tests {
             None,
             size,
         );
-        assert_eq!(v.ridges.len(), 2);
-        assert!((v.ridge_moved - 0.5).abs() < 0.01, "{}", v.ridge_moved);
-        assert_eq!(v.ridge_live.len(), 100);
+        assert_eq!(v.scene_as::<Ridges>().unwrap().lines.len(), 2);
+        assert!((v.scene_as::<Ridges>().unwrap().moved - 0.5).abs() < 0.01, "{}", v.scene_as::<Ridges>().unwrap().moved);
+        assert_eq!(v.scene_as::<Ridges>().unwrap().live.len(), 100);
         // Never more than the display holds.
         for i in 1..20 {
             let end = 14_800 + i * 8000;
             v.feed(Visual::Ridges, Some((&s, Heard { rate, end })), None, size);
         }
-        assert_eq!(v.ridges.len(), ridge_lines(90.0));
+        assert_eq!(v.scene_as::<Ridges>().unwrap().lines.len(), ridge_lines(90.0));
         // Stopped: silent lines push the sound out, then nothing is left.
         for _ in 0..ridge_lines(90.0) + 2 {
-            v.roll.idle = 1.0;
+            v.scene_as::<Ridges>().unwrap().roll.idle = 1.0;
             v.feed(Visual::Ridges, None, None, size);
         }
         assert!(!v.active());
@@ -1057,8 +462,8 @@ pub(crate) mod tests {
             None,
             size,
         );
-        assert_eq!(v.gram.len(), 2);
-        let column = &v.gram[0];
+        assert_eq!(v.scene_as::<Spectrogram>().unwrap().history.len(), 2);
+        let column = &v.scene_as::<Spectrogram>().unwrap().history[0];
         assert_eq!(column.len(), 40);
         // The loudest row is the band of 1 kHz, about 3/5 of the way up
         // the bands of 40 Hz to 16 kHz.
@@ -1096,10 +501,10 @@ pub(crate) mod tests {
             let heard = Heard { rate, end: end as u64 };
             v.feed(Visual::Spectrogram, Some((&sound[end - FETCH..end], heard)), None, size);
         }
-        assert_eq!(v.gram.len(), 5);
-        assert!(v.gram[0].iter().all(|&l| l == 0.0));
-        assert!(v.gram[2].iter().any(|&l| l > 0.5));
-        assert!(v.gram[4].iter().all(|&l| l == 0.0));
+        assert_eq!(v.scene_as::<Spectrogram>().unwrap().history.len(), 5);
+        assert!(v.scene_as::<Spectrogram>().unwrap().history[0].iter().all(|&l| l == 0.0));
+        assert!(v.scene_as::<Spectrogram>().unwrap().history[2].iter().any(|&l| l > 0.5));
+        assert!(v.scene_as::<Spectrogram>().unwrap().history[4].iter().all(|&l| l == 0.0));
         assert!(v.analysis.pulse().kick > 0.0);
     }
 
@@ -1119,7 +524,7 @@ pub(crate) mod tests {
                 v.feed(Visual::Spectrogram, Some((&tone, Heard { rate, end })), None, size);
                 end += 960;
             }
-            let lit = v.gram_live.iter().copied().fold(0.0, f32::max);
+            let lit = v.scene_as::<Spectrogram>().unwrap().live.iter().copied().fold(0.0, f32::max);
             // 200 ms of silence, the clock moving 20 ms at a time.
             for i in 1..=200 / every_ms {
                 if i % per_step == 0 {
@@ -1128,7 +533,7 @@ pub(crate) mod tests {
                 v.last = Instant::now() - std::time::Duration::from_millis(every_ms);
                 v.feed(Visual::Spectrogram, Some((&silence, Heard { rate, end })), None, size);
             }
-            (lit, v.gram_live.iter().copied().fold(0.0, f32::max))
+            (lit, v.scene_as::<Spectrogram>().unwrap().live.iter().copied().fold(0.0, f32::max))
         };
         let (lit, at_50) = run(20, 1);
         let (_, at_100) = run(10, 2);

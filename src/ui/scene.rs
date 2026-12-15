@@ -137,9 +137,9 @@ pub trait Scene: Any {
 }
 
 /// The scene of `visual`.
-pub fn scene_for(visual: Visual) -> Option<Box<dyn Scene>> {
+pub fn scene_for(visual: Visual) -> Box<dyn Scene> {
     use crate::ui::*;
-    Some(match visual {
+    match visual {
         Visual::Aurora => Box::new(aurora::Aurora::new()),
         Visual::Chroma => Box::new(chroma::Chroma::default()),
         Visual::Cloth => Box::new(cloth::Cloth::new()),
@@ -159,6 +159,11 @@ pub fn scene_for(visual: Visual) -> Option<Box<dyn Scene>> {
         Visual::Synthwave => Box::new(synthwave::Synthwave::new()),
         Visual::Vortex => Box::new(vortex::Vortex::new()),
         Visual::Waveform => Box::new(waveform::Waveform::default()),
-        _ => return None,
-    })
+        Visual::Spectrum | Visual::Led | Visual::Curve | Visual::Mirror => {
+            Box::new(spectrum::Spectrum::new(visual))
+        }
+        Visual::Ridges => Box::new(ridges::Ridges::default()),
+        Visual::Spectrogram => Box::new(spectrogram::Spectrogram::default()),
+        Visual::Off => Box::new(logo::Logo::default()),
+    }
 }
