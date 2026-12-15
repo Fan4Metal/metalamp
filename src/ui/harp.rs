@@ -9,13 +9,17 @@
 //! where it was plucked and travels to both ends. The soundboard
 //! carries a pulse from bass to treble on a beat.
 //! Paused, all stands; stopped, the strings ring out and the harp goes.
+//!
+//! While the tempo is sure (`BeatInfo::locked`) the pulse comes on the
+//! beats of the bar (`BeatInfo::hit`) and crosses the soundboard in one
+//! beat, by the phase, reaching the treble as the next beat comes.
 
 use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, vec2};
 
 use crate::audio::analysis::onset::ONSET_FROM;
-use crate::audio::analysis::Pulse;
+use crate::audio::analysis::{BeatInfo, Pulse};
 use super::scene::{Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
 use super::draw::{Rng, ellipse, glow, ribbon};
@@ -63,9 +67,10 @@ pub struct Harp {
     /// The notes started in each band since the frame before, set by
     /// the visualizer before each feed (`Analysis::starts`).
     pub starts: Vec<f32>,
-    /// The beat heard, set by the visualizer before each feed
-    /// (`Analysis::pulse`).
+    /// The beat heard, and the tempo and the beats of the bar, set by the
+    /// visualizer before each feed (`Analysis::pulse`, `Analysis::rhythm`).
     pub beat: Pulse,
+    pub rhythm: BeatInfo,
     sweep: f32,
     pulse: f32,
     rng: Rng,
@@ -85,6 +90,7 @@ impl Harp {
             wires: Vec::new(),
             starts: Vec::new(),
             beat: Pulse::default(),
+            rhythm: BeatInfo::default(),
             sweep: 0.0,
             pulse: 0.0,
             rng: Rng::default(),
@@ -120,10 +126,18 @@ impl Harp {
         };
         let mut plucks = std::mem::take(&mut self.starts);
         plucks.resize(n, 0.0);
-        self.sweep += seconds / SWEEP_S;
-        if let Some(strength) = self.beat.struck {
-            self.sweep = 0.0;
-            self.pulse = strength;
+        let r = self.rhythm;
+        if r.locked && levels.is_some() {
+            self.sweep = r.phase;
+            if let Some(strength) = r.hit {
+                self.pulse = strength;
+            }
+        } else {
+            self.sweep += seconds / SWEEP_S;
+            if let Some(strength) = self.beat.struck {
+                self.sweep = 0.0;
+                self.pulse = strength;
+            }
         }
         for (k, &strength) in plucks.iter().enumerate() {
             let place = k as f32 / (n - 1) as f32;
@@ -301,6 +315,7 @@ impl Scene for Harp {
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
         let strings = Harp::strings(size.x);
         self.beat = sound.pulse();
+        self.rhythm = sound.rhythm();
         self.starts = sound.starts(strings);
         let levels = sound.levels_heard(strings);
         let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
@@ -410,6 +425,34 @@ mod tests {
         h.feed(Some((&note, SWEEP_S / 2.0)), 0.02, WIDTH);
         assert_eq!(Harp::pulses(&h.wires[0]), [0.0, 1.0]);
         assert!(h.sweep_at(1.0) > 0.0);
+    }
+
+    #[test]
+    fn the_bridge_is_lit_on_the_beats_of_the_bar_and_crosses_in_a_beat() {
+        let mut h = Harp::new();
+        // A beat every 25 frames (120 a minute), the phase running between.
+        for frame in 0..100usize {
+            let struck = frame % 25 == 0;
+            let rhythm = BeatInfo {
+                bpm: 120.0,
+                locked: true,
+                phase: (frame % 25) as f32 / 25.0,
+                count: (frame / 25) as u32,
+                struck,
+                hit: struck.then_some(0.4 + 0.1 * (frame / 25) as f32),
+                ..BeatInfo::default()
+            };
+            h.rhythm = rhythm;
+            h.feed(Some((&quiet(), 0.02)), 0.02, WIDTH);
+            assert_eq!(h.sweep, rhythm.phase);
+            if struck {
+                assert_eq!(h.pulse, rhythm.hit.unwrap());
+                assert!(h.sweep_at(0.0) > 0.0 && h.sweep_at(0.5) == 0.0);
+            }
+            if frame % 25 == 24 {
+                assert!(h.sweep_at(1.0) > 0.0 && h.sweep_at(0.5) == 0.0, "{frame}");
+            }
+        }
     }
 
     #[test]
