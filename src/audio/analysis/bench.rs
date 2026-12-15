@@ -725,7 +725,10 @@ fn beat_misses() {
 fn decode(path: &std::path::Path, from: f32, seconds: f32) -> Option<(Vec<f32>, u32)> {
     use crate::audio::decoder::{Decoder, SECOND};
     let mut decoder = Decoder::open(path).ok()?;
-    decoder.seek((from * SECOND as f32) as i64).ok()?;
+    // From the start as `labelled` reads it, not sought.
+    if from > 0.0 {
+        decoder.seek((from * SECOND as f32) as i64).ok()?;
+    }
     let (rate, channels) = (decoder.rate, usize::from(decoder.channels.max(1)));
     let mut sound = Vec::new();
     while sound.len() < (rate as f32 * seconds) as usize {
@@ -804,6 +807,49 @@ fn beat_real() {
             agree(&ahead, &sooner),
             agree(&ahead, &times(&told_quiet.ahead)),
         );
+    }
+}
+
+/// The files of `METALAMP_TRACKS` decoded as the bench decodes them, mixed
+/// to mono, into 16-bit WAV files in `METALAMP_DUMP=<folder>`, for labelling
+/// them elsewhere on the very samples the bench hears (a decoder of its
+/// own may skip an MP3's encoder delay or not: 25 ms either way).
+/// `cargo test --release beat_dump -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn beat_dump() {
+    let list = std::env::var("METALAMP_TRACKS").expect("METALAMP_TRACKS");
+    let out = std::path::PathBuf::from(std::env::var_os("METALAMP_DUMP").expect("METALAMP_DUMP"));
+    let text = std::fs::read_to_string(list).expect("METALAMP_TRACKS");
+    let _com = crate::audio::mf::com_init_mta();
+    let _mf = crate::audio::mf::Mf::start().unwrap();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let path = std::path::Path::new(line);
+        let Some((sound, rate)) = decode(path, 0.0, f32::MAX) else {
+            println!("{line}: not decoded");
+            continue;
+        };
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let bytes = (sound.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + bytes as usize);
+        wav.extend(b"RIFF");
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * 2).to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(bytes.to_le_bytes());
+        for s in &sound {
+            wav.extend(((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+        }
+        let file = out.join(format!("{stem}.wav"));
+        std::fs::write(&file, wav).expect("written");
+        println!("{} ({rate} Hz, {:.0} s)", file.display(), sound.len() as f32 / rate as f32);
     }
 }
 
