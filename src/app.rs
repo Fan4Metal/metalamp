@@ -1057,12 +1057,7 @@ impl App {
         let mut side = std::mem::take(&mut self.heard_side);
         let visual = self.settings.visual_shown();
         // Only the stereo displays need the side.
-        let at = if matches!(
-            visual,
-            crate::settings::Visual::Goniometer
-                | crate::settings::Visual::Vortex
-                | crate::settings::Visual::Mirror
-        ) {
+        let at = if self.visual.wants_stereo(visual) {
             self.player
                 .heard_stereo(crate::ui::visual::FETCH, &mut heard, &mut side)
         } else {

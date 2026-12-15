@@ -19,6 +19,8 @@ use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 use crate::audio::analysis::Pulse;
+use super::draw::smoothed;
+use super::scene::{Scene, Sound};
 use super::draw::{glow, ribbon};
 use crate::palette;
 
@@ -313,6 +315,23 @@ fn mountain(row: &[f32], d: f32) -> f32 {
     let level = row[i] + (row[next] - row[i]) * (at - i as f32);
     let t = ((d - ROAD) / (SLOPES - ROAD)).clamp(0.0, 1.0);
     level.clamp(0.0, 1.0).powf(POWER) * t * t * (3.0 - 2.0 * t)
+}
+
+impl Scene for Synthwave {
+    fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        let _ = size;
+        self.beat = sound.pulse();
+        let row = sound.levels_heard(BANDS).map(|(l, t)| (smoothed(&l), t));
+        self.feed(row, sound.clock.dt);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Synthwave::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Synthwave::active(self)
+    }
 }
 
 #[cfg(test)]

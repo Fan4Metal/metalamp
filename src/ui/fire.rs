@@ -43,6 +43,7 @@ use egui::{
 use std::f32::consts::TAU;
 
 use crate::audio::analysis::Pulse;
+use super::scene::{Scene, Sound};
 use super::draw::{Rng, ellipse, glow, level_at, ribbon, ring};
 use crate::palette;
 
@@ -1051,6 +1052,23 @@ fn pixels_for(size: Vec2) -> (usize, usize) {
         ((size.x / POINTS).round() as usize).clamp(1, MAX_WIDTH),
         ((size.y / POINTS).round() as usize).max(1),
     )
+}
+
+impl Scene for Fire {
+    fn hear(&mut self, sound: &Sound, size: Vec2) {
+        let _ = size;
+        self.beat = sound.pulse();
+        let levels = sound.levels(BANDS);
+        self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Fire::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Fire::active(self)
+    }
 }
 
 #[cfg(test)]

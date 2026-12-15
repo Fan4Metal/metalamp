@@ -12,12 +12,14 @@
 //! The levels shown are those of the window ending where the sound heard
 //! ends (`levels`), worked out once a frame for every scene.
 
+pub mod notes;
 pub mod onset;
 pub mod spectrum;
 
 use std::collections::VecDeque;
 
 use crate::audio::vis::Heard;
+use notes::Notes;
 use onset::{Beat, KICK_S, Onsets};
 use spectrum::{Fft, N};
 
@@ -120,6 +122,15 @@ impl OnsetLayout {
     }
 }
 
+/// What a scene wants of the analysis beyond the levels and the beat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// The notes starting in these bands (`Analysis::starts`).
+    pub onsets: Option<OnsetLayout>,
+    /// The notes heard (`Analysis::notes`).
+    pub notes: bool,
+}
+
 pub struct Analysis {
     fft: Fft,
     /// The bins of the window heard now (empty: nothing heard).
@@ -144,6 +155,9 @@ pub struct Analysis {
     /// The strongest note started in each group since the frame before.
     starts: Vec<f32>,
     pulse: Pulse,
+    /// The notes heard, worked out while a scene wants them (`notes_on`).
+    notes: Notes,
+    notes_on: bool,
 }
 
 impl Default for Analysis {
@@ -169,13 +183,16 @@ impl Analysis {
             onsets: Onsets::default(),
             starts: Vec::new(),
             pulse: Pulse::default(),
+            notes: Notes::new(),
+            notes_on: false,
         }
     }
 
     /// Moves on by a frame of `dt` seconds with the samples heard now and
     /// where they end (`None`: nothing is heard; at least `N` of them),
-    /// finding the notes starting in `layout`'s bands.
-    pub fn feed(&mut self, heard: Option<(&[f32], Heard)>, dt: f32, layout: Option<OnsetLayout>) {
+    /// finding what the scene shown `needs`.
+    pub fn feed(&mut self, heard: Option<(&[f32], Heard)>, dt: f32, needs: Needs) {
+        let layout = needs.onsets;
         let heard = heard.filter(|(s, h)| s.len() >= N && h.rate > 0);
         let new = match (heard, self.end) {
             (Some((s, h)), Some(end)) if h.end >= end => ((h.end - end) as usize).min(s.len()),
@@ -215,6 +232,18 @@ impl Analysis {
                 self.magnitudes.clear();
                 self.show(None, dt, dt);
             }
+        }
+        if needs.notes {
+            if !self.notes_on {
+                self.notes = Notes::new();
+                self.notes_on = true;
+            }
+            let window = heard
+                .filter(|(s, _)| s.len() >= notes::N)
+                .map(|(s, _)| &s[s.len() - notes::N..]);
+            self.notes.feed(window, self.clock.rate, self.clock.elapsed());
+        } else {
+            self.notes_on = false;
         }
     }
 
@@ -309,6 +338,11 @@ impl Analysis {
 
     pub fn pulse(&self) -> Pulse {
         self.pulse
+    }
+
+    /// The notes heard (while a scene wants them, `Needs::notes`).
+    pub fn notes(&self) -> &Notes {
+        &self.notes
     }
 
     /// The strongest note started in each of the layout's groups since
@@ -507,12 +541,13 @@ mod tests {
     /// `sound` at 48 kHz fed as the display would at frames of `step`
     /// frames, the tap's window of `FETCH` ending at each; what each frame
     /// saw: the beat struck and the onsets of `layout`.
-    fn play(sound: &[f32], step: usize, layout: Option<OnsetLayout>) -> Played {
+    fn play(sound: &[f32], step: usize, onsets: Option<OnsetLayout>) -> Played {
+        let needs = Needs { onsets, notes: false };
         let mut a = Analysis::new();
         let (mut struck, mut starts) = (Vec::new(), Vec::new());
         for end in (FETCH..=sound.len()).step_by(step) {
             let heard = Heard { rate: 48_000, end: end as u64 };
-            a.feed(Some((&sound[end - FETCH..end], heard)), step as f32 / 48_000.0, layout);
+            a.feed(Some((&sound[end - FETCH..end], heard)), step as f32 / 48_000.0, needs);
             if let Some(s) = a.pulse().struck {
                 struck.push((end, s));
             }
@@ -538,7 +573,7 @@ mod tests {
                 let mut a = Analysis::new();
                 for end in (FETCH..=samples.len()).step_by(step) {
                     let heard = Heard { rate: 48_000, end: end as u64 };
-                    a.feed(Some((&samples[end - FETCH..end], heard)), 0.02, None);
+                    a.feed(Some((&samples[end - FETCH..end], heard)), 0.02, Needs::default());
                     for b in a.beats() {
                         if beats.last().is_none_or(|&(t, _)| b.0 > t) {
                             beats.push(b);
@@ -570,7 +605,7 @@ mod tests {
         // Nothing heard: no beat, the pulse fades by the clock.
         let mut a = a;
         for _ in 0..20 {
-            a.feed(None, 0.02, None);
+            a.feed(None, 0.02, Needs::default());
             assert_eq!(a.pulse().struck, None);
         }
         let p = a.pulse();
@@ -588,19 +623,19 @@ mod tests {
         let mut beats = 0;
         while beats < 2 {
             end += 800;
-            a.feed(Some(at(end)), 0.02, None);
+            a.feed(Some(at(end)), 0.02, Needs::default());
             beats += usize::from(a.pulse().struck.is_some());
         }
         let before = a.pulse();
         for _ in 0..10 {
-            a.feed(Some(at(end)), 0.02, None);
+            a.feed(Some(at(end)), 0.02, Needs::default());
             assert!(!a.clock().moved());
         }
         let p = a.pulse();
         assert_eq!((p.kick, p.bass, p.struck), (before.kick, before.bass, None));
         // Shown again a while later, just after the next beat: what was
         // missed only sets the means, the beat in the window is not struck.
-        a.feed(Some(at(end + 23_040)), 0.02, None);
+        a.feed(Some(at(end + 23_040)), 0.02, Needs::default());
         assert_eq!(a.pulse().struck, None);
         assert_eq!(a.beats().count(), 0);
     }
@@ -624,18 +659,18 @@ mod tests {
         let sound = vec![0.0; FETCH + 4800];
         let mut a = Analysis::new();
         let heard = |end: usize| Some((&sound[end - FETCH..end], Heard { rate: 48_000, end: end as u64 }));
-        a.feed(heard(FETCH), 0.02, None);
+        a.feed(heard(FETCH), 0.02, Needs::default());
         assert_eq!(a.clock().new, 0);
-        a.feed(heard(FETCH + 960), 0.016, None);
+        a.feed(heard(FETCH + 960), 0.016, Needs::default());
         let c = a.clock();
         assert_eq!((c.new, c.rate, c.dt), (960, 48_000, 0.016));
         assert!(c.moved() && c.heard() && (c.elapsed() - 0.02).abs() < 1e-6);
         // Nothing new: the time is kept for the next frame that hears.
-        a.feed(heard(FETCH + 960), 0.016, None);
+        a.feed(heard(FETCH + 960), 0.016, Needs::default());
         assert_eq!(a.clock().dt_heard, 0.016);
-        a.feed(heard(FETCH + 1920), 0.016, None);
+        a.feed(heard(FETCH + 1920), 0.016, Needs::default());
         assert!((a.clock().dt_heard - 0.032).abs() < 1e-6);
-        a.feed(None, 0.03, None);
+        a.feed(None, 0.03, Needs::default());
         assert!(!a.clock().heard() && a.clock().elapsed() == 0.03);
     }
 
@@ -656,7 +691,7 @@ mod tests {
                 let mut frames = 0;
                 for end in (FETCH..=sound.len()).step_by(step) {
                     let heard = Heard { rate, end: end as u64 };
-                    a.feed(Some((&sound[end - FETCH..end], heard)), 0.02, layout);
+                    a.feed(Some((&sound[end - FETCH..end], heard)), 0.02, Needs { onsets: layout, notes: false });
                     frames += 1;
                 }
                 let us = start.elapsed().as_secs_f64() * 1e6 / frames as f64;

@@ -23,6 +23,8 @@ use std::f32::consts::TAU;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 
 use crate::audio::analysis::Pulse;
+use super::scene::{Scene, Sound};
+use crate::audio::analysis::{Needs, OnsetLayout};
 use super::draw::{Rng, glow};
 use crate::palette;
 use crate::settings::Visual;
@@ -940,6 +942,32 @@ fn dot(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
     }
     mesh.add_triangle(base, base + 1, base + 2);
     mesh.add_triangle(base, base + 2, base + 3);
+}
+
+impl Scene for Fireworks {
+    fn needs(&self, size: Vec2) -> Needs {
+        let _ = size;
+        Needs {
+            onsets: Some(OnsetLayout { bands: BANDS, groups: GROUPS }),
+            notes: false,
+        }
+    }
+
+    fn hear(&mut self, sound: &Sound, size: Vec2) {
+        let _ = size;
+        self.beat = sound.pulse();
+        self.starts = sound.starts(GROUPS);
+        let levels = sound.levels(BANDS);
+        self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Fireworks::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Fireworks::active(self)
+    }
 }
 
 #[cfg(test)]

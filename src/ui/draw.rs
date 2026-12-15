@@ -5,6 +5,31 @@
 use egui::{Color32, Mesh, Pos2, Vec2, vec2};
 use std::f32::consts::TAU;
 
+/// `levels` each averaged with its neighbours (1 2 3 2 1), so a ridge
+/// is a range of hills, not a saw.
+pub fn smoothed(levels: &[f32]) -> Vec<f32> {
+    const KERNEL: [f32; 5] = [1.0, 2.0, 3.0, 2.0, 1.0];
+    let n = levels.len() as isize;
+    (0..n)
+        .map(|i| {
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for (k, w) in KERNEL.iter().enumerate() {
+                let j = i + k as isize - 2;
+                if (0..n).contains(&j) {
+                    sum += levels[j as usize] * w;
+                    weight += w;
+                }
+            }
+            sum / weight
+        })
+        .collect()
+}
+
+/// How many columns of `pitch` points fit in `width`.
+pub fn columns(width: f32, pitch: f32) -> usize {
+    ((width / pitch) as usize).clamp(8, 2048)
+}
+
 /// Xorshift64: enough for flames and sparks.
 pub struct Rng(u64);
 

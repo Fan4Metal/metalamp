@@ -17,7 +17,7 @@ use egui::epaint::PathStroke;
 use egui::{Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 use super::draw::glow;
-use super::notes;
+use crate::audio::analysis::notes;
 use crate::palette;
 
 /// The open strings, the low E first (standard tuning: E2 A2 D3 G3 B3 E4).

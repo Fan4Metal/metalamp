@@ -13,10 +13,11 @@
 
 use std::f32::consts::TAU;
 
-use egui::{Color32, Mesh, Painter, Rect, pos2};
+use egui::{Color32, Mesh, Painter, Rect, Vec2, pos2};
 
 use crate::audio::analysis::Pulse;
-use super::draw::{glow, level_at};
+use super::draw::{glow, level_at, smoothed};
+use super::scene::{Scene, Sound};
 use crate::palette;
 
 /// The bands of the levels fed.
@@ -223,6 +224,22 @@ impl Aurora {
             }
             painter.add(mesh);
         }
+    }
+}
+
+impl Scene for Aurora {
+    fn hear(&mut self, sound: &Sound, _size: Vec2) {
+        self.beat = sound.pulse();
+        let levels = sound.levels(BANDS).map(|l| smoothed(&l));
+        self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Aurora::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Aurora::active(self)
     }
 }
 

@@ -14,6 +14,7 @@ use std::f32::consts::TAU;
 use egui::{Color32, Mesh, Painter, Rect, pos2};
 
 use crate::audio::analysis::Pulse;
+use super::scene::{Scene, Sound};
 use crate::palette;
 use crate::settings::Visual;
 
@@ -293,6 +294,23 @@ fn shares(levels: &[f32]) -> [f32; 3] {
         let mean = levels[from..to].iter().sum::<f32>() / (to - from) as f32;
         ((mean - FROM) / (1.0 - FROM)).clamp(0.0, 1.0).powf(POWER)
     })
+}
+
+impl Scene for Ribbons {
+    fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        self.beat = sound.pulse();
+        let levels = sound.levels_heard(BANDS);
+        let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+        self.feed(heard, sound.clock.dt, size.x);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Ribbons::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Ribbons::active(self)
+    }
 }
 
 #[cfg(test)]

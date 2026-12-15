@@ -40,42 +40,18 @@ use egui::{
 use crate::audio::vis::Heard;
 use crate::palette;
 use crate::settings::Visual;
-use crate::ui::aurora::{self, Aurora};
-use crate::audio::analysis::{Analysis, OnsetLayout};
+use crate::ui::scene::{Scene, Sound, scene_for};
+use crate::audio::analysis::notes;
+use crate::audio::analysis::{Analysis, Needs};
 pub use crate::audio::analysis::FETCH;
-use super::draw::level_at;
-use crate::ui::cloth::{self, Cloth};
-use crate::ui::fire::{self, Fire};
+use super::draw::{columns, level_at, smoothed};
 use crate::ui::goniometer::Goniometer;
-use crate::ui::harp::Harp;
-use crate::ui::hyperspace::{self, Hyperspace};
-use crate::ui::lightning::{self, Lightning};
-use crate::ui::notes::{self, Notes};
-use crate::ui::ribbons::{self, Ribbons};
-use crate::ui::ripples::{self, Ripples};
 use crate::ui::sand::{self, Sand};
 use crate::ui::scope::Scope;
-use crate::ui::fireworks::{self, Fireworks};
 use crate::ui::spectrum::{self, Analyzer};
-use crate::ui::strata::Strata;
 use crate::ui::strings::Strings;
-use crate::ui::synthwave::{self, Synthwave};
 use crate::ui::vortex::{self, Vortex};
 use crate::ui::waveform::{self, Waveform};
-
-/// The bands `visual` wants the notes starting in, for a display of
-/// `size` (`Analysis::starts`).
-fn onset_layout(visual: Visual, size: Vec2) -> Option<OnsetLayout> {
-    match visual {
-        Visual::Harp => Some(OnsetLayout::bands(Harp::strings(size.x))),
-        Visual::Ripples => Some(OnsetLayout::bands(ripples::BANDS)),
-        Visual::Fireworks => Some(OnsetLayout {
-            bands: fireworks::BANDS,
-            groups: fireworks::GROUPS,
-        }),
-        _ => None,
-    }
-}
 
 /// The time of a column of the spectrogram, and its width in points.
 const COLUMN_S: f32 = 0.02;
@@ -133,23 +109,15 @@ pub struct Visualizer {
     /// The analysis of the sound heard, which every scene reads; it goes
     /// on when another visualization is chosen.
     analysis: Analysis,
+    /// The scene shown, for the visualizations that are scenes
+    /// (`scene_for`); the others are drawn here.
+    scene: Option<Box<dyn Scene>>,
     analyzer: Analyzer,
-    notes: Notes,
     chroma: VecDeque<[f32; 12]>,
-    lightning: Lightning,
-    synthwave: Synthwave,
     vortex: Vortex,
-    fire: Fire,
-    fireworks: Fireworks,
-    hyperspace: Hyperspace,
-    aurora: Aurora,
-    cloth: Cloth,
-    ripples: Ripples,
     sand: Sand,
-    ribbons: Ribbons,
     goniometer: Goniometer,
     strings: Strings,
-    harp: Harp,
     /// The ridges' lines, oldest first: the levels across, the lowest
     /// band first.
     ridges: VecDeque<Vec<f32>>,
@@ -157,7 +125,6 @@ pub struct Visualizer {
     /// share of the way the lines have moved on to their next places.
     ridge_live: Vec<f32>,
     ridge_moved: f32,
-    strata: Strata,
     /// Columns (or lines) owed to the history shown (fractions carried
     /// on).
     owed: f32,
@@ -193,27 +160,16 @@ impl Visualizer {
     pub fn new() -> Visualizer {
         Visualizer {
             analysis: Analysis::new(),
+            scene: scene_for(Visual::default()),
             analyzer: Analyzer::new(),
-            notes: Notes::new(),
             chroma: VecDeque::new(),
-            lightning: Lightning::new(),
-            synthwave: Synthwave::new(),
             vortex: Vortex::new(),
-            fire: Fire::new(),
-            fireworks: Fireworks::new(),
-            hyperspace: Hyperspace::new(),
-            aurora: Aurora::new(),
-            cloth: Cloth::new(),
-            ripples: Ripples::new(),
             sand: Sand::default(),
-            ribbons: Ribbons::new(),
             goniometer: Goniometer::new(),
             strings: Strings::new(),
-            harp: Harp::new(),
             ridges: VecDeque::new(),
             ridge_live: Vec::new(),
             ridge_moved: 0.0,
-            strata: Strata::new(),
             owed: 0.0,
             waveform: Waveform::default(),
             gram: VecDeque::new(),
@@ -246,31 +202,35 @@ impl Visualizer {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = now;
-        if visual != self.shown {
-            // Another one: the last one's state goes; the analysis goes on.
-            *self = Visualizer {
-                analysis: std::mem::take(&mut self.analysis),
-                gram_texture: self.gram_texture.take(),
-                icon: self.icon.take(),
-                shown: visual,
-                last: now,
-                ..Visualizer::new()
-            };
-        }
+        self.switch(visual);
         let heard = heard.filter(|(s, h)| s.len() >= spectrum::N && h.rate > 0);
         let Some(size) = size else {
             self.analysis.skip(heard.map(|(_, h)| h), dt);
             return;
         };
-        self.analysis.feed(heard, dt, onset_layout(visual, size));
+        let needs = match &self.scene {
+            Some(scene) => scene.needs(size),
+            None => Needs {
+                onsets: None,
+                notes: matches!(
+                    visual,
+                    Visual::Chroma | Visual::Piano | Visual::Strings | Visual::Sand
+                ),
+            },
+        };
+        self.analysis.feed(heard, dt, needs);
+        if let Some(scene) = &mut self.scene {
+            let sound = Sound {
+                clock: self.analysis.clock(),
+                heard,
+                analysis: &self.analysis,
+            };
+            scene.hear(&sound, size);
+            return;
+        }
         let clock = self.analysis.clock();
         let (new, rate, dt_heard, elapsed) = (clock.new, clock.rate, clock.dt_heard, clock.elapsed());
         let pulse = self.analysis.pulse();
-        // The seconds heard since the frame before, with the levels of
-        // `bands` bands heard now.
-        let levels = |a: &Analysis, bands: usize| {
-            heard.map(|(_, h)| (a.levels(bands), new as f32 / h.rate as f32))
-        };
         match visual {
             Visual::Mirror => {
                 let mid = heard.map(|(s, _)| &s[s.len() - spectrum::N..]);
@@ -287,16 +247,6 @@ impl Visualizer {
                 };
                 self.analyzer.feed(heard.map(|_| self.analysis.levels(bands)), bands);
             }
-            Visual::Lightning => {
-                let levels = heard.map(|_| self.analysis.levels(lightning::BANDS));
-                self.lightning.beat = pulse;
-                self.lightning.feed(levels.as_deref(), clock.moved(), dt_heard, size);
-            }
-            Visual::Synthwave => {
-                let row = levels(&self.analysis, synthwave::BANDS).map(|(l, t)| (smoothed(&l), t));
-                self.synthwave.beat = pulse;
-                self.synthwave.feed(row, dt);
-            }
             Visual::Vortex => {
                 let heard = heard.map(|(s, h)| {
                     let span = ((h.rate as f32 * vortex::WAVE_S) as usize).clamp(16, s.len());
@@ -312,18 +262,14 @@ impl Visualizer {
                 self.vortex.feed(heard, clock.moved(), dt_heard, size);
             }
             Visual::Chroma | Visual::Piano | Visual::Strings | Visual::Sand => {
-                let window = heard
-                    .filter(|(s, _)| s.len() >= notes::N)
-                    .map(|(s, _)| &s[s.len() - notes::N..]);
-                self.notes.feed(window, rate, elapsed);
                 if visual == Visual::Sand {
                     let levels = heard.map(|_| self.analysis.levels(sand::BANDS));
-                    let sound = levels.as_deref().map(|l| (l, &self.notes.chroma));
+                    let sound = levels.as_deref().map(|l| (l, &self.analysis.notes().chroma));
                     self.sand.beat = pulse;
                     self.sand.feed(sound, elapsed, size);
                 }
                 if visual == Visual::Chroma {
-                    let shown = heard.is_some() || self.notes.active()
+                    let shown = heard.is_some() || self.analysis.notes().active()
                         || self.chroma.iter().flatten().any(|&v| v > 0.0);
                     match self.due(rate, new, NOTE_STEP, dt, shown) {
                         Some(due) => {
@@ -331,7 +277,7 @@ impl Visualizer {
                                 if self.chroma.len() == NOTE_ROWS {
                                     self.chroma.pop_front();
                                 }
-                                self.chroma.push_back(self.notes.chroma);
+                                self.chroma.push_back(self.analysis.notes().chroma);
                             }
                         }
                         None => self.chroma.clear(),
@@ -339,37 +285,7 @@ impl Visualizer {
                 }
                 if visual == Visual::Strings {
                     self.strings
-                        .feed(&self.notes.keys, heard.is_none() || clock.moved(), dt_heard, size.x);
-                }
-            }
-            Visual::Fire | Visual::Fireworks | Visual::Hyperspace | Visual::Aurora => {
-                let bands = match visual {
-                    Visual::Fire => fire::BANDS,
-                    Visual::Fireworks => fireworks::BANDS,
-                    Visual::Hyperspace => hyperspace::BANDS,
-                    _ => aurora::BANDS,
-                };
-                let levels = heard.map(|_| self.analysis.levels(bands));
-                let levels = levels.as_deref();
-                let moved = clock.moved();
-                match visual {
-                    Visual::Fire => {
-                        self.fire.beat = pulse;
-                        self.fire.feed(levels, moved, dt_heard, size)
-                    }
-                    Visual::Fireworks => {
-                        self.fireworks.beat = pulse;
-                        self.fireworks.starts = self.analysis.starts().to_vec();
-                        self.fireworks.feed(levels, moved, dt_heard, size)
-                    }
-                    Visual::Hyperspace => {
-                        self.hyperspace.beat = pulse;
-                        self.hyperspace.feed(levels, moved, dt_heard, size)
-                    }
-                    _ => {
-                        self.aurora.beat = pulse;
-                        self.aurora.feed(levels.map(smoothed).as_deref(), moved, dt_heard)
-                    }
+                        .feed(&self.analysis.notes().keys, heard.is_none() || clock.moved(), dt_heard, size.x);
                 }
             }
             Visual::Goniometer => {
@@ -414,38 +330,6 @@ impl Visualizer {
                         self.ridge_moved = 0.0;
                     }
                 }
-            }
-            Visual::Harp => {
-                let levels = levels(&self.analysis, Harp::strings(size.x));
-                let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
-                self.harp.beat = pulse;
-                self.harp.starts = self.analysis.starts().to_vec();
-                self.harp.feed(heard, dt, size.x);
-            }
-            Visual::Ribbons => {
-                let levels = levels(&self.analysis, ribbons::BANDS);
-                let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
-                self.ribbons.beat = pulse;
-                self.ribbons.feed(heard, dt, size.x);
-            }
-            Visual::Ripples => {
-                let levels = levels(&self.analysis, ripples::BANDS);
-                let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
-                self.ripples.beat = pulse;
-                self.ripples.starts = self.analysis.starts().to_vec();
-                self.ripples.feed(heard, dt, size.x);
-            }
-            Visual::Cloth => {
-                let levels = levels(&self.analysis, cloth::BANDS).map(|(l, t)| (smoothed(&l), t));
-                let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
-                self.cloth.beat = pulse;
-                self.cloth.feed(heard, dt);
-            }
-            Visual::Strata => {
-                let levels = levels(&self.analysis, Strata::lines(size.y));
-                let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
-                self.strata.beat = pulse;
-                self.strata.feed(heard, dt, size);
             }
             Visual::Waveform => {
                 let cap = columns(size.x, waveform::PITCH);
@@ -524,6 +408,8 @@ impl Visualizer {
                 let heard = heard.map(|(s, h)| (s, h.rate));
                 self.scope.feed(heard, clock.moved(), dt_heard, size.x);
             }
+            // The scenes (`scene_for`).
+            _ => {}
         }
     }
 
@@ -554,29 +440,47 @@ impl Visualizer {
         due
     }
 
+    /// Whether the scene of `visual` wants the side of the samples heard
+    /// (`Sound::side`), which the app then asks the tap for.
+    pub fn wants_stereo(&mut self, visual: Visual) -> bool {
+        self.switch(visual);
+        match visual {
+            Visual::Goniometer | Visual::Vortex | Visual::Mirror => true,
+            _ => self.scene.as_ref().is_some_and(|s| s.stereo()),
+        }
+    }
+
+    /// Shows `visual`: another one than shown starts anew, the last one's
+    /// state gone; the analysis goes on.
+    fn switch(&mut self, visual: Visual) {
+        if visual != self.shown {
+            *self = Visualizer {
+                analysis: std::mem::take(&mut self.analysis),
+                scene: scene_for(visual),
+                gram_texture: self.gram_texture.take(),
+                icon: self.icon.take(),
+                shown: visual,
+                last: self.last,
+                ..Visualizer::new()
+            };
+        }
+    }
+
     /// Something still shows: keep repainting.
     pub fn active(&self) -> bool {
+        if let Some(scene) = &self.scene {
+            return scene.active();
+        }
         match self.shown {
             Visual::Spectrum | Visual::Led | Visual::Curve | Visual::Mirror => {
                 self.analyzer.active()
             }
-            Visual::Lightning => self.lightning.active(),
-            Visual::Synthwave => self.synthwave.active(),
             Visual::Vortex => self.vortex.active(),
             Visual::Ridges => !self.ridges.is_empty(),
-            Visual::Strata => self.strata.active(),
-            Visual::Chroma => self.notes.active() || !self.chroma.is_empty(),
-            Visual::Piano => self.notes.active(),
+            Visual::Chroma => self.analysis.notes().active() || !self.chroma.is_empty(),
+            Visual::Piano => self.analysis.notes().active(),
             Visual::Strings => self.strings.active(),
-            Visual::Harp => self.harp.active(),
-            Visual::Fire => self.fire.active(),
-            Visual::Fireworks => self.fireworks.active(),
-            Visual::Hyperspace => self.hyperspace.active(),
-            Visual::Aurora => self.aurora.active(),
-            Visual::Cloth => self.cloth.active(),
-            Visual::Ripples => self.ripples.active(),
             Visual::Sand => self.sand.active(),
-            Visual::Ribbons => self.ribbons.active(),
             Visual::Goniometer => self.goniometer.active(),
             Visual::Waveform => self.waveform.active(),
             Visual::Spectrogram => {
@@ -584,38 +488,33 @@ impl Visualizer {
             }
             Visual::Scope => self.scope.active(),
             Visual::Off => false,
+            _ => false,
         }
     }
 
     /// Paints the visualization in `rect`.
     pub fn paint(&mut self, painter: &Painter, rect: Rect) {
+        if let Some(scene) = &mut self.scene {
+            scene.paint(painter, rect);
+            return;
+        }
         match self.shown {
             Visual::Spectrum => self.analyzer.paint(painter, rect),
             Visual::Led => self.analyzer.paint_led(painter, rect),
             Visual::Curve => self.analyzer.paint_curve(painter, rect),
             Visual::Mirror => self.analyzer.paint_mirror(painter, rect),
-            Visual::Lightning => self.lightning.paint(painter, rect),
-            Visual::Synthwave => self.synthwave.paint(painter, rect),
             Visual::Vortex => self.vortex.paint(painter, rect),
-            Visual::Fire => self.fire.paint(painter, rect),
-            Visual::Fireworks => self.fireworks.paint(painter, rect),
-            Visual::Hyperspace => self.hyperspace.paint(painter, rect),
-            Visual::Aurora => self.aurora.paint(painter, rect),
-            Visual::Cloth => self.cloth.paint(painter, rect),
-            Visual::Ripples => self.ripples.paint(painter, rect),
             Visual::Sand => self.sand.paint(painter, rect),
-            Visual::Ribbons => self.ribbons.paint(painter, rect),
             Visual::Goniometer => self.goniometer.paint(painter, rect),
             Visual::Strings => self.strings.paint(painter, rect),
-            Visual::Harp => self.harp.paint(painter, rect),
             Visual::Ridges => self.paint_ridges(painter, rect),
-            Visual::Strata => self.strata.paint(painter, rect),
             Visual::Chroma => self.paint_chroma(painter, rect),
             Visual::Piano => self.paint_piano(painter, rect),
             Visual::Waveform => self.waveform.paint(painter, rect),
             Visual::Spectrogram => self.paint_gram(painter, rect),
             Visual::Scope => self.scope.paint(painter, rect),
             Visual::Off => self.paint_logo(painter, rect),
+            _ => {}
         }
     }
 
@@ -722,7 +621,7 @@ impl Visualizer {
         let half = (pitch * 0.38).min(23.0);
         let moved = if self.analysis.clock().heard() { self.owed } else { self.idle };
         let mut mesh = Mesh::default();
-        for (c, &level) in self.notes.chroma.iter().enumerate() {
+        for (c, &level) in self.analysis.notes().chroma.iter().enumerate() {
             let x = rect.left() + pitch * (c as f32 + 0.5);
             let place = c as f32 / 11.0;
             let colour = colours.at(1.0, place);
@@ -786,7 +685,7 @@ impl Visualizer {
         let room = (floor - rect.top()).max(1.0);
         let colours = palette::visual_for(Visual::Piano);
         let level = |m: u8| {
-            self.notes
+            self.analysis.notes()
                 .keys
                 .get(usize::from(m.saturating_sub(notes::LOWEST)))
                 .copied()
@@ -1080,34 +979,9 @@ fn gram_emitter(width: f32) -> f32 {
     (width * GRAM_EMITTER_SHARE).clamp(GRAM_EMITTER[0], GRAM_EMITTER[1])
 }
 
-/// `levels` each averaged with its neighbours (1 2 3 2 1), so a ridge
-/// is a range of hills, not a saw.
-pub(super) fn smoothed(levels: &[f32]) -> Vec<f32> {
-    const KERNEL: [f32; 5] = [1.0, 2.0, 3.0, 2.0, 1.0];
-    let n = levels.len() as isize;
-    (0..n)
-        .map(|i| {
-            let (mut sum, mut weight) = (0.0, 0.0);
-            for (k, w) in KERNEL.iter().enumerate() {
-                let j = i + k as isize - 2;
-                if (0..n).contains(&j) {
-                    sum += levels[j as usize] * w;
-                    weight += w;
-                }
-            }
-            sum / weight
-        })
-        .collect()
-}
-
 /// How many ridges a display `height` points high shows.
 fn ridge_lines(height: f32) -> usize {
     ((height / RIDGE_SPACING) as usize).clamp(6, 32)
-}
-
-/// How many columns of `pitch` points fit in `width`.
-fn columns(width: f32, pitch: f32) -> usize {
-    ((width / pitch) as usize).clamp(8, 2048)
 }
 
 /// A level's colour among `colours` at `GRAM_STOPS`; raised to

@@ -17,6 +17,8 @@ use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 use crate::audio::analysis::Pulse;
+use super::scene::{Scene, Sound};
+use super::draw::smoothed;
 use super::draw::{Rng, glow, level_at};
 use crate::palette;
 use crate::settings::Visual;
@@ -305,6 +307,24 @@ impl Cloth {
             ));
             previous = Some((points, shades));
         }
+    }
+}
+
+impl Scene for Cloth {
+    fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        let _ = size;
+        self.beat = sound.pulse();
+        let levels = sound.levels_heard(BANDS).map(|(l, t)| (smoothed(&l), t));
+        let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+        self.feed(heard, sound.clock.dt);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Cloth::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Cloth::active(self)
     }
 }
 

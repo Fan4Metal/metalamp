@@ -15,6 +15,8 @@ use egui::epaint::PathStroke;
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use crate::audio::analysis::Pulse;
+use super::scene::{Scene, Sound};
+use crate::audio::analysis::{Needs, OnsetLayout};
 use super::draw::{Rng, glow};
 use crate::palette;
 use crate::settings::Visual;
@@ -335,6 +337,32 @@ fn ellipse(centre: Pos2, rx: f32, ry: f32) -> Vec<Pos2> {
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+impl Scene for Ripples {
+    fn needs(&self, size: egui::Vec2) -> Needs {
+        let _ = size;
+        Needs {
+            onsets: Some(OnsetLayout::bands(BANDS)),
+            notes: false,
+        }
+    }
+
+    fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        self.beat = sound.pulse();
+        self.starts = sound.starts(BANDS);
+        let levels = sound.levels_heard(BANDS);
+        let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+        self.feed(heard, sound.clock.dt, size.x);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Ripples::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Ripples::active(self)
+    }
 }
 
 #[cfg(test)]

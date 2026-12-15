@@ -23,6 +23,7 @@ use std::f32::consts::TAU;
 use crate::palette;
 use crate::audio::analysis::onset::Attack;
 use crate::audio::analysis::Pulse;
+use super::scene::{Scene, Sound};
 use super::draw::{Rng, ellipse, glow, ribbon};
 
 /// The bands of the levels fed.
@@ -684,6 +685,23 @@ impl Lightning {
             );
         }
         painter.add(mesh);
+    }
+}
+
+impl Scene for Lightning {
+    fn hear(&mut self, sound: &Sound, size: Vec2) {
+        let _ = size;
+        self.beat = sound.pulse();
+        let levels = sound.levels(BANDS);
+        self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Lightning::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Lightning::active(self)
     }
 }
 

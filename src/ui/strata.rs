@@ -20,8 +20,9 @@ use egui::epaint::PathStroke;
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 
 use crate::audio::analysis::Pulse;
+use super::scene::{Scene, Sound};
 use super::draw::glow;
-use super::visual::smoothed;
+use super::draw::smoothed;
 use crate::palette;
 use crate::settings::Visual;
 
@@ -318,6 +319,23 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 fn smoothstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+impl Scene for Strata {
+    fn hear(&mut self, sound: &Sound, size: Vec2) {
+        self.beat = sound.pulse();
+        let levels = sound.levels_heard(Strata::lines(size.y));
+        let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+        self.feed(heard, sound.clock.dt, size);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Strata::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Strata::active(self)
+    }
 }
 
 #[cfg(test)]

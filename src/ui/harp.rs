@@ -16,6 +16,8 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, vec2};
 
 use crate::audio::analysis::onset::ONSET_FROM;
 use crate::audio::analysis::Pulse;
+use super::scene::{Scene, Sound};
+use crate::audio::analysis::{Needs, OnsetLayout};
 use super::draw::{Rng, ellipse, glow, ribbon};
 use crate::palette;
 use crate::settings::Visual;
@@ -285,6 +287,33 @@ fn glint(mesh: &mut Mesh, p: Pos2, scale: f32, power: f32, tint: Color32, peak: 
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
+}
+
+impl Scene for Harp {
+    fn needs(&self, size: egui::Vec2) -> Needs {
+        let _ = size;
+        Needs {
+            onsets: Some(OnsetLayout::bands(Harp::strings(size.x))),
+            notes: false,
+        }
+    }
+
+    fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        let strings = Harp::strings(size.x);
+        self.beat = sound.pulse();
+        self.starts = sound.starts(strings);
+        let levels = sound.levels_heard(strings);
+        let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+        self.feed(heard, sound.clock.dt, size.x);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Harp::paint(self, painter, rect);
+    }
+
+    fn active(&self) -> bool {
+        Harp::active(self)
+    }
 }
 
 #[cfg(test)]
