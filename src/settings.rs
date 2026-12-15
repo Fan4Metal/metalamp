@@ -830,10 +830,28 @@ impl BarLayout {
     }
 }
 
-/// What the display on the right of the player bar shows (`ui::visual`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Visual {
+/// The visualizations, declared once: the enum (its key in `settings.json`
+/// the variant's name in lower case) and `Visual::ALL`, in the order
+/// declared. A new one is a line here, where the menu should show it; the
+/// compiler then asks for its name (`Visual::label`), its colours
+/// (`palette::scheme`) and its scene (`ui::scene::scene_for`).
+macro_rules! visuals {
+    ($($(#[$meta:meta])* $visual:ident,)*) => {
+        /// What the display on the right of the player bar shows (`ui::visual`).
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum Visual {
+            $($(#[$meta])* $visual,)*
+        }
+
+        impl Visual {
+            /// As the display's menu and the settings list them, "none" last.
+            pub const ALL: [Visual; [$(stringify!($visual)),*].len()] = [$(Visual::$visual),*];
+        }
+    };
+}
+
+visuals! {
     /// Bars over log-spaced bands with falling peaks.
     #[default]
     Spectrum,
@@ -903,36 +921,6 @@ pub enum Visual {
 }
 
 impl Visual {
-    /// As the display's menu and the settings list them, "none" last.
-    pub const ALL: [Visual; 26] = [
-        Visual::Spectrum,
-        Visual::Led,
-        Visual::Curve,
-        Visual::Mirror,
-        Visual::Ridges,
-        Visual::Strata,
-        Visual::Spectrogram,
-        Visual::Synthwave,
-        Visual::Hyperspace,
-        Visual::Lightning,
-        Visual::Vortex,
-        Visual::Fire,
-        Visual::Fireworks,
-        Visual::Aurora,
-        Visual::Cloth,
-        Visual::Ripples,
-        Visual::Sand,
-        Visual::Ribbons,
-        Visual::Waveform,
-        Visual::Scope,
-        Visual::Goniometer,
-        Visual::Chroma,
-        Visual::Piano,
-        Visual::Strings,
-        Visual::Harp,
-        Visual::Off,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Visual::Spectrum => tr!("Spectrum", "Спектр"),
@@ -1529,25 +1517,11 @@ mod tests {
         assert_eq!(Visual::Harp.next(), Visual::Off);
         assert_eq!(Visual::Off.next(), Visual::Spectrum);
         assert_eq!(Visual::Spectrum.next(), Visual::Led);
-        // Kept by their names.
-        for (v, name) in [
-            (Visual::Led, "led"),
-            (Visual::Ridges, "ridges"),
-            (Visual::Strata, "strata"),
-            (Visual::Chroma, "chroma"),
-            (Visual::Fire, "fire"),
-            (Visual::Fireworks, "fireworks"),
-            (Visual::Hyperspace, "hyperspace"),
-            (Visual::Aurora, "aurora"),
-            (Visual::Cloth, "cloth"),
-            (Visual::Ripples, "ripples"),
-            (Visual::Sand, "sand"),
-            (Visual::Ribbons, "ribbons"),
-            (Visual::Goniometer, "goniometer"),
-            (Visual::Strings, "strings"),
-            (Visual::Harp, "harp"),
-        ] {
+        // Kept by their names, each once in the list.
+        for v in Visual::ALL {
+            let name = format!("{v:?}").to_lowercase();
             assert_eq!(serde_json::to_string(&v).unwrap(), format!("\"{name}\""));
+            assert_eq!(Visual::ALL.iter().filter(|&&w| w == v).count(), 1);
         }
         // The radial spectrum gave way to the lightning, the sparks to the
         // fireworks.
@@ -1558,10 +1532,6 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Visual>("\"sparks\"").unwrap(),
             Visual::Fireworks
-        );
-        assert_eq!(
-            serde_json::to_string(&Visual::Synthwave).unwrap(),
-            "\"synthwave\""
         );
     }
 

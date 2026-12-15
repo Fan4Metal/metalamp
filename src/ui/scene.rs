@@ -1,9 +1,11 @@
 //! The visualizations as scenes: each a `Scene` that takes the sound heard
 //! (`Sound`: the clock, the samples and what the analysis found in them)
 //! and paints itself, the visualizer (`visual::Visualizer`) holding the one
-//! shown. A new visualization is a type implementing `Scene`, a variant of
-//! `settings::Visual` (its key in `settings.json`, its name and its own
-//! colours, `palette::scheme`) and its arm in `scene_for`.
+//! shown. A new visualization is a type implementing `Scene` (with a
+//! `Beat` if it moves on the beat) and a line in `settings::visuals!`
+//! where the menu should show it; the compiler then asks for its name
+//! (`Visual::label`), its colours (`palette::scheme`) and its arm in
+//! `scene_for`.
 
 use std::any::Any;
 

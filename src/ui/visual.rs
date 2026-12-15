@@ -260,29 +260,7 @@ pub(crate) mod tests {
                 })
                 .collect()
         };
-        for visual in [
-            Visual::Ridges,
-            Visual::Strata,
-            Visual::Vortex,
-            Visual::Lightning,
-            Visual::Spectrum,
-            Visual::Fire,
-            Visual::Fireworks,
-            Visual::Hyperspace,
-            Visual::Aurora,
-            Visual::Cloth,
-            Visual::Ripples,
-            Visual::Sand,
-            Visual::Chroma,
-            Visual::Mirror,
-            Visual::Ribbons,
-            Visual::Goniometer,
-            Visual::Strings,
-            Visual::Harp,
-            Visual::Waveform,
-            Visual::Spectrogram,
-            Visual::Scope,
-        ] {
+        for visual in Visual::ALL {
             let mut v = Visualizer::new();
             let ctx = egui::Context::default();
             let mut end = 10_000u64;
