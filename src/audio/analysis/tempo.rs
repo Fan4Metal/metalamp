@@ -7,7 +7,8 @@
 //!
 //! The function's steps are summed in pairs into frames of about 10 ms.
 //! Every `TEMPO_EVERY_S` the last `HISTORY_S` of it, less its moving mean,
-//! give an autocorrelation; a comb over each tempo's period and its
+//! give an autocorrelation, the recent frames weighing more (`RECENT_S`);
+//! a comb over each tempo's period and its
 //! multiples, weighed by a prior about `PRIOR_BPM`, is what that tempo is
 //! seen to be worth, and the tempo goes from one estimate to the next by a
 //! transition favouring small changes. A change to twice or half the tempo
@@ -31,6 +32,12 @@ use std::collections::VecDeque;
 const STEPS_PER_FRAME: u32 = 2;
 /// The function kept for the tempo, in seconds.
 const HISTORY_S: f32 = 6.0;
+/// How fast the past weighs less in the autocorrelation: a pair of frames
+/// this much older weighs 1/e as much. Unweighed, a change of tempo was
+/// followed in 5.5-7 s (the old one gone from the history); weighed, in
+/// 2.5-4 s (`a_change_of_tempo_is_followed_within_4_s`); the bench's
+/// labelled files about the same (2 s and 2.5 s: no change).
+const RECENT_S: f32 = 1.5;
 const TEMPO_EVERY_S: f32 = 0.5;
 pub const BPM_LOW: f32 = 60.0;
 pub const BPM_HIGH: f32 = 200.0;
@@ -308,8 +315,19 @@ impl Tempo {
             })
             .collect();
         let lags = ((4.0 * longest).ceil() as usize + 4).min(n - 1);
+        // Each pair of frames weighed by how recent both are, falling to
+        // 1/e in `RECENT_S`, over the weights of the lag's pairs.
+        let w: Vec<f32> = (0..n).map(|i| (-((n - 1 - i) as f32) * self.frame_s / RECENT_S).exp()).collect();
         let acf: Vec<f32> = (0..=lags)
-            .map(|l| flat[l..].iter().zip(&flat).map(|(a, b)| a * b).sum::<f32>() / (n - l) as f32)
+            .map(|l| {
+                let (mut sum, mut weights) = (0.0, 0.0);
+                for i in 0..n - l {
+                    let ww = w[i] * w[i + l];
+                    sum += ww * flat[i] * flat[i + l];
+                    weights += ww;
+                }
+                sum / weights
+            })
             .collect();
         let at = |x: f32| -> f32 {
             let i = x.floor() as usize;
@@ -427,6 +445,87 @@ mod tests {
                 .map(|&x| (x + beat / 2.0) % beat - beat / 2.0)
                 .collect();
             assert!(!off.is_empty() && off.iter().all(|&d| (d + LEAD_S).abs() < 0.015), "{bpm}: {off:?}");
+        }
+    }
+
+    const STEP: f32 = 0.005;
+
+    /// The tempo fed `secs` of `f` (the function's value at a time): the
+    /// tempo after each step and the times beats were told at.
+    fn follow(secs: f32, f: impl Fn(f32) -> f32) -> (Vec<f32>, Vec<f32>) {
+        let mut t = Tempo::new(STEP);
+        let (mut bpms, mut told) = (Vec::new(), Vec::new());
+        for i in 0..(secs / STEP) as usize {
+            let time = i as f32 * STEP;
+            if t.feed(f(time)) {
+                told.push(time);
+            }
+            bpms.push(t.bpm());
+        }
+        (bpms, told)
+    }
+
+    /// 1 on the step of a beat `beat` seconds apart from `from`.
+    fn click(time: f32, from: f32, beat: f32) -> f32 {
+        let phase = (time - from).rem_euclid(beat);
+        if time >= from && phase < STEP { 1.0 } else { 0.0 }
+    }
+
+    /// How far each beat told after `from` is from the nearest of beats
+    /// `beat` seconds apart from `start`, less `LEAD_S` (they are told
+    /// that much early): about 0 when they are on them.
+    fn off(told: &[f32], from: f32, start: f32, beat: f32) -> Vec<f32> {
+        told.iter()
+            .filter(|&&x| x > from)
+            .map(|&x| (x + LEAD_S - start + beat / 2.0).rem_euclid(beat) - beat / 2.0)
+            .collect()
+    }
+
+    /// A click every half second with 2 s of silence in the middle: the
+    /// beats go on through it on the same grid, and so does the tempo.
+    #[test]
+    fn a_pause_keeps_the_phase() {
+        let beat = 0.5;
+        let (bpms, told) = follow(20.0, |x| if (10.0..12.0).contains(&x) { 0.0 } else { click(x, 0.0, beat) });
+        assert!(bpms[(10.0 / STEP) as usize..].iter().all(|&b| b == 120.0), "{:?}", bpms.last());
+        let off = off(&told, 5.0, 0.0, beat);
+        assert!(off.iter().all(|d| d.abs() < 0.015), "{off:?}");
+        let gaps: Vec<f32> = told.windows(2).filter(|w| w[0] > 5.0).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.iter().all(|&g| (g - beat).abs() < 0.015), "{gaps:?}");
+    }
+
+    /// The tempo changing at 12 s, the beats starting anew there: the new
+    /// one followed within 4 s (5.5-7 s with the history unweighed), and
+    /// the beats on its clicks by 10 s after it: they are by 16 s, but
+    /// from 128 to 100 they hold the off-beat (half a period away) from 16
+    /// to 20 s, the score built on the old beats (the beats then miss the
+    /// attacks, so the lock lets go and the scenes do not move on them).
+    #[test]
+    fn a_change_of_tempo_is_followed_within_4_s() {
+        for (a, b) in [(120.0f32, 140.0f32), (128.0, 100.0), (90.0, 110.0), (140.0, 120.0), (100.0, 128.0)] {
+            let (bpms, told) = follow(26.0, |x| if x < 12.0 { click(x, 0.0, 60.0 / a) } else { click(x, 12.0, 60.0 / b) });
+            let wrong = bpms.iter().rposition(|&v| (v - b).abs() > 2.0).map_or(0.0, |i| (i + 1) as f32 * STEP);
+            assert!(wrong - 12.0 <= 4.0 + STEP, "{a} to {b}: {:.2} s", wrong - 12.0);
+            let off = off(&told, 22.0, 12.0, 60.0 / b);
+            assert!(!off.is_empty() && off.iter().all(|d| d.abs() < 0.015), "{a} to {b}: {off:?}");
+        }
+    }
+
+    /// A kick in sixteenths, the quarters accented (the snare): the pulse
+    /// followed is the quarters' (or half it), not the sixteenths' nor the
+    /// eighths', and the beats are on the quarters. Weak: with the
+    /// sixteenths at half the quarters' strength 150 is followed at 100,
+    /// and 170 and 180 at two thirds with any (on the bench's made-up
+    /// double bass drum at 180, as sound through the flux, 90 is found).
+    #[test]
+    fn sixteenths_over_quarters_follow_the_quarters() {
+        for bpm in [100.0f32, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0] {
+            let q = 60.0 / bpm;
+            let (bpms, told) = follow(20.0, |x| click(x, 0.0, q).max(0.3 * click(x, 0.0, q / 4.0)));
+            let found = *bpms.last().unwrap();
+            assert!((found - bpm).abs() <= 2.0 || (found - bpm / 2.0).abs() <= 1.5, "{bpm}: {found}");
+            let off = off(&told, 10.0, 0.0, q);
+            assert!(!off.is_empty() && off.iter().all(|d| d.abs() < 0.015), "{bpm}: {off:?}");
         }
     }
 }
