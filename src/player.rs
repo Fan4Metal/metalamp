@@ -625,6 +625,12 @@ impl Player {
         self.engine.heard_ahead(n, most_s, out, side)
     }
 
+    /// The frame of the visualization's tap the last segment (a track, a
+    /// place sought) starts at.
+    pub fn segment_start(&self) -> u64 {
+        self.engine.segment_start()
+    }
+
     pub fn duration_ms(&self) -> u64 {
         match self.live_timeline() {
             Some(t) => t.length_ms,

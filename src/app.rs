@@ -1059,6 +1059,7 @@ impl App {
         // Only the stereo displays need the side. What the device holds
         // and plays next comes too: the analysis looks ahead into it.
         let stereo = self.visual.wants_stereo(visual);
+        self.visual.set_segment(self.player.segment_start());
         let at = self.player.heard_ahead(
             crate::ui::visual::FETCH,
             crate::ui::visual::AHEAD_S,

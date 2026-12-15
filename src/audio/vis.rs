@@ -30,6 +30,9 @@ pub struct Tap {
     /// The device's frames heard so far.
     heard: u64,
     rate: u32,
+    /// The frame index the last segment (a track, a place sought) starts
+    /// at, heard or still ahead.
+    segment: u64,
 }
 
 impl Default for Tap {
@@ -41,6 +44,7 @@ impl Default for Tap {
             filled: 0,
             heard: 0,
             rate: 0,
+            segment: 0,
         }
     }
 }
@@ -85,6 +89,17 @@ impl Tap {
         self.end = 0;
         self.filled = 0;
         self.heard = 0;
+        self.segment = 0;
+    }
+
+    /// A segment (another track, a place sought) starts at frame `at`.
+    pub fn set_segment(&mut self, at: u64) {
+        self.segment = at;
+    }
+
+    /// The frame the last segment starts at (`set_segment`).
+    pub fn segment(&self) -> u64 {
+        self.segment
     }
 
     /// The `n` frames heard last into `out`, the sample rate and where
@@ -166,8 +181,12 @@ mod tests {
         assert_eq!(tap.latest(1, &mut out).map(|h| h.rate), Some(44100));
         assert_eq!(out, [7.0]);
         assert_eq!(tap.latest(2, &mut out), None);
+        // Where the last segment starts, till the tap is cleared.
+        tap.set_segment(70);
+        assert_eq!(tap.segment(), 70);
         tap.clear();
         assert_eq!(tap.latest(1, &mut out), None);
+        assert_eq!(tap.segment(), 0);
     }
 
     #[test]

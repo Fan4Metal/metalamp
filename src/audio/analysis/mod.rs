@@ -225,6 +225,11 @@ pub struct Analysis {
     coming_rhythm: VecDeque<u64>,
     last_rhythm: Option<u64>,
     rhythm: BeatInfo,
+    /// Where the last segment (a track, a place sought) starts, a step past
+    /// it starting the tempo anew; and the frame the beats counted start
+    /// anew at once it is heard.
+    segment: u64,
+    recount: Option<u64>,
     /// The notes heard, worked out while a scene wants them (`notes_on`).
     notes: Notes,
     notes_on: bool,
@@ -261,6 +266,8 @@ impl Analysis {
             coming_rhythm: VecDeque::new(),
             last_rhythm: None,
             rhythm: BeatInfo::default(),
+            segment: 0,
+            recount: None,
             notes: Notes::new(),
             notes_on: false,
         }
@@ -339,6 +346,13 @@ impl Analysis {
         }
     }
 
+    /// The last segment (another track, gapless too, a place sought)
+    /// starts at frame `at` of the tap's count: the tempo is followed anew
+    /// from the step past it, the beats counted anew once it is heard.
+    pub fn set_segment(&mut self, at: u64) {
+        self.segment = at;
+    }
+
     /// A frame with nothing shown: only the clock moves on, and the
     /// detectors start again from the sound heard when one is shown.
     pub fn skip(&mut self, heard: Option<Heard>, dt: f32) {
@@ -395,6 +409,14 @@ impl Analysis {
             self.fft.magnitudes(&samples[at - N..at], &mut self.step);
             let flux = self.flux.feed(&self.step, h.rate, fine as usize);
             let value = flux::beat_function(&flux);
+            // A segment started since the tempo did: what came before is
+            // another track's (or another place's) tempo.
+            if self.tempo.is_some() && self.segment > self.tempo_from && next >= self.segment {
+                self.tempo = None;
+                let at = self.segment;
+                self.coming_rhythm.retain(|&b| b < at);
+                self.recount = Some(at);
+            }
             if self.tempo.is_none() {
                 self.tempo = Some(Tempo::new(fine_s));
                 self.tempo_from = next;
@@ -456,13 +478,27 @@ impl Analysis {
     fn follow(&mut self, h: Heard) {
         let attack = self.pulse.struck;
         let mut struck = false;
+        let recount = self.recount.filter(|&at| at <= h.end);
         while let Some(&at) = self.coming_rhythm.front()
             && at <= h.end
         {
+            // (Those past a segment's start were dropped when the tempo
+            // started anew there, and the new one tells none for seconds.)
             self.coming_rhythm.pop_front();
             self.last_rhythm = Some(at);
             self.rhythm.count += 1;
             struck = true;
+        }
+        if recount.is_some() {
+            self.recount = None;
+            self.last_rhythm = None;
+            self.rhythm.count = 0;
+        } else if self.recount.is_some() {
+            // The tempo started anew at a segment ahead, not heard yet: the
+            // last one's stands until it is.
+            self.rhythm.struck = struck;
+            self.rhythm.hit = attack;
+            return;
         }
         let Some(tempo) = &self.tempo else { return };
         let fine = ((h.rate as f32 * flux::FINE_S).round() as u64).max(1);
@@ -511,6 +547,7 @@ impl Analysis {
         self.coming_rhythm.clear();
         self.last_rhythm = None;
         self.rhythm = BeatInfo::default();
+        self.recount = None;
     }
 
     /// The pulse moved on by `dt` with the levels heard now; `elapsed`:
@@ -849,6 +886,34 @@ mod tests {
         assert!(phases.iter().any(|&p| p < 0.1) && phases.iter().any(|&p| p > 0.9));
         a.feed(None, 0.02, Needs::default());
         assert_eq!(a.rhythm(), BeatInfo::default());
+    }
+
+    /// A segment starting (another track, a place sought) at 10 s: the
+    /// beats counted anew once it is heard, the tempo followed anew (none
+    /// told while it warms), and sure again within 8 s.
+    #[test]
+    fn a_segment_starts_the_tempo_anew() {
+        let sound: Vec<_> = (0..48_000 * 20).map(music).collect();
+        let ahead = 2880;
+        let boundary = 48_000 * 10;
+        let mut a = Analysis::new();
+        let mut seen = Vec::new();
+        for end in (FETCH..=sound.len() - ahead).step_by(960) {
+            if end + ahead >= boundary - 48_000 {
+                a.set_segment(boundary as u64);
+            }
+            let heard = Heard { rate: 48_000, end: end as u64 };
+            a.feed_ahead(Some((&sound[end - FETCH..end + ahead], heard)), ahead, 0.02, Needs::default());
+            seen.push((end, a.rhythm()));
+        }
+        let at = |t: usize| seen.iter().find(|(end, _)| *end >= t).map(|&(_, r)| r).unwrap();
+        let before = at(boundary - 960);
+        assert!(before.locked && before.count >= 10, "{before:?}");
+        let after = at(boundary + 960);
+        assert!(after.count == 0 && !after.locked && after.bpm == 0.0, "{after:?}");
+        assert!(seen.iter().filter(|(end, _)| (boundary..boundary + 48_000 * 2).contains(end)).all(|(_, r)| !r.struck));
+        let again = at(boundary + 48_000 * 8);
+        assert!(again.locked && (again.bpm - 125.0).abs() <= 2.0 && again.count > 0, "{again:?}");
     }
 
     #[test]

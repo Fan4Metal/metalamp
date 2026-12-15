@@ -96,6 +96,12 @@ impl Visualizer {
         self.scene.hear(&sound, size);
     }
 
+    /// Where the last segment (a track, a place sought) starts in the tap's
+    /// count: the tempo is followed anew from there (`Analysis::set_segment`).
+    pub fn set_segment(&mut self, at: u64) {
+        self.analysis.set_segment(at);
+    }
+
     /// Whether the scene of `visual` wants the side of the samples heard
     /// (`Sound::side`), which the app then asks the tap for.
     pub fn wants_stereo(&mut self, visual: Visual) -> bool {

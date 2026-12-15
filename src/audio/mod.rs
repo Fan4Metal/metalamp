@@ -359,6 +359,12 @@ impl Engine {
             .latest_ahead(n, most_s, out, side)
     }
 
+    /// The frame (the tap's count) the last segment starts at: another
+    /// track, gapless too, or a place sought (`vis::Tap::segment`).
+    pub fn segment_start(&self) -> u64 {
+        self.shared.vis.lock().unwrap_or_else(|e| e.into_inner()).segment()
+    }
+
     /// The gain of what is heard, taken at the audio thread's next turn
     /// (within 10 ms while playing).
     pub fn set_gain(&self, gain: f32) {
@@ -785,6 +791,13 @@ impl Drop for FineTimer {
 impl Player<'_> {
     fn vis(&self) -> std::sync::MutexGuard<'_, vis::Tap> {
         self.shared.vis.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The tap told a segment starts at `start` (in the count before the
+    /// chain): it is heard the chain's latency later.
+    fn mark_segment(&self, start: u64) {
+        let delay = self.chain.as_ref().map_or(0, |c| c.latency_frames()) as u64;
+        self.vis().set_segment(start + delay);
     }
 
     fn send(&self, event: Event) {
@@ -1753,6 +1766,7 @@ impl Player<'_> {
             gain: open.gain,
             sought: keep_next,
         });
+        self.mark_segment(self.segments.back().map_or(0, |s| s.start));
         log::debug!("audio: {shape:?} of {len} frames into {}", open.id);
         self.fade = Some(Fade {
             from,
@@ -1808,6 +1822,7 @@ impl Player<'_> {
             gain: next.gain,
             sought: false,
         });
+        self.mark_segment(self.segments.back().map_or(0, |s| s.start));
         log::debug!("audio: crossfade of {left} frames into {}", next.id);
         self.fade = Some(Fade {
             id: from.id,
@@ -1956,6 +1971,7 @@ impl Player<'_> {
                     gain: next.gain,
                     sought: false,
                 });
+                self.mark_segment(self.segments.back().map_or(0, |s| s.start));
                 self.decoding = Some(next);
             }
             Some(next) => {
