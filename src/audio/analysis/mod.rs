@@ -13,6 +13,9 @@
 //! ends (`levels`), worked out once a frame for every scene.
 
 pub mod notes;
+#[cfg(test)]
+mod bench;
+pub mod flux;
 pub mod onset;
 pub mod spectrum;
 
@@ -20,15 +23,17 @@ use std::collections::VecDeque;
 
 use crate::audio::vis::Heard;
 use notes::Notes;
+use flux::{Flux, Picker};
 use onset::{Beat, KICK_S, Onsets};
 use spectrum::{Fft, N};
 
 /// The frames asked of the tap each frame: the analyzer's window, and
 /// what is heard between two frames at 50 frames a second up to 192 kHz.
 pub const FETCH: usize = 8192;
-/// A step of the detectors, in seconds: the display's 50 frames a second,
-/// which the thresholds of `onset` were set at.
-pub const HOP_S: f32 = 0.02;
+/// The detectors of `onset` run every so many of the flux's steps
+/// (`flux::FINE_S`): 20 ms, the display's 50 frames a second, which their
+/// thresholds were set at.
+const FINE_PER_HOP: u64 = 4;
 /// The bands the beat is found in (its bass is the lowest sixth of them).
 pub const BEAT_BANDS: usize = 48;
 /// The beats kept for `kick_at`, in seconds.
@@ -150,6 +155,11 @@ pub struct Analysis {
     beat: Beat,
     /// The beats found: the step's end and the strength, `BEATS_KEPT_S`.
     beats: VecDeque<(u64, f32)>,
+    /// The spectral flux of the steps and the beats found in it (the step
+    /// they were told at and the strength), the same time.
+    flux: Flux,
+    flux_beat: Picker,
+    flux_beats: VecDeque<(u64, f32)>,
     layout: Option<OnsetLayout>,
     onsets: Onsets,
     /// The strongest note started in each group since the frame before.
@@ -179,6 +189,9 @@ impl Analysis {
             next: None,
             beat: Beat::default(),
             beats: VecDeque::new(),
+            flux: Flux::default(),
+            flux_beat: Picker::default(),
+            flux_beats: VecDeque::new(),
             layout: None,
             onsets: Onsets::default(),
             starts: Vec::new(),
@@ -227,8 +240,7 @@ impl Analysis {
             None => {
                 // The first sound after nothing only sets the means.
                 self.next = None;
-                self.beat = Beat::default();
-                self.onsets = Onsets::default();
+                self.restart();
                 self.magnitudes.clear();
                 self.show(None, dt, dt);
             }
@@ -273,25 +285,38 @@ impl Analysis {
             self.rate = h.rate;
             self.next = None;
         }
-        let hop = ((h.rate as f32 * HOP_S).round() as u64).max(1);
+        let fine = ((h.rate as f32 * flux::FINE_S).round() as u64).max(1);
+        let hop = fine * FINE_PER_HOP;
         let start = h.end - samples.len() as u64;
         // The first step with its whole window in what was given.
         let first = start + N as u64;
         // Steps missed (nothing shown for a while) or the count started
         // again (another device, a stop): the detectors start again, the
         // steps in the window only setting their means.
-        let warming = !self.next.is_some_and(|next| next >= first && next <= h.end + hop);
+        let warming = !self.next.is_some_and(|next| next >= first && next <= h.end + fine);
         if warming {
-            self.next = Some(first.div_ceil(hop) * hop);
-            self.beat = Beat::default();
-            self.onsets = Onsets::default();
+            self.next = Some(first.div_ceil(fine) * fine);
+            self.restart();
             self.beats.clear();
+            self.flux_beats.clear();
         }
         let seconds = hop as f32 / h.rate as f32;
+        let fine_s = fine as f32 / h.rate as f32;
         let mut next = self.next.unwrap_or(first);
         while next <= h.end {
             let at = (next - start) as usize;
             self.fft.magnitudes(&samples[at - N..at], &mut self.step);
+            let flux = self.flux.feed(&self.step, h.rate, fine as usize);
+            let told = self.flux_beat.feed(flux::beat_function(&flux), fine_s);
+            if let Some(strength) = told
+                && !warming
+            {
+                self.flux_beats.push_back((next, strength));
+            }
+            if !next.is_multiple_of(hop) {
+                next += fine;
+                continue;
+            }
             let levels = spectrum::levels(&self.step, h.rate, BEAT_BANDS);
             let struck = self.beat.feed(Some(&levels), seconds);
             let starts = self.layout.map(|layout| {
@@ -310,13 +335,23 @@ impl Analysis {
                     *shown = shown.max(*s);
                 }
             }
-            next += hop;
+            next += fine;
         }
         self.next = Some(next);
         let kept = (BEATS_KEPT_S * h.rate as f32) as u64;
-        while self.beats.front().is_some_and(|&(at, _)| at + kept < h.end) {
-            self.beats.pop_front();
+        for beats in [&mut self.beats, &mut self.flux_beats] {
+            while beats.front().is_some_and(|&(at, _)| at + kept < h.end) {
+                beats.pop_front();
+            }
         }
+    }
+
+    /// The detectors start again: the steps next only set their means.
+    fn restart(&mut self) {
+        self.beat = Beat::default();
+        self.onsets = Onsets::default();
+        self.flux = Flux::default();
+        self.flux_beat = Picker::default();
     }
 
     /// The pulse moved on by `dt` with the levels heard now; `elapsed`:
@@ -374,6 +409,13 @@ impl Analysis {
     #[cfg(test)]
     pub fn beats(&self) -> impl Iterator<Item = (u64, f32)> + '_ {
         self.beats.iter().copied()
+    }
+
+    /// The beats found in the spectral flux, the step they were told at
+    /// and the strength, the last `BEATS_KEPT_S`.
+    #[cfg(test)]
+    pub fn flux_beats(&self) -> impl Iterator<Item = (u64, f32)> + '_ {
+        self.flux_beats.iter().copied()
     }
 }
 
@@ -569,7 +611,7 @@ mod tests {
             let samples: Vec<_> = sound.iter().map(|s| s * gain).collect();
             let mut found = Vec::new();
             for step in [480, 960, 1600] {
-                let mut beats = Vec::new();
+                let (mut beats, mut flux) = (Vec::new(), Vec::new());
                 let mut a = Analysis::new();
                 for end in (FETCH..=samples.len()).step_by(step) {
                     let heard = Heard { rate: 48_000, end: end as u64 };
@@ -579,6 +621,11 @@ mod tests {
                             beats.push(b);
                         }
                     }
+                    for b in a.flux_beats() {
+                        if flux.last().is_none_or(|&(t, _)| b.0 > t) {
+                            flux.push(b);
+                        }
+                    }
                 }
                 let hits: Vec<_> = beats.iter().map(|&(t, _)| t as usize / 48).collect();
                 assert_eq!(hits.len(), 16, "gain {gain}, step {step}: {hits:?}");
@@ -586,6 +633,10 @@ mod tests {
                     let expected = (i + 1) * 480;
                     assert!((expected..=expected + 60).contains(&hit), "{hits:?}");
                 }
+                // The flux's beats too: each kick once, whatever the frames.
+                let told: Vec<_> = flux.iter().map(|&(t, _)| t as usize / 48).collect();
+                assert_eq!(told.len(), 16, "gain {gain}, step {step}: {told:?}");
+                assert!(told.iter().enumerate().all(|(i, &t)| ((i + 1) * 480..=(i + 1) * 480 + 70).contains(&t)), "{told:?}");
                 found.push(beats);
             }
             assert!(found.windows(2).all(|w| w[0] == w[1]), "gain {gain}: {found:?}");
