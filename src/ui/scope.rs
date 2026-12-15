@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
 use super::draw::glow;
+use super::scene::{Scene, Sound};
 use crate::palette;
 use crate::settings::Visual;
 
@@ -285,6 +286,21 @@ fn beam(mesh: &mut Mesh, points: &[Pos2], widths: &[f32], colours: &[Color32]) {
         let a = base + 2 * i;
         mesh.add_triangle(a, a + 1, a + 3);
         mesh.add_triangle(a, a + 3, a + 2);
+    }
+}
+
+impl Scene for Scope {
+    fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        let heard = sound.heard.map(|(s, h)| (s, h.rate));
+        self.feed(heard, sound.clock.moved(), sound.clock.dt_heard, size.x);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Scope::paint(self, painter, rect)
+    }
+
+    fn active(&self) -> bool {
+        Scope::active(self)
     }
 }
 

@@ -45,13 +45,9 @@ use crate::audio::analysis::notes;
 use crate::audio::analysis::{Analysis, Needs};
 pub use crate::audio::analysis::FETCH;
 use super::draw::{columns, level_at, smoothed};
-use crate::ui::goniometer::Goniometer;
 use crate::ui::sand::{self, Sand};
-use crate::ui::scope::Scope;
 use crate::ui::spectrum::{self, Analyzer};
 use crate::ui::strings::Strings;
-use crate::ui::vortex::{self, Vortex};
-use crate::ui::waveform::{self, Waveform};
 
 /// The time of a column of the spectrogram, and its width in points.
 const COLUMN_S: f32 = 0.02;
@@ -114,9 +110,7 @@ pub struct Visualizer {
     scene: Option<Box<dyn Scene>>,
     analyzer: Analyzer,
     chroma: VecDeque<[f32; 12]>,
-    vortex: Vortex,
     sand: Sand,
-    goniometer: Goniometer,
     strings: Strings,
     /// The ridges' lines, oldest first: the levels across, the lowest
     /// band first.
@@ -128,7 +122,6 @@ pub struct Visualizer {
     /// Columns (or lines) owed to the history shown (fractions carried
     /// on).
     owed: f32,
-    waveform: Waveform,
     /// The spectrogram's columns, oldest first: the bands' levels, the
     /// lowest band first.
     gram: VecDeque<Vec<f32>>,
@@ -141,7 +134,6 @@ pub struct Visualizer {
     /// left held).
     gram_live: Vec<f32>,
     gram_peaks: Vec<(f32, f32)>,
-    scope: Scope,
     /// Silence owed while nothing is heard, in seconds.
     idle: f32,
     last: Instant,
@@ -163,22 +155,18 @@ impl Visualizer {
             scene: scene_for(Visual::default()),
             analyzer: Analyzer::new(),
             chroma: VecDeque::new(),
-            vortex: Vortex::new(),
             sand: Sand::default(),
-            goniometer: Goniometer::new(),
             strings: Strings::new(),
             ridges: VecDeque::new(),
             ridge_live: Vec::new(),
             ridge_moved: 0.0,
             owed: 0.0,
-            waveform: Waveform::default(),
             gram: VecDeque::new(),
             gram_texture: None,
             gram_drawn: None,
             gram_count: 0,
             gram_live: Vec::new(),
             gram_peaks: Vec::new(),
-            scope: Scope::default(),
             idle: 0.0,
             last: Instant::now(),
             shown: Visual::default(),
@@ -220,9 +208,13 @@ impl Visualizer {
         };
         self.analysis.feed(heard, dt, needs);
         if let Some(scene) = &mut self.scene {
+            let wants_side = scene.stereo();
             let sound = Sound {
                 clock: self.analysis.clock(),
                 heard,
+                side: side.filter(|d| {
+                    wants_side && heard.is_some_and(|(s, _)| d.len() == s.len())
+                }),
                 analysis: &self.analysis,
             };
             scene.hear(&sound, size);
@@ -246,20 +238,6 @@ impl Visualizer {
                     _ => Analyzer::bands_for(size.x, spectrum::BAR_PITCH),
                 };
                 self.analyzer.feed(heard.map(|_| self.analysis.levels(bands)), bands);
-            }
-            Visual::Vortex => {
-                let heard = heard.map(|(s, h)| {
-                    let span = ((h.rate as f32 * vortex::WAVE_S) as usize).clamp(16, s.len());
-                    let side = side
-                        .filter(|d| d.len() == s.len())
-                        .map(|d| &d[d.len() - span..]);
-                    vortex::Sound {
-                        wave: &s[s.len() - span..],
-                        side,
-                    }
-                });
-                self.vortex.beat = pulse;
-                self.vortex.feed(heard, clock.moved(), dt_heard, size);
             }
             Visual::Chroma | Visual::Piano | Visual::Strings | Visual::Sand => {
                 if visual == Visual::Sand {
@@ -287,16 +265,6 @@ impl Visualizer {
                     self.strings
                         .feed(&self.analysis.notes().keys, heard.is_none() || clock.moved(), dt_heard, size.x);
                 }
-            }
-            Visual::Goniometer => {
-                let both = heard
-                    .zip(side)
-                    .filter(|((s, _), side)| s.len() == side.len());
-                let fresh = both.map(|((s, _), side)| {
-                    let n = new.min(s.len());
-                    (&s[s.len() - n..], &side[side.len() - n..])
-                });
-                self.goniometer.feed(fresh, clock.moved(), dt_heard, size);
             }
             Visual::Ridges => {
                 let cap = ridge_lines(size.y);
@@ -330,11 +298,6 @@ impl Visualizer {
                         self.ridge_moved = 0.0;
                     }
                 }
-            }
-            Visual::Waveform => {
-                let cap = columns(size.x, waveform::PITCH);
-                let fresh = heard.map(|(s, h)| (&s[s.len() - new..], h.rate));
-                self.waveform.feed(fresh, dt, cap);
             }
             Visual::Spectrogram => {
                 let cap = columns(size.x - gram_emitter(size.x), GRAM_PITCH);
@@ -404,10 +367,6 @@ impl Visualizer {
                 }
             }
             Visual::Off => {}
-            Visual::Scope => {
-                let heard = heard.map(|(s, h)| (s, h.rate));
-                self.scope.feed(heard, clock.moved(), dt_heard, size.x);
-            }
             // The scenes (`scene_for`).
             _ => {}
         }
@@ -445,7 +404,7 @@ impl Visualizer {
     pub fn wants_stereo(&mut self, visual: Visual) -> bool {
         self.switch(visual);
         match visual {
-            Visual::Goniometer | Visual::Vortex | Visual::Mirror => true,
+            Visual::Mirror => true,
             _ => self.scene.as_ref().is_some_and(|s| s.stereo()),
         }
     }
@@ -466,6 +425,13 @@ impl Visualizer {
         }
     }
 
+    /// The scene shown, if it is a `T` (tests look into it).
+    #[cfg(test)]
+    fn scene_as<T: Scene>(&mut self) -> Option<&mut T> {
+        let scene: &mut dyn std::any::Any = &mut **self.scene.as_mut()?;
+        scene.downcast_mut()
+    }
+
     /// Something still shows: keep repainting.
     pub fn active(&self) -> bool {
         if let Some(scene) = &self.scene {
@@ -475,18 +441,14 @@ impl Visualizer {
             Visual::Spectrum | Visual::Led | Visual::Curve | Visual::Mirror => {
                 self.analyzer.active()
             }
-            Visual::Vortex => self.vortex.active(),
             Visual::Ridges => !self.ridges.is_empty(),
             Visual::Chroma => self.analysis.notes().active() || !self.chroma.is_empty(),
             Visual::Piano => self.analysis.notes().active(),
             Visual::Strings => self.strings.active(),
             Visual::Sand => self.sand.active(),
-            Visual::Goniometer => self.goniometer.active(),
-            Visual::Waveform => self.waveform.active(),
             Visual::Spectrogram => {
                 !self.gram.is_empty() || self.gram_live.iter().any(|&l| l > 0.0)
             }
-            Visual::Scope => self.scope.active(),
             Visual::Off => false,
             _ => false,
         }
@@ -503,16 +465,12 @@ impl Visualizer {
             Visual::Led => self.analyzer.paint_led(painter, rect),
             Visual::Curve => self.analyzer.paint_curve(painter, rect),
             Visual::Mirror => self.analyzer.paint_mirror(painter, rect),
-            Visual::Vortex => self.vortex.paint(painter, rect),
             Visual::Sand => self.sand.paint(painter, rect),
-            Visual::Goniometer => self.goniometer.paint(painter, rect),
             Visual::Strings => self.strings.paint(painter, rect),
             Visual::Ridges => self.paint_ridges(painter, rect),
             Visual::Chroma => self.paint_chroma(painter, rect),
             Visual::Piano => self.paint_piano(painter, rect),
-            Visual::Waveform => self.waveform.paint(painter, rect),
             Visual::Spectrogram => self.paint_gram(painter, rect),
-            Visual::Scope => self.scope.paint(painter, rect),
             Visual::Off => self.paint_logo(painter, rect),
             _ => {}
         }
@@ -1002,6 +960,8 @@ fn gram_colour(level: f32, colours: &[Color32; 4]) -> Color32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ui::vortex::Vortex;
+    use crate::ui::waveform::Waveform;
     use crate::audio::analysis::music::music;
     use std::f32::consts::PI;
 
@@ -1211,8 +1171,9 @@ pub(crate) mod tests {
             None,
             size,
         );
+        let columns = |v: &mut Visualizer| v.scene_as::<Waveform>().unwrap().columns.len();
         // The first frame only learns where the sound is.
-        assert!(v.waveform.columns.is_empty());
+        assert_eq!(columns(&mut v), 0);
         // 100 ms later: five columns of 20 ms, each peaking at 0.5 with
         // the RMS of a sine.
         v.feed(
@@ -1221,8 +1182,8 @@ pub(crate) mod tests {
             None,
             size,
         );
-        assert_eq!(v.waveform.columns.len(), 5);
-        for c in &v.waveform.columns {
+        assert_eq!(columns(&mut v), 5);
+        for c in &v.scene_as::<Waveform>().unwrap().columns {
             assert!((c.peak - 0.5).abs() < 0.01, "{}", c.peak);
             assert!((c.rms - 0.5 / 2f32.sqrt()).abs() < 0.01, "{}", c.rms);
         }
@@ -1233,11 +1194,12 @@ pub(crate) mod tests {
             None,
             size,
         );
-        assert_eq!(v.waveform.columns.len(), 5);
+        assert_eq!(columns(&mut v), 5);
         assert!(v.active());
         // Another visualization starts afresh.
         v.feed(Visual::Spectrum, None, None, size);
-        assert!(v.waveform.columns.is_empty());
+        v.feed(Visual::Waveform, None, None, size);
+        assert_eq!(columns(&mut v), 0);
     }
 
     #[test]
@@ -1595,7 +1557,7 @@ pub(crate) mod tests {
                 v.last = Instant::now() - Duration::from_millis(20);
                 v.feed(Visual::Vortex, Some((&s, Heard { rate, end })), Some(&side), Some(size));
                 if frame == 0 {
-                    v.vortex.play_scene(scene);
+                    v.scene_as::<Vortex>().unwrap().play_scene(scene);
                 }
                 if frame == 250 || frame == 300 {
                     frames.push(renderer.frame(rect, palette::list_bg(), |p| v.paint(p, rect)));

@@ -19,10 +19,28 @@ pub struct Sound<'a> {
     /// The `FETCH` frames heard now and where they end (`None`: nothing is
     /// heard).
     pub heard: Option<(&'a [f32], Heard)>,
+    /// The side of the frames heard, as many, for a scene that is
+    /// `stereo` (`None`: not known, or nothing is heard).
+    pub side: Option<&'a [f32]>,
     pub analysis: &'a Analysis,
 }
 
-impl Sound<'_> {
+impl<'a> Sound<'a> {
+    /// The frames heard since the frame before, the last of the window,
+    /// and their rate (`None`: nothing is heard).
+    pub fn fresh(&self) -> Option<(&'a [f32], u32)> {
+        self.heard.map(|(s, h)| (&s[s.len() - self.clock.new.min(s.len())..], h.rate))
+    }
+
+    /// The last `n` frames heard and their side (`None` when not known),
+    /// `n` at most the window (`None`: nothing is heard).
+    pub fn last(&self, n: usize) -> Option<(&'a [f32], Option<&'a [f32]>)> {
+        self.heard.map(|(s, _)| {
+            let n = n.min(s.len());
+            (&s[s.len() - n..], self.side.map(|d| &d[d.len() - n..]))
+        })
+    }
+
     /// The levels of `bands` bands heard now (`None`: nothing is heard).
     pub fn levels(&self, bands: usize) -> Option<Vec<f32>> {
         self.heard.map(|_| self.analysis.levels(bands))
@@ -78,14 +96,18 @@ pub fn scene_for(visual: Visual) -> Option<Box<dyn Scene>> {
         Visual::Aurora => Box::new(aurora::Aurora::new()),
         Visual::Cloth => Box::new(cloth::Cloth::new()),
         Visual::Fire => Box::new(fire::Fire::new()),
+        Visual::Goniometer => Box::new(goniometer::Goniometer::new()),
         Visual::Fireworks => Box::new(fireworks::Fireworks::new()),
         Visual::Harp => Box::new(harp::Harp::new()),
         Visual::Hyperspace => Box::new(hyperspace::Hyperspace::new()),
         Visual::Lightning => Box::new(lightning::Lightning::new()),
         Visual::Ribbons => Box::new(ribbons::Ribbons::new()),
         Visual::Ripples => Box::new(ripples::Ripples::new()),
+        Visual::Scope => Box::new(scope::Scope::default()),
         Visual::Strata => Box::new(strata::Strata::new()),
         Visual::Synthwave => Box::new(synthwave::Synthwave::new()),
+        Visual::Vortex => Box::new(vortex::Vortex::new()),
+        Visual::Waveform => Box::new(waveform::Waveform::default()),
         _ => return None,
     })
 }

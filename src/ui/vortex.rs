@@ -33,6 +33,7 @@ use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Ve
 use crate::palette::{self, VisualPalette};
 use crate::audio::analysis::Pulse;
 use super::draw::Rng;
+use super::scene;
 
 /// The wave drawn each frame: the last so many seconds heard.
 pub const WAVE_S: f32 = 0.025;
@@ -951,6 +952,29 @@ fn splat(pixels: &mut [[f32; 4]], w: usize, h: usize, x: f32, y: f32, rgb: [f32;
             p[2] += rgb[2] * k;
             p[3] += k;
         }
+    }
+}
+
+impl scene::Scene for Vortex {
+    fn stereo(&self) -> bool {
+        true
+    }
+
+    fn hear(&mut self, sound: &scene::Sound, size: Vec2) {
+        let heard = sound.heard.and_then(|(_, h)| {
+            sound.last(((h.rate as f32 * WAVE_S) as usize).max(16))
+        });
+        let heard = heard.map(|(wave, side)| Sound { wave, side });
+        self.beat = sound.pulse();
+        self.feed(heard, sound.clock.moved(), sound.clock.dt_heard, size);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Vortex::paint(self, painter, rect)
+    }
+
+    fn active(&self) -> bool {
+        Vortex::active(self)
     }
 }
 

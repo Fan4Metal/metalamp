@@ -16,6 +16,7 @@ use egui::{
 };
 
 use crate::palette;
+use super::scene::{Scene, Sound};
 
 /// The picture's side in pixels at most (a pixel a point up to it).
 const MOST_SIDE: f32 = 200.0;
@@ -351,6 +352,27 @@ impl Goniometer {
 /// a pixel a point up to `MOST_SIDE`.
 fn side_for(size: Vec2) -> usize {
     size.x.min(size.y).clamp(0.0, MOST_SIDE) as usize
+}
+
+impl Scene for Goniometer {
+    fn stereo(&self) -> bool {
+        true
+    }
+
+    fn hear(&mut self, sound: &Sound, size: Vec2) {
+        let fresh = sound.fresh().and_then(|(mid, _)| {
+            sound.last(mid.len()).and_then(|(mid, side)| side.map(|side| (mid, side)))
+        });
+        self.feed(fresh, sound.clock.moved(), sound.clock.dt_heard, size);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Goniometer::paint(self, painter, rect)
+    }
+
+    fn active(&self) -> bool {
+        Goniometer::active(self)
+    }
 }
 
 #[cfg(test)]

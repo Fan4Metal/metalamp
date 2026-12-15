@@ -17,6 +17,8 @@ use egui::{Color32, Mesh, Painter, Rect, Stroke, pos2};
 
 use crate::audio::analysis::onset::Attack;
 use crate::palette;
+use super::draw::columns;
+use super::scene::{Scene, Sound};
 use crate::settings::Visual;
 
 /// The time of a column, and its width in points.
@@ -266,6 +268,20 @@ impl Waveform {
             painter.add(mesh);
             painter.vline(x, glow.y_range(), Stroke::new(1.0, colour.gamma_multiply(0.8)));
         }
+    }
+}
+
+impl Scene for Waveform {
+    fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        self.feed(sound.fresh(), sound.clock.dt, columns(size.x, PITCH));
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Waveform::paint(self, painter, rect)
+    }
+
+    fn active(&self) -> bool {
+        Waveform::active(self)
     }
 }
 
