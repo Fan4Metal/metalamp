@@ -6,7 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, vec2};
 
-use crate::audio::analysis::onset::Beat;
+use crate::audio::analysis::Pulse;
 use super::draw::{Rng, glow};
 use crate::{palette, settings::Visual};
 
@@ -39,7 +39,9 @@ struct Grain {
 #[derive(Default)]
 pub struct Sand {
     grains: Vec<Grain>,
-    beat: Beat,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     rng: Rng,
     pitch: [f32; 12],
     mode: usize,
@@ -107,7 +109,7 @@ impl Sand {
         // changes the force on the grains, never their positions directly.
         self.time += dt;
         self.held += dt;
-        let kick = self.beat.feed(Some(levels), dt);
+        let kick = self.beat.struck;
         self.since_kick = if kick.is_some() { 0.0 } else { self.since_kick + dt };
         for (mean, &level) in self.pitch.iter_mut().zip(chroma) {
             *mean += (level * level - *mean) * (1.0 - (-dt / 0.3).exp());
@@ -229,10 +231,24 @@ fn grain(mesh: &mut Mesh, p: Pos2, corner: Vec2, narrow: f32, ink: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Sand> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, heard: Option<(&[f32], &[f32; 12])>, dt: f32, size: Vec2) {
+            if dt > 0.0 {
+                self.scene.beat = self.driver.hear(heard.map(|h| h.0), dt, 0).0;
+            } else {
+                self.scene.beat.struck = None;
+            }
+            self.scene.feed(heard, dt, size);
+        }
+    }
+
 
     #[test]
     fn grains_settle_scatter_change_in_time_and_fade() {
-        let mut sand = Sand::default();
+        let mut sand = Driven::new(Sand::default());
         let size = vec2(410.0, 100.0);
         let mut note = [0.0; 12];
         note[7] = 1.0;

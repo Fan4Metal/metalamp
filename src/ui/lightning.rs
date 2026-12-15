@@ -2,7 +2,7 @@
 //! with the bass, crackling with short tendrils as many as the treble is
 //! loud (a plasma globe's); faint arcs flickering from it to both ends
 //! while there is sound, drawn anew every `ARC_S`; and on each beat
-//! (`onset::Beat`) bolts striking from it
+//! (`Pulse`, the analysis's beat) bolts striking from it
 //! to the display's edges, as real lightning does: a leader grows from the
 //! core to the edge in `LEADER_S` with a bright tip, its branches growing
 //! from it as it passes (and branches of branches), then the return
@@ -15,13 +15,14 @@
 //! share of its length, `DEPTH` times over. Painted as ribbons narrowing
 //! to their tips: a wide soft halo, a coloured glow, a hot core, added to
 //! the ground on a dark theme (`draw::glow`), so where they cross they
-//! brighten. Fed the analyzer's levels (`spectrum::Analyzer::levels`).
+//! brighten. Fed the analysis's levels (`Analysis::levels`).
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 use std::f32::consts::TAU;
 
 use crate::palette;
-use crate::audio::analysis::onset::{Attack, Beat};
+use crate::audio::analysis::onset::Attack;
+use crate::audio::analysis::Pulse;
 use super::draw::{Rng, ellipse, glow, ribbon};
 
 /// The bands of the levels fed.
@@ -149,7 +150,9 @@ struct Spark {
 
 pub struct Lightning {
     rng: Rng,
-    beat: Beat,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     /// The accents' detector; `None` until the first levels after
     /// silence, which set its means (the sound starting is no accent).
     accent: Option<Attack>,
@@ -174,7 +177,7 @@ impl Lightning {
     pub fn new() -> Lightning {
         Lightning {
             rng: Rng::default(),
-            beat: Beat::default(),
+            beat: Pulse::default(),
             accent: None,
             bolts: Vec::new(),
             sparks: Vec::new(),
@@ -219,7 +222,7 @@ impl Lightning {
         self.since_strike += dt;
         self.since_arcs += dt;
         self.since_tendrils += dt;
-        let struck = self.beat.feed(levels, dt);
+        let struck = self.beat.struck;
         let bands = levels.unwrap_or_default();
         let mean = |s: &[f32]| s.iter().sum::<f32>() / s.len().max(1) as f32;
         let upper = mean(&bands[bands.len() / 3..]);
@@ -687,6 +690,22 @@ impl Lightning {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Lightning> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32, size: Vec2) {
+            if levels.is_none() || moved {
+                let (beat, starts) = self.driver.hear(levels, dt, 0);
+                self.scene.beat = beat;
+                let _ = starts;
+            } else {
+                self.scene.beat.struck = None;
+            }
+            self.scene.feed(levels, moved, dt, size);
+        }
+    }
+
 
     fn strikes(l: &Lightning) -> impl Iterator<Item = &Bolt> {
         l.bolts.iter().filter(|b| b.kind == Kind::Strike)
@@ -801,7 +820,7 @@ mod tests {
 
     #[test]
     fn the_leader_grows_then_the_stroke_throws_sparks_and_flickers() {
-        let mut l = Lightning::new();
+        let mut l = Driven::new(Lightning::new());
         let size = vec2(600.0, 118.0);
         let quiet = vec![0.0; BANDS];
         for _ in 0..20 {

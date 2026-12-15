@@ -14,7 +14,7 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, vec2};
 
-use crate::audio::analysis::onset::Beat;
+use crate::audio::analysis::Pulse;
 use super::draw::{Rng, ellipse, glow, level_at, ribbon};
 use crate::palette;
 use crate::settings::Visual;
@@ -85,7 +85,9 @@ pub struct Hyperspace {
     stars: Vec<Star>,
     /// The bands' levels shown, shaped and falling.
     levels: Vec<f32>,
-    beat: Beat,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     speed: f32,
     surge: f32,
     flash: f32,
@@ -107,7 +109,7 @@ impl Hyperspace {
         Hyperspace {
             stars: Vec::new(),
             levels: vec![0.0; BANDS],
-            beat: Beat::default(),
+            beat: Pulse::default(),
             speed: 0.0,
             surge: 0.0,
             flash: 0.0,
@@ -145,7 +147,7 @@ impl Hyperspace {
             let heard = levels.map_or(0.0, |l| shaped(level_at(l, place)));
             *shown = heard.max(*shown - dt / FALL_S);
         }
-        if let Some(strength) = self.beat.feed(levels, dt) {
+        if let Some(strength) = self.beat.struck {
             self.surge = self.surge.max(strength);
             if strength >= JUMP {
                 self.flash = self.flash.max(strength);
@@ -370,12 +372,28 @@ fn dot(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Hyperspace> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32, size: Vec2) {
+            if levels.is_none() || moved {
+                let (beat, starts) = self.driver.hear(levels, dt, 0);
+                self.scene.beat = beat;
+                let _ = starts;
+            } else {
+                self.scene.beat.struck = None;
+            }
+            self.scene.feed(levels, moved, dt, size);
+        }
+    }
+
 
     const SIZE: Vec2 = vec2(760.0, 118.0);
 
     /// A flight fed `level` in every band for a second.
-    fn flying(level: f32) -> Hyperspace {
-        let mut h = Hyperspace::new();
+    fn flying(level: f32) -> Driven<Hyperspace> {
+        let mut h = Driven::new(Hyperspace::new());
         let levels = [level; BANDS];
         for _ in 0..50 {
             h.feed(Some(&levels), true, 0.02, SIZE);

@@ -42,7 +42,7 @@ use egui::{
 };
 use std::f32::consts::TAU;
 
-use crate::audio::analysis::onset::Beat;
+use crate::audio::analysis::Pulse;
 use super::draw::{Rng, ellipse, glow, level_at, ribbon, ring};
 use crate::palette;
 
@@ -249,7 +249,9 @@ pub struct Fire {
     owed: f32,
     /// The simulation clock, frozen along with the flame when paused.
     time: f32,
-    beat: Beat,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     rng: Rng,
     lit: bool,
     balls: Vec<Ball>,
@@ -295,7 +297,7 @@ impl Fire {
             bands: Vec::new(),
             owed: 0.0,
             time: 0.0,
-            beat: Beat::default(),
+            beat: Pulse::default(),
             rng: Rng::default(),
             lit: false,
             balls: Vec::new(),
@@ -336,7 +338,7 @@ impl Fire {
         if w < 4 || h < 4 || (levels.is_some() && !moved) {
             return;
         }
-        let struck = self.beat.feed(levels, dt);
+        let struck = self.beat.struck;
         let kick = self.beat.kick * KICK_HEAT;
         self.follow(levels, dt);
         self.was.clone_from(&self.source);
@@ -1054,6 +1056,22 @@ fn pixels_for(size: Vec2) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Fire> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32, size: Vec2) {
+            if levels.is_none() || moved {
+                let (beat, starts) = self.driver.hear(levels, dt, 0);
+                self.scene.beat = beat;
+                let _ = starts;
+            } else {
+                self.scene.beat.struck = None;
+            }
+            self.scene.feed(levels, moved, dt, size);
+        }
+    }
+
 
     /// The heat of each row, the top first.
     fn rows(f: &Fire) -> Vec<f32> {
@@ -1065,7 +1083,7 @@ mod tests {
 
     #[test]
     fn flames_rise_with_the_sound_and_burn_out() {
-        let mut f = Fire::new();
+        let mut f = Driven::new(Fire::new());
         let size = vec2(300.0, 90.0);
         let loud = vec![0.9; BANDS];
         for _ in 0..60 {
@@ -1197,7 +1215,7 @@ mod tests {
     #[test]
     fn a_strong_beat_sends_a_fireball_up_that_bursts() {
         let size = vec2(300.0, 90.0);
-        let mut f = Fire::new();
+        let mut f = Driven::new(Fire::new());
         let steady = [0.5; BANDS];
         // A steady opening should not launch a ball.
         for _ in 0..120 {

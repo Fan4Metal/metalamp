@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-use crate::audio::analysis::onset::Beat;
+use crate::audio::analysis::Pulse;
 use super::draw::{glow, ribbon};
 use crate::palette;
 
@@ -55,7 +55,9 @@ pub struct Synthwave {
     rows: VecDeque<Vec<f32>>,
     /// Rows owed (the fraction: how far towards the next one).
     due: f32,
-    beat: Beat,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     /// Distance travelled and strength of each pulse still on the grid.
     waves: Vec<(f32, f32)>,
 }
@@ -71,7 +73,7 @@ impl Synthwave {
         Synthwave {
             rows: VecDeque::new(),
             due: 0.0,
-            beat: Beat::default(),
+            beat: Pulse::default(),
             waves: Vec::new(),
         }
     }
@@ -80,7 +82,6 @@ impl Synthwave {
     /// sound heard since the frame before; `None`: nothing is heard, and
     /// flat rows come in for `dt` seconds.
     pub fn feed(&mut self, heard: Option<(Vec<f32>, f32)>, dt: f32) {
-        let playing = heard.is_some();
         let (row, seconds) = match heard {
             Some((levels, seconds)) => {
                 if self.rows.is_empty() {
@@ -108,7 +109,7 @@ impl Synthwave {
             *distance += seconds / WAVE_S;
         }
         self.waves.retain(|&(d, _)| d < 1.0 + WAVE_WIDTH);
-        if let Some(strength) = self.beat.feed(playing.then_some(&row), seconds) {
+        if let Some(strength) = self.beat.struck {
             self.waves.push((0.0, strength));
         }
         self.due += seconds / ROW_S;
@@ -317,6 +318,23 @@ fn mountain(row: &[f32], d: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Synthwave> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, heard: Option<(Vec<f32>, f32)>, dt: f32) {
+            match &heard {
+                Some((_, seconds)) if *seconds <= 0.0 => self.scene.beat.struck = None,
+                _ => {
+                    let seconds = heard.as_ref().map_or(dt, |h| h.1);
+                    let levels = heard.as_ref().map(|h| h.0.as_slice());
+                    self.scene.beat = self.driver.hear(levels, seconds, 0).0;
+                }
+            }
+            self.scene.feed(heard, dt);
+        }
+    }
+
 
     #[test]
     fn rows_come_in_and_fly_out() {
@@ -344,7 +362,7 @@ mod tests {
 
     #[test]
     fn a_beat_lights_the_grid_from_the_horizon_to_the_viewer() {
-        let mut s = Synthwave::new();
+        let mut s = Driven::new(Synthwave::new());
         let quiet = vec![0.1; BANDS];
         let mut hit = quiet.clone();
         hit[..BANDS / 6].fill(0.9);

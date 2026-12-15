@@ -14,7 +14,8 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, vec2};
 
-use crate::audio::analysis::onset::{Beat, ONSET_FROM, Onsets};
+use crate::audio::analysis::onset::ONSET_FROM;
+use crate::audio::analysis::Pulse;
 use super::draw::{Rng, ellipse, glow, ribbon};
 use crate::palette;
 use crate::settings::Visual;
@@ -57,8 +58,12 @@ struct Wire {
 
 pub struct Harp {
     wires: Vec<Wire>,
-    onsets: Onsets,
-    beat: Beat,
+    /// The notes started in each band since the frame before, set by
+    /// the visualizer before each feed (`Analysis::starts`).
+    pub starts: Vec<f32>,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     sweep: f32,
     pulse: f32,
     rng: Rng,
@@ -76,8 +81,8 @@ impl Harp {
     pub fn new() -> Harp {
         Harp {
             wires: Vec::new(),
-            onsets: Onsets::default(),
-            beat: Beat::default(),
+            starts: Vec::new(),
+            beat: Pulse::default(),
             sweep: 0.0,
             pulse: 0.0,
             rng: Rng::default(),
@@ -111,9 +116,10 @@ impl Harp {
             None if self.shown => (None, dt),
             None => return,
         };
-        let plucks = self.onsets.feed(levels, n, seconds);
+        let mut plucks = std::mem::take(&mut self.starts);
+        plucks.resize(n, 0.0);
         self.sweep += seconds / SWEEP_S;
-        if let Some(strength) = self.beat.feed(levels, seconds) {
+        if let Some(strength) = self.beat.struck {
             self.sweep = 0.0;
             self.pulse = strength;
         }
@@ -284,6 +290,24 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Harp> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, heard: Option<(&[f32], f32)>, dt: f32, width: f32) {
+            match heard {
+                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.struck = None,
+                _ => {
+                    let (levels, seconds) = heard.map_or((None, dt), |(l, s)| (Some(l), s));
+                    let (beat, starts) = self.driver.hear(levels, seconds, heard.map_or(Harp::strings(width), |h| h.0.len()));
+                    self.scene.beat = beat;
+                    self.scene.starts = starts;
+                }
+            }
+            self.scene.feed(heard, dt, width);
+        }
+    }
+
 
     const WIDTH: f32 = 400.0;
 
@@ -293,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_band_rising_plucks_its_string_once() {
-        let mut h = Harp::new();
+        let mut h = Driven::new(Harp::new());
         for _ in 0..30 {
             h.feed(Some((&quiet(), 0.02)), 0.02, WIDTH);
         }
@@ -322,7 +346,7 @@ mod tests {
 
     #[test]
     fn a_string_is_held_at_both_ends_and_swings_between() {
-        let mut h = Harp::new();
+        let mut h = Driven::new(Harp::new());
         let mut note = quiet();
         h.feed(Some((&note, 0.02)), 0.02, WIDTH);
         note[0] = 1.0;
@@ -342,7 +366,7 @@ mod tests {
 
     #[test]
     fn a_pluck_splits_along_the_string_and_a_beat_lights_the_bridge_in_order() {
-        let mut h = Harp::new();
+        let mut h = Driven::new(Harp::new());
         h.feed(Some((&quiet(), 0.02)), 0.02, WIDTH);
         let mut note = quiet();
         note[..3].fill(1.0);

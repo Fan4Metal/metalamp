@@ -1,5 +1,5 @@
 //! Ripples: a still pond seen from above its near shore, drops falling
-//! on it as notes start in the analyzer's bands (`onset::Onsets`): the
+//! on it as notes start in the analyzer's bands (`Analysis::starts`): the
 //! bass on the left, its rings wide, slow and long-lived, the treble on
 //! the right, small and quick. Each drop jumps up as a splash and sends
 //! out a few crests, ellipses flattened by the view, smaller further
@@ -14,7 +14,7 @@ use std::f32::consts::TAU;
 use egui::epaint::PathStroke;
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
-use crate::audio::analysis::onset::{Beat, Onsets};
+use crate::audio::analysis::Pulse;
 use super::draw::{Rng, glow};
 use crate::palette;
 use crate::settings::Visual;
@@ -113,8 +113,12 @@ impl Drop {
 
 pub struct Ripples {
     drops: Vec<Drop>,
-    onsets: Onsets,
-    beat: Beat,
+    /// The notes started in each band since the frame before, set by
+    /// the visualizer before each feed (`Analysis::starts`).
+    pub starts: Vec<f32>,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     rng: Rng,
     /// The sound heard, in seconds: the streaks' clock.
     time: f32,
@@ -132,8 +136,8 @@ impl Ripples {
     pub fn new() -> Ripples {
         Ripples {
             drops: Vec::new(),
-            onsets: Onsets::default(),
-            beat: Beat::default(),
+            starts: Vec::new(),
+            beat: Pulse::default(),
             rng: Rng::default(),
             time: 0.0,
             shown: false,
@@ -161,7 +165,8 @@ impl Ripples {
             d.age += seconds;
         }
         self.drops.retain(|d| !d.gone());
-        let mut starts = self.onsets.feed(levels, BANDS, seconds);
+        let mut starts = std::mem::take(&mut self.starts);
+        starts.resize(BANDS, 0.0);
         // A drum often lights many adjacent bands over several frames.
         // Pick the strongest starts first, sharing space in a narrow bar.
         let gap = (68.0 / width.max(1.0)).clamp(0.13, 0.42);
@@ -186,7 +191,7 @@ impl Ripples {
             let y = self.rng.between(FARTHEST, NEAREST);
             self.drops.push(Drop { x, y, place, strength, age: 0.0, great: false });
         }
-        if let Some(strength) = self.beat.feed(levels, seconds) {
+        if let Some(strength) = self.beat.struck {
             let x = self.rng.between(0.35, 0.65);
             self.drops.push(Drop {
                 x,
@@ -335,6 +340,24 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Ripples> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, heard: Option<(&[f32], f32)>, dt: f32, width: f32) {
+            match heard {
+                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.struck = None,
+                _ => {
+                    let (levels, seconds) = heard.map_or((None, dt), |(l, s)| (Some(l), s));
+                    let (beat, starts) = self.driver.hear(levels, seconds, BANDS);
+                    self.scene.beat = beat;
+                    self.scene.starts = starts;
+                }
+            }
+            self.scene.feed(heard, dt, width);
+        }
+    }
+
 
     /// Under a beat's least bass: no great wave.
     fn quiet() -> Vec<f32> {
@@ -343,7 +366,7 @@ mod tests {
 
     #[test]
     fn a_note_drops_where_its_band_lies() {
-        let mut r = Ripples::new();
+        let mut r = Driven::new(Ripples::new());
         for _ in 0..20 {
             r.feed(Some((&quiet(), 0.02)), 0.02, 760.0);
         }
@@ -371,7 +394,7 @@ mod tests {
 
     #[test]
     fn compact_pond_separates_and_limits_simultaneous_drops() {
-        let mut r = Ripples::new();
+        let mut r = Driven::new(Ripples::new());
         for _ in 0..8 {
             for _ in 0..10 {
                 r.feed(Some((&quiet(), 0.02)), 0.02, 164.0);
@@ -386,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_beat_sends_a_great_wave() {
-        let mut r = Ripples::new();
+        let mut r = Driven::new(Ripples::new());
         for _ in 0..30 {
             r.feed(Some((&[0.1; BANDS], 0.02)), 0.02, 760.0);
         }
@@ -419,7 +442,7 @@ mod tests {
 
     #[test]
     fn stopped_the_rings_run_out_and_the_pond_goes() {
-        let mut r = Ripples::new();
+        let mut r = Driven::new(Ripples::new());
         r.feed(Some((&quiet(), 0.02)), 0.02, 760.0);
         r.feed(Some((&[1.0; BANDS], 0.02)), 0.02, 760.0);
         assert!(!r.drops.is_empty());

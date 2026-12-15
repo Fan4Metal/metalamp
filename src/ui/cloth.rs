@@ -16,7 +16,7 @@ use std::f32::consts::TAU;
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
-use crate::audio::analysis::onset::Beat;
+use crate::audio::analysis::Pulse;
 use super::draw::{Rng, glow, level_at};
 use crate::palette;
 use crate::settings::Visual;
@@ -72,7 +72,9 @@ pub struct Cloth {
     /// Steps and drops owed (fractions carried on).
     owed: f32,
     rain: f32,
-    beat: Beat,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     rng: Rng,
     /// Something was heard since the sheet last went still.
     shown: bool,
@@ -93,7 +95,7 @@ impl Cloth {
             time: 0.0,
             owed: 0.0,
             rain: 0.0,
-            beat: Beat::default(),
+            beat: Pulse::default(),
             rng: Rng::default(),
             shown: false,
         }
@@ -112,11 +114,11 @@ impl Cloth {
                 self.shown = true;
                 self.levels.clear();
                 self.levels.extend_from_slice(levels);
-                self.run(true, seconds);
+                self.run(seconds);
             }
             None if self.shown => {
                 self.levels.fill(0.0);
-                self.run(false, dt);
+                self.run(dt);
                 if self.still() {
                     *self = Cloth::new();
                 }
@@ -125,10 +127,9 @@ impl Cloth {
         }
     }
 
-    fn run(&mut self, heard: bool, seconds: f32) {
+    fn run(&mut self, seconds: f32) {
         self.time += seconds;
-        let levels = heard.then_some(self.levels.as_slice());
-        if let Some(strength) = self.beat.feed(levels, seconds) {
+        if let Some(strength) = self.beat.struck {
             let i = self.rng.between(0.15, 0.85) * (COLS - 1) as f32;
             let j = self.rng.between(0.3, 0.85) * (ROWS - 1) as f32;
             self.blow(i, j, STONE * strength, STONE_RADIUS);

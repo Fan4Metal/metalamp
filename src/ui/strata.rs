@@ -19,7 +19,7 @@ use std::f32::consts::TAU;
 use egui::epaint::PathStroke;
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 
-use crate::audio::analysis::onset::Beat;
+use crate::audio::analysis::Pulse;
 use super::draw::glow;
 use super::visual::smoothed;
 use crate::palette;
@@ -78,7 +78,9 @@ pub struct Strata {
     due: f32,
     /// The sound heard, in seconds: the vibration's clock.
     time: f32,
-    beat: Beat,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     /// The plucks running: their place (a share of the width from the
     /// nut) and strength.
     plucks: Vec<(f32, f32)>,
@@ -96,7 +98,7 @@ impl Strata {
             columns: VecDeque::new(),
             due: 0.0,
             time: 0.0,
-            beat: Beat::default(),
+            beat: Pulse::default(),
             plucks: Vec::new(),
         }
     }
@@ -137,7 +139,7 @@ impl Strata {
             return;
         }
         self.time += seconds;
-        let struck = self.beat.feed(heard.map(|_| column.as_slice()), seconds);
+        let struck = self.beat.struck;
         for pluck in &mut self.plucks {
             pluck.0 += PLUCK_SPEED * seconds;
         }
@@ -321,6 +323,24 @@ fn smoothstep(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Strata> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, heard: Option<(&[f32], f32)>, dt: f32, size: Vec2) {
+            match heard {
+                Some((_, seconds)) if seconds <= 0.0 => self.scene.beat.struck = None,
+                _ => {
+                    let (levels, seconds) = heard.map_or((None, dt), |(l, s)| (Some(l), s));
+                    let (beat, starts) = self.driver.hear(levels, seconds, 0);
+                    self.scene.beat = beat;
+                    let _ = starts;
+                }
+            }
+            self.scene.feed(heard, dt, size);
+        }
+    }
+
 
     const SIZE: Vec2 = Vec2::new(400.0, 90.0);
 
@@ -378,7 +398,7 @@ mod tests {
 
     #[test]
     fn a_beat_plucks_and_the_pluck_runs_off() {
-        let mut s = Strata::new();
+        let mut s = Driven::new(Strata::new());
         let bands = Strata::lines(SIZE.y);
         let quiet = vec![0.1; bands];
         for _ in 0..30 {

@@ -31,11 +31,9 @@ use std::f32::consts::{PI, TAU};
 use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2};
 
 use crate::palette::{self, VisualPalette};
-use crate::audio::analysis::onset::Beat;
+use crate::audio::analysis::Pulse;
 use super::draw::Rng;
 
-/// The bands of the levels fed (the bass and the overall level).
-pub const BANDS: usize = 32;
 /// The wave drawn each frame: the last so many seconds heard.
 pub const WAVE_S: f32 = 0.025;
 /// The picture's pixels at most, and its width at most (a pixel a point
@@ -302,13 +300,12 @@ impl Scene {
     }
 }
 
-/// The sound heard now: the last `WAVE_S` of it (mono), their side when
-/// known, and the levels of `BANDS` bands.
+/// The sound heard now: the last `WAVE_S` of it (mono) and their side
+/// when known.
 #[derive(Clone, Copy)]
 pub struct Sound<'a> {
     pub wave: &'a [f32],
     pub side: Option<&'a [f32]>,
-    pub levels: &'a [f32],
 }
 
 /// An echo shown: its share, zoom and turn.
@@ -369,7 +366,9 @@ pub struct Vortex {
     time: f32,
     /// How far the colours' places have run.
     hue: f32,
-    beat: Beat,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     /// The samples' peak followed.
     peak: f32,
     /// The scene playing, the one it blends from, how far (1: done), and
@@ -413,7 +412,7 @@ impl Vortex {
             lit: false,
             time: 0.0,
             hue: 0.0,
-            beat: Beat::default(),
+            beat: Pulse::default(),
             peak: PEAK_LEAST,
             scene: 0,
             from: 0,
@@ -444,7 +443,8 @@ impl Vortex {
         if w < 8 || h < 8 || (heard.is_some() && !moved) {
             return;
         }
-        let kicked = self.beat.feed_with_decay(heard.map(|s| s.levels), dt, KICK_S).is_some();
+        let kicked = self.beat.struck.is_some();
+        self.beat.kick = self.beat.kick_with(KICK_S);
         if heard.is_none() && !self.lit {
             return;
         }
@@ -959,12 +959,8 @@ mod tests {
     use super::*;
     use egui::vec2;
 
-    fn sound<'a>(wave: &'a [f32], levels: &'a [f32]) -> Option<Sound<'a>> {
-        Some(Sound {
-            wave,
-            side: None,
-            levels,
-        })
+    fn sound(wave: &[f32]) -> Option<Sound<'_>> {
+        Some(Sound { wave, side: None })
     }
 
     #[test]
@@ -982,14 +978,13 @@ mod tests {
     fn a_wave_leaves_a_trail_that_fades_out() {
         let mut v = Vortex::new();
         let size = vec2(200.0, 60.0);
-        let levels = vec![0.5; BANDS];
         let flat = vec![0.0; 1000];
         // Nothing new heard: nothing drawn.
-        v.feed(sound(&flat, &levels), false, 0.02, size);
+        v.feed(sound(&flat), false, 0.02, size);
         assert!(!v.active());
         // A flat wave lights a thin line within the carrier's reach of the
         // middle, and nothing else.
-        v.feed(sound(&flat, &levels), true, 0.02, size);
+        v.feed(sound(&flat), true, 0.02, size);
         assert!(v.active());
         let lit_rows = |v: &Vortex, x: usize| -> Vec<usize> {
             (0..v.height)
@@ -1003,13 +998,13 @@ mod tests {
         // Half a second on: the line has run on its carrier and its trail
         // flown outwards: many rows lit.
         for _ in 0..25 {
-            v.feed(sound(&flat, &levels), true, 0.02, size);
+            v.feed(sound(&flat), true, 0.02, size);
         }
         let rows = lit_rows(&v, 100);
         assert!(rows.len() >= 8, "{rows:?}");
         // Paused, the picture stands.
         let before = v.pixels.clone();
-        v.feed(sound(&flat, &levels), false, 0.02, size);
+        v.feed(sound(&flat), false, 0.02, size);
         assert_eq!(v.pixels, before);
         // Stopped, it fades until nothing is left.
         let light = |v: &Vortex| v.pixels.iter().map(|p| p[3]).sum::<f32>();
@@ -1029,14 +1024,12 @@ mod tests {
         let mut v = Vortex::new();
         let size = vec2(200.0, 60.0);
         let flat = vec![0.0; 1000];
-        let quiet = vec![0.1; BANDS];
         for _ in 0..20 {
-            v.feed(sound(&flat, &quiet), true, 0.02, size);
+            v.feed(sound(&flat), true, 0.02, size);
         }
         assert_eq!(v.beat.kick, 0.0);
-        let mut beat = vec![0.3; BANDS];
-        beat[..BANDS / 6].fill(0.9);
-        v.feed(sound(&flat, &beat), true, 0.02, size);
+        v.beat = Pulse::beat(0.9);
+        v.feed(sound(&flat), true, 0.02, size);
         assert!(v.beat.kick > 0.0);
     }
 
@@ -1050,7 +1043,6 @@ mod tests {
     #[test]
     fn every_scene_draws_and_fades() {
         let size = vec2(300.0, 80.0);
-        let levels = vec![0.6; BANDS];
         let wave = tone(1200, 7.0, 0.5);
         let side = tone(1200, 3.0, 0.1);
         for (i, scene) in SCENES.iter().enumerate() {
@@ -1064,7 +1056,6 @@ mod tests {
                 let s = Sound {
                     wave: &wave,
                     side: Some(&side),
-                    levels: &levels,
                 };
                 v.feed(Some(s), true, 0.02, size);
             }
@@ -1086,16 +1077,13 @@ mod tests {
         let mut v = Vortex::new();
         let size = vec2(200.0, 60.0);
         let wave = tone(1000, 5.0, 0.4);
-        let quiet = vec![0.1; BANDS];
-        let mut beat = vec![0.3; BANDS];
-        beat[..BANDS / 6].fill(0.9);
         let mut seen = vec![0];
         let mut changes = Vec::new();
         // Two minutes at 50 frames a second, a beat every half second.
         for frame in 0..6000 {
-            let levels = if frame % 25 == 0 { &beat } else { &quiet };
+            v.beat = if frame % 25 == 0 { Pulse::beat(0.9) } else { Pulse::default() };
             let before = v.scene;
-            v.feed(sound(&wave, levels), true, 0.02, size);
+            v.feed(sound(&wave), true, 0.02, size);
             if v.scene != before {
                 assert_ne!(v.scene, before);
                 assert_eq!(v.from, before);
@@ -1115,8 +1103,9 @@ mod tests {
         seen.dedup();
         assert!(seen.len() >= 3, "{seen:?}");
         // Paused, no time passes for the scene.
+        v.beat = Pulse::default();
         let played = v.played;
-        v.feed(sound(&wave, &quiet), false, 0.02, size);
+        v.feed(sound(&wave), false, 0.02, size);
         assert_eq!(v.played, played);
     }
 
@@ -1147,10 +1136,9 @@ mod tests {
         let mut v = Vortex::new();
         let size = vec2(200.0, 60.0);
         let wave = tone(1000, 5.0, 0.4);
-        let quiet = vec![0.1; BANDS];
         let mut at = None;
         for frame in 0..2000 {
-            v.feed(sound(&wave, &quiet), true, 0.02, size);
+            v.feed(sound(&wave), true, 0.02, size);
             if v.scene != 0 {
                 at = Some(frame as f32 * 0.02);
                 break;
@@ -1179,9 +1167,8 @@ mod tests {
     fn a_mirrored_echo_makes_the_picture_symmetric() {
         let mut v = Vortex::new();
         let size = vec2(120.0, 40.0);
-        let levels = vec![0.5; BANDS];
         let wave = tone(1000, 4.0, 0.5);
-        v.feed(sound(&wave, &levels), true, 0.02, size);
+        v.feed(sound(&wave), true, 0.02, size);
         // Something only on the left.
         let (w, h) = (v.width, v.height);
         v.pixels.fill([0.0; 4]);

@@ -15,7 +15,7 @@ use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Rect, pos2};
 
-use crate::audio::analysis::onset::Beat;
+use crate::audio::analysis::Pulse;
 use super::draw::{glow, level_at};
 use crate::palette;
 
@@ -54,7 +54,9 @@ pub struct Aurora {
     levels: Vec<f32>,
     /// The curtains' clock, running faster as the music is louder.
     time: f32,
-    beat: Beat,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
     /// The surges running across: their place (a share of the width) and
     /// strength.
     surges: Vec<(f32, f32)>,
@@ -71,7 +73,7 @@ impl Aurora {
         Aurora {
             levels: vec![0.0; BANDS],
             time: 0.0,
-            beat: Beat::default(),
+            beat: Pulse::default(),
             surges: Vec::new(),
         }
     }
@@ -88,7 +90,7 @@ impl Aurora {
             surge.0 += SURGE_SPEED * dt;
         }
         self.surges.retain(|s| s.0 < 1.0 + 3.0 * SURGE_WIDTH);
-        if let Some(strength) = self.beat.feed(levels, dt) {
+        if let Some(strength) = self.beat.struck {
             self.surges.push((-SURGE_WIDTH, strength));
         }
         for (i, shown) in self.levels.iter_mut().enumerate() {
@@ -227,6 +229,22 @@ impl Aurora {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Aurora> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32) {
+            if levels.is_none() || moved {
+                let (beat, starts) = self.driver.hear(levels, dt, 0);
+                self.scene.beat = beat;
+                let _ = starts;
+            } else {
+                self.scene.beat.struck = None;
+            }
+            self.scene.feed(levels, moved, dt);
+        }
+    }
+
 
     #[test]
     fn rises_quickly_falls_slowly_and_fades() {
@@ -270,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_beat_sends_a_surge_across() {
-        let mut a = Aurora::new();
+        let mut a = Driven::new(Aurora::new());
         for _ in 0..30 {
             a.feed(Some(&[0.1; BANDS]), true, 0.02);
         }

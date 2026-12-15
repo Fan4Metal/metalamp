@@ -63,16 +63,13 @@ impl Analyzer {
         ((width / pitch) as usize).clamp(8, 256)
     }
 
-    /// Moves the bars on with the samples heard now (`N` of them at
-    /// `rate`; `None`: silence) for `bands` bars.
-    pub fn feed(&mut self, samples: Option<&[f32]>, rate: u32, bands: usize) {
+    /// Moves the bars on with the levels of the `bands` bands heard now
+    /// (`Analysis::levels`; `None`: silence).
+    pub fn feed(&mut self, levels: Option<Vec<f32>>, bands: usize) {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = now;
-        let levels = match samples {
-            Some(s) if s.len() == N && rate > 0 => self.levels(s, rate, bands),
-            _ => vec![0.0; bands],
-        };
+        let levels = levels.filter(|l| l.len() == bands).unwrap_or_else(|| vec![0.0; bands]);
         self.update_bars(levels, dt);
     }
 
@@ -411,7 +408,7 @@ mod tests {
     fn silence_shows_nothing() {
         let mut a = Analyzer::new();
         assert!(a.levels(&vec![0.0; N], 44100, 32).iter().all(|&l| l == 0.0));
-        a.feed(None, 0, 32);
+        a.feed(None, 32);
         assert!(!a.active());
     }
 
@@ -440,12 +437,12 @@ mod tests {
     #[test]
     fn bars_fall_and_peaks_hold() {
         let mut a = Analyzer::new();
-        a.feed(None, 0, 4);
+        a.feed(None, 4);
         a.bars = vec![1.0; 4];
         a.peaks = vec![(1.0, -PEAK_HOLD_S); 4];
         // A frame of 0.1 s of silence: the bars fall, the peaks hold.
         a.last = Instant::now() - std::time::Duration::from_millis(100);
-        a.feed(None, 0, 4);
+        a.feed(None, 4);
         assert!(a.bars[0] < 0.8 && a.bars[0] > 0.7, "{}", a.bars[0]);
         assert_eq!(a.peaks[0].0, 1.0);
         assert!(a.active());

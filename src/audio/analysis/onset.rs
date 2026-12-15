@@ -1,6 +1,7 @@
 //! Attacks in the levels of the spectrum's bands (`spectrum::levels`): the
 //! beat in the bass (`Beat`) and a note starting in each band (`Onsets`),
-//! both from `Attack`, a level rising over its running means.
+//! both from `Attack`, a level rising over its running means; the bass and
+//! the level shown (`bass_and_level`).
 
 /// A transient must stand out both from the last few frames and from
 /// the surrounding passage. The levels cover 60 dB, so a rise of
@@ -10,9 +11,10 @@ const SLOW_S: f32 = 0.24;
 const GAP_S: f32 = 0.12;
 const RISE: f32 = 0.045;
 const LEAST: f32 = 0.16;
+/// A beat's kick fades to nothing in this long.
 pub const KICK_S: f32 = 0.3;
 /// The levels shown fall the whole way in this long.
-const FALL_S: f32 = 0.3;
+pub const FALL_S: f32 = 0.3;
 
 /// Two exponential averages of a logarithmic level. The fast one
 /// rejects gradual swells, the slow one rejects a brief dip and return.
@@ -48,13 +50,20 @@ impl Attack {
     }
 }
 
+/// The bass (the lowest sixth of the bands) and the mean of all of
+/// `levels`.
+pub fn bass_and_level(levels: &[f32]) -> (f32, f32) {
+    let low = (levels.len() / 6).max(1).min(levels.len());
+    (mean(&levels[..low]), mean(levels))
+}
+
+fn mean(s: &[f32]) -> f32 {
+    s.iter().sum::<f32>() / s.len().max(1) as f32
+}
+
+/// The beat: an attack of the drum, the bass and the band over it.
 #[derive(Default)]
 pub struct Beat {
-    /// The bass and the overall level shown, falling at `FALL_S`.
-    pub bass: f32,
-    pub level: f32,
-    /// The last beat's height, fading to 0 in `KICK_S`.
-    pub kick: f32,
     attack: Attack,
     bands: usize,
 }
@@ -63,24 +72,9 @@ impl Beat {
     /// Moves on by `dt` seconds with the levels heard now (`None`:
     /// nothing): the strength of a beat struck now (0.4–1), if one is.
     pub fn feed(&mut self, levels: Option<&[f32]>, dt: f32) -> Option<f32> {
-        self.feed_with_decay(levels, dt, KICK_S)
-    }
-
-    pub fn feed_with_decay(
-        &mut self,
-        levels: Option<&[f32]>,
-        dt: f32,
-        decay: f32,
-    ) -> Option<f32> {
         let levels = levels.unwrap_or_default();
         let low = (levels.len() / 6).max(1).min(levels.len());
-        let mean = |s: &[f32]| s.iter().sum::<f32>() / s.len().max(1) as f32;
-        let bass = mean(&levels[..low]);
-        let level = mean(levels);
-        self.bass = bass.max(self.bass - dt / FALL_S).max(0.0);
-        self.level = level.max(self.level - dt / FALL_S).max(0.0);
-        self.kick = (self.kick - dt / decay).max(0.0);
-
+        let (bass, _) = bass_and_level(levels);
         // The next sixth (roughly 110–300 Hz) catches the start of
         // a drum stroke even over a sustained low bass note. Count up
         // to 6 dB above the low bass. At one third weight this can add
@@ -88,14 +82,12 @@ impl Beat {
         let upper = levels.get(low..2 * low).map_or(bass, mean);
         let drum = (2.0 * bass + upper.min(bass + 0.1)) / 3.0;
         if self.bands != levels.len() {
-            // Opening a scene or resizing its spectrum isn't a beat.
+            // The first levels, or another count of bands, are no beat.
             self.bands = levels.len();
             self.attack = Attack::at(drum);
             return None;
         }
-        let strength = self.attack.feed(drum, dt, LEAST, RISE)?;
-        self.kick = strength;
-        Some(strength)
+        self.attack.feed(drum, dt, LEAST, RISE)
     }
 }
 
@@ -144,14 +136,15 @@ mod tests {
         let mut loud = vec![0.3; 24];
         loud[..4].fill(0.9);
         assert!(beat.feed(Some(&loud), 0.02).is_some());
-        assert!(beat.kick > 0.0);
         // Not again at once.
         assert_eq!(beat.feed(Some(&loud), 0.02), None);
-        // Nothing heard: no beats, the levels fall.
+        // Nothing heard: no beats.
         for _ in 0..30 {
             assert_eq!(beat.feed(None, 0.02), None);
         }
-        assert_eq!((beat.bass, beat.level, beat.kick), (0.0, 0.0, 0.0));
+        let (bass, level) = bass_and_level(&loud);
+        assert!((bass - 0.9).abs() < 1e-6 && (level - 0.4).abs() < 1e-6);
+        assert_eq!(bass_and_level(&[]), (0.0, 0.0));
     }
 
     #[test]
@@ -165,7 +158,6 @@ mod tests {
         for _ in 0..50 {
             assert_eq!(beat.feed(Some(&[0.95; 24]), 0.02), None);
         }
-        assert_eq!(beat.kick, 0.0);
         assert_eq!(beat.feed(Some(&[1.0; 8]), 0.02), None);
     }
 

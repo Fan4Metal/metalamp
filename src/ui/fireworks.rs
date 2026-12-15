@@ -1,5 +1,5 @@
 //! Fireworks (in the sparks' place: a fountain of streaks the user found
-//! dull). Rockets go up as notes start in the bands (`onset::Onsets`, the
+//! dull). Rockets go up as notes start in the bands (`Analysis::starts`, the
 //! bass on the left, the treble on the right) and wait near the top of
 //! their climb for the next clear note in their stretch, bursting on it as
 //! small shells (going out unburst if none comes), so every burst is on
@@ -22,7 +22,7 @@ use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 
-use crate::audio::analysis::onset::{Beat, Onsets};
+use crate::audio::analysis::Pulse;
 use super::draw::{Rng, glow};
 use crate::palette;
 use crate::settings::Visual;
@@ -31,7 +31,7 @@ use crate::settings::Visual;
 pub const BANDS: usize = 24;
 /// The bands gathered into this many for the notes that send rockets up,
 /// each from its own stretch of the ground.
-const GROUPS: usize = 8;
+pub const GROUPS: usize = 8;
 /// A group sends a rocket up at most this often; at most `MOST_ROCKETS`
 /// climb at once.
 const LAUNCH_GAP_S: f32 = 0.2;
@@ -198,8 +198,12 @@ pub struct Fireworks {
     rockets: Vec<Rocket>,
     flashes: Vec<Flash>,
     size: Vec2,
-    beat: Beat,
-    onsets: Onsets,
+    /// The beat heard, set by the visualizer before each feed
+    /// (`Analysis::pulse`).
+    pub beat: Pulse,
+    /// The notes started in each band since the frame before, set by
+    /// the visualizer before each feed (`Analysis::starts`).
+    pub starts: Vec<f32>,
     /// Since each group last sent a rocket up, and since any did.
     since: [f32; GROUPS],
     idle: f32,
@@ -227,8 +231,8 @@ impl Fireworks {
             rockets: Vec::new(),
             flashes: Vec::new(),
             size: Vec2::ZERO,
-            beat: Beat::default(),
-            onsets: Onsets::default(),
+            beat: Pulse::default(),
+            starts: Vec::new(),
             since: [LAUNCH_GAP_S; GROUPS],
             idle: 0.0,
             since_large: LARGE_GAP_S,
@@ -257,9 +261,9 @@ impl Fireworks {
             return;
         }
         let dt = dt.min(MOST_DT);
-        let struck = self.beat.feed(levels, dt);
-        let groups = levels.map(grouped);
-        let starts = self.onsets.feed(groups.as_deref(), GROUPS, dt);
+        let struck = self.beat.struck;
+        let mut starts = std::mem::take(&mut self.starts);
+        starts.resize(GROUPS, 0.0);
         for s in &mut self.since {
             *s += dt;
         }
@@ -861,21 +865,6 @@ fn large(strength: f32) -> f32 {
     0.75 + 0.25 * strength
 }
 
-/// The levels gathered into `GROUPS`, each the loudest of its bands.
-fn grouped(levels: &[f32]) -> Vec<f32> {
-    let n = levels.len();
-    (0..GROUPS)
-        .map(|g| {
-            if n == 0 {
-                return 0.0;
-            }
-            let a = (g * n / GROUPS).min(n - 1);
-            let b = ((g + 1) * n / GROUPS).clamp(a + 1, n);
-            levels[a..b].iter().copied().fold(0.0, f32::max)
-        })
-        .collect()
-}
-
 /// The upper third's share of the levels (0–1; a third when even).
 fn treble_share(levels: &[f32]) -> f32 {
     let all: f32 = levels.iter().sum();
@@ -956,12 +945,28 @@ fn dot(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::analysis::Driven;
+
+    impl Driven<Fireworks> {
+        /// As the visualizer feeds it.
+        fn feed(&mut self, levels: Option<&[f32]>, moved: bool, dt: f32, size: Vec2) {
+            if levels.is_none() || moved {
+                let (beat, starts) = self.driver.hear(levels, dt.min(MOST_DT), GROUPS);
+                self.scene.beat = beat;
+                self.scene.starts = starts;
+            } else {
+                self.scene.beat.struck = None;
+            }
+            self.scene.feed(levels, moved, dt, size);
+        }
+    }
+
 
     const SIZE: Vec2 = vec2(760.0, 118.0);
 
     /// A display fed `quiet` levels for a second, so the means settle.
-    fn settled(quiet: f32) -> Fireworks {
-        let mut f = Fireworks::new();
+    fn settled(quiet: f32) -> Driven<Fireworks> {
+        let mut f = Driven::new(Fireworks::new());
         let levels = vec![quiet; BANDS];
         for _ in 0..50 {
             f.feed(Some(&levels), true, 0.02, SIZE);
@@ -1135,18 +1140,6 @@ mod tests {
         assert_eq!(f.sparks[0].age, 0.0);
     }
 
-    #[test]
-    fn groups_are_their_loudest_bands() {
-        let mut levels = vec![0.0; BANDS];
-        levels[4] = 0.5;
-        levels[23] = 0.9;
-        let g = grouped(&levels);
-        assert_eq!(g.len(), GROUPS);
-        assert_eq!((g[1], g[7], g[0]), (0.5, 0.9, 0.0));
-        assert_eq!(grouped(&[]), vec![0.0; GROUPS]);
-        assert_eq!(grouped(&[0.3; 3]).len(), GROUPS);
-    }
-
     /// How the bursts follow a real file (`METALAMP_SAMPLE`, 20 s from
     /// `METALAMP_FROM` s): how many and of what, and the light of the new
     /// bursts against the bass's rise over its recent mean.
@@ -1160,13 +1153,14 @@ mod tests {
         // The events the scene hears, heard alike beside it: a burst on
         // the frame of one is on the music.
         let (mut beat, mut onsets) = (Beat::default(), Onsets::default());
+        use crate::audio::analysis::{grouped, onset::{Beat, Onsets}};
         let (mut on_music, mut events) = (0, 0);
         let (mut beat_hist, mut note_hist, mut size_hist) = ([0; 7], [0; 7], [0; 7]);
         let bin = |v: f32| (((v - 0.4) / 0.1) as usize).min(6);
         let all = crate::ui::visual::tests::real_file_levels(BANDS);
         for levels in &all {
             let struck = beat.feed(Some(levels), 0.02);
-            let starts = onsets.feed(Some(&grouped(levels)), GROUPS, 0.02);
+            let starts = onsets.feed(Some(&grouped(levels, GROUPS)), GROUPS, 0.02);
             if let Some(b) = struck {
                 beat_hist[bin(b)] += 1;
             }
@@ -1175,6 +1169,8 @@ mod tests {
             }
             let event = struck.is_some() | starts.iter().any(|&s| s > 0.0);
             events += usize::from(event);
+            f.beat = struck.map_or_else(Pulse::default, Pulse::beat);
+            f.starts = starts.clone();
             f.feed(Some(levels), true, 0.02, SIZE);
             let new: Vec<&Flash> = f.flashes.iter().filter(|x| x.age <= 0.021).collect();
             if event {

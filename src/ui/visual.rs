@@ -41,7 +41,8 @@ use crate::audio::vis::Heard;
 use crate::palette;
 use crate::settings::Visual;
 use crate::ui::aurora::{self, Aurora};
-use crate::audio::analysis::onset::Beat;
+use crate::audio::analysis::{Analysis, OnsetLayout};
+pub use crate::audio::analysis::FETCH;
 use super::draw::level_at;
 use crate::ui::cloth::{self, Cloth};
 use crate::ui::fire::{self, Fire};
@@ -62,27 +63,20 @@ use crate::ui::synthwave::{self, Synthwave};
 use crate::ui::vortex::{self, Vortex};
 use crate::ui::waveform::{self, Waveform};
 
-/// The frames asked of the tap each frame: the analyzer's window, and
-/// what is heard between two frames at 50 frames a second up to 192 kHz.
-pub const FETCH: usize = 8192;
-/// The most time owed to a scene standing without new sound: a few of the
-/// device clock's steps, so a pause owes it no jump when it plays on.
-const UNSPENT_MOST: f32 = 0.05;
-
-/// The time a scene that stands while nothing new is heard (paused) moves
-/// by in a frame of `dt`: a frame that hears nothing new (`waiting`) keeps
-/// its time in `unspent`, and the next one that hears something takes it.
-/// The device's clock moves every 10 ms or so, and the frames the pointer
-/// asks for between its steps were time lost, the scene slowing while the
-/// pointer moved.
-fn spend(unspent: &mut f32, waiting: bool, dt: f32) -> f32 {
-    if waiting {
-        *unspent = (*unspent + dt).min(UNSPENT_MOST);
-        dt
-    } else {
-        (dt + std::mem::take(unspent)).min(0.1)
+/// The bands `visual` wants the notes starting in, for a display of
+/// `size` (`Analysis::starts`).
+fn onset_layout(visual: Visual, size: Vec2) -> Option<OnsetLayout> {
+    match visual {
+        Visual::Harp => Some(OnsetLayout::bands(Harp::strings(size.x))),
+        Visual::Ripples => Some(OnsetLayout::bands(ripples::BANDS)),
+        Visual::Fireworks => Some(OnsetLayout {
+            bands: fireworks::BANDS,
+            groups: fireworks::GROUPS,
+        }),
+        _ => None,
     }
 }
+
 /// The time of a column of the spectrogram, and its width in points.
 const COLUMN_S: f32 = 0.02;
 const GRAM_PITCH: f32 = 2.0;
@@ -104,8 +98,8 @@ const GRAM_BAR: usize = 3;
 const GRAM_FALL_S: f32 = 0.5;
 const GRAM_HOLD_S: f32 = 0.4;
 const GRAM_PEAK_FALL_S: f32 = 0.9;
-/// A beat (`onset::Beat`) brightens the columns written while its kick
-/// lasts by this share, and lights the live spectrum.
+/// A beat (`Analysis::kick_at`) brightens the columns written while its
+/// kick lasts by this share, and lights the live spectrum.
 const GRAM_KICK: f32 = 0.25;
 /// The share of the history's width on the left over which it fades.
 const GRAM_FADE: f32 = 0.2;
@@ -136,6 +130,9 @@ const PIANO_LIGHT_FROM: f32 = 0.35;
 const PIANO_LIGHT_SPAN: f32 = 0.4;
 
 pub struct Visualizer {
+    /// The analysis of the sound heard, which every scene reads; it goes
+    /// on when another visualization is chosen.
+    analysis: Analysis,
     analyzer: Analyzer,
     notes: Notes,
     chroma: VecDeque<[f32; 12]>,
@@ -173,19 +170,13 @@ pub struct Visualizer {
     /// anew.
     gram_drawn: Option<(u64, palette::VisualPalette, Color32, usize)>,
     gram_count: u64,
-    /// The spectrogram's beat, its live spectrum and the live peaks (level,
-    /// time left held).
-    gram_beat: Beat,
+    /// The spectrogram's live spectrum and the live peaks (level, time
+    /// left held).
     gram_live: Vec<f32>,
     gram_peaks: Vec<(f32, f32)>,
     scope: Scope,
-    /// The tap's end at the frame before (`None`: nothing heard then).
-    end: Option<u64>,
     /// Silence owed while nothing is heard, in seconds.
     idle: f32,
-    /// The time of frames that heard nothing new while playing, owed to
-    /// the scenes that stand without it (`UNSPENT_MOST` at most).
-    unspent: f32,
     last: Instant,
     shown: Visual,
     /// The app icon shown while off.
@@ -201,6 +192,7 @@ impl Default for Visualizer {
 impl Visualizer {
     pub fn new() -> Visualizer {
         Visualizer {
+            analysis: Analysis::new(),
             analyzer: Analyzer::new(),
             notes: Notes::new(),
             chroma: VecDeque::new(),
@@ -228,13 +220,10 @@ impl Visualizer {
             gram_texture: None,
             gram_drawn: None,
             gram_count: 0,
-            gram_beat: Beat::default(),
             gram_live: Vec::new(),
             gram_peaks: Vec::new(),
             scope: Scope::default(),
-            end: None,
             idle: 0.0,
-            unspent: 0.0,
             last: Instant::now(),
             shown: Visual::default(),
             icon: None,
@@ -243,7 +232,10 @@ impl Visualizer {
 
     /// Moves `visual` on with the `FETCH` frames heard now (`None`:
     /// nothing is heard) and, for the stereo displays, their side,
-    /// for a display of `size` (`None`: none shown).
+    /// for a display of `size` (`None`: none shown). The analysis
+    /// (`Analysis::feed`) moves on first; each scene takes from it the
+    /// levels of its bands, the beat (`Pulse`, set as its `beat` before its
+    /// feed) and the notes started in its bands (`starts`).
     pub fn feed(
         &mut self,
         visual: Visual,
@@ -255,8 +247,9 @@ impl Visualizer {
         let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = now;
         if visual != self.shown {
-            // Another one: the last one's state goes.
+            // Another one: the last one's state goes; the analysis goes on.
             *self = Visualizer {
+                analysis: std::mem::take(&mut self.analysis),
                 gram_texture: self.gram_texture.take(),
                 icon: self.icon.take(),
                 shown: visual,
@@ -265,18 +258,19 @@ impl Visualizer {
             };
         }
         let heard = heard.filter(|(s, h)| s.len() >= spectrum::N && h.rate > 0);
-        // The frames new since the frame before.
-        let new = match (heard, self.end) {
-            (Some((s, h)), Some(end)) if h.end >= end => ((h.end - end) as usize).min(s.len()),
-            _ => 0,
-        };
-        self.end = heard.map(|(_, h)| h.end);
-        let dt_heard = spend(&mut self.unspent, heard.is_some() && new == 0, dt);
         let Some(size) = size else {
+            self.analysis.skip(heard.map(|(_, h)| h), dt);
             return;
         };
-        let rate = heard.map_or(0, |(_, h)| h.rate);
-        let elapsed = if rate == 0 { dt } else { new as f32 / rate as f32 };
+        self.analysis.feed(heard, dt, onset_layout(visual, size));
+        let clock = self.analysis.clock();
+        let (new, rate, dt_heard, elapsed) = (clock.new, clock.rate, clock.dt_heard, clock.elapsed());
+        let pulse = self.analysis.pulse();
+        // The seconds heard since the frame before, with the levels of
+        // `bands` bands heard now.
+        let levels = |a: &Analysis, bands: usize| {
+            heard.map(|(_, h)| (a.levels(bands), new as f32 / h.rate as f32))
+        };
         match visual {
             Visual::Mirror => {
                 let mid = heard.map(|(s, _)| &s[s.len() - spectrum::N..]);
@@ -286,47 +280,36 @@ impl Visualizer {
                 self.analyzer.feed_mirror(mid, side, rate, bands, elapsed);
             }
             Visual::Spectrum | Visual::Led | Visual::Curve => {
-                let window = heard.map(|(s, _)| &s[s.len() - spectrum::N..]);
                 let bands = match visual {
                     Visual::Led => Analyzer::bands_for(size.x, spectrum::LED_PITCH),
                     Visual::Curve => Analyzer::bands_for(size.x, spectrum::CURVE_PITCH),
                     _ => Analyzer::bands_for(size.x, spectrum::BAR_PITCH),
                 };
-                self.analyzer.feed(window, rate, bands);
+                self.analyzer.feed(heard.map(|_| self.analysis.levels(bands)), bands);
             }
             Visual::Lightning => {
-                let levels = heard.map(|(s, h)| {
-                    self.analyzer
-                        .levels(&s[s.len() - spectrum::N..], h.rate, lightning::BANDS)
-                });
-                self.lightning.feed(levels.as_deref(), new > 0, dt_heard, size);
+                let levels = heard.map(|_| self.analysis.levels(lightning::BANDS));
+                self.lightning.beat = pulse;
+                self.lightning.feed(levels.as_deref(), clock.moved(), dt_heard, size);
             }
             Visual::Synthwave => {
-                let row = heard.map(|(s, h)| {
-                    let levels =
-                        self.analyzer
-                            .levels(&s[s.len() - spectrum::N..], h.rate, synthwave::BANDS);
-                    (smoothed(&levels), new as f32 / h.rate as f32)
-                });
+                let row = levels(&self.analysis, synthwave::BANDS).map(|(l, t)| (smoothed(&l), t));
+                self.synthwave.beat = pulse;
                 self.synthwave.feed(row, dt);
             }
             Visual::Vortex => {
                 let heard = heard.map(|(s, h)| {
-                    let levels =
-                        self.analyzer
-                            .levels(&s[s.len() - spectrum::N..], h.rate, vortex::BANDS);
                     let span = ((h.rate as f32 * vortex::WAVE_S) as usize).clamp(16, s.len());
                     let side = side
                         .filter(|d| d.len() == s.len())
                         .map(|d| &d[d.len() - span..]);
-                    (&s[s.len() - span..], side, levels)
+                    vortex::Sound {
+                        wave: &s[s.len() - span..],
+                        side,
+                    }
                 });
-                let heard = heard.as_ref().map(|(wave, side, levels)| vortex::Sound {
-                    wave,
-                    side: *side,
-                    levels,
-                });
-                self.vortex.feed(heard, new > 0, dt_heard, size);
+                self.vortex.beat = pulse;
+                self.vortex.feed(heard, clock.moved(), dt_heard, size);
             }
             Visual::Chroma | Visual::Piano | Visual::Strings | Visual::Sand => {
                 let window = heard
@@ -334,10 +317,9 @@ impl Visualizer {
                     .map(|(s, _)| &s[s.len() - notes::N..]);
                 self.notes.feed(window, rate, elapsed);
                 if visual == Visual::Sand {
-                    let levels = heard.map(|(s, h)| {
-                        self.analyzer.levels(&s[s.len() - spectrum::N..], h.rate, sand::BANDS)
-                    });
+                    let levels = heard.map(|_| self.analysis.levels(sand::BANDS));
                     let sound = levels.as_deref().map(|l| (l, &self.notes.chroma));
+                    self.sand.beat = pulse;
                     self.sand.feed(sound, elapsed, size);
                 }
                 if visual == Visual::Chroma {
@@ -357,7 +339,7 @@ impl Visualizer {
                 }
                 if visual == Visual::Strings {
                     self.strings
-                        .feed(&self.notes.keys, heard.is_none() || new > 0, dt_heard, size.x);
+                        .feed(&self.notes.keys, heard.is_none() || clock.moved(), dt_heard, size.x);
                 }
             }
             Visual::Fire | Visual::Fireworks | Visual::Hyperspace | Visual::Aurora => {
@@ -367,17 +349,27 @@ impl Visualizer {
                     Visual::Hyperspace => hyperspace::BANDS,
                     _ => aurora::BANDS,
                 };
-                let levels = heard.map(|(s, h)| {
-                    self.analyzer
-                        .levels(&s[s.len() - spectrum::N..], h.rate, bands)
-                });
+                let levels = heard.map(|_| self.analysis.levels(bands));
                 let levels = levels.as_deref();
-                let moved = new > 0;
+                let moved = clock.moved();
                 match visual {
-                    Visual::Fire => self.fire.feed(levels, moved, dt_heard, size),
-                    Visual::Fireworks => self.fireworks.feed(levels, moved, dt_heard, size),
-                    Visual::Hyperspace => self.hyperspace.feed(levels, moved, dt_heard, size),
-                    _ => self.aurora.feed(levels.map(smoothed).as_deref(), moved, dt_heard),
+                    Visual::Fire => {
+                        self.fire.beat = pulse;
+                        self.fire.feed(levels, moved, dt_heard, size)
+                    }
+                    Visual::Fireworks => {
+                        self.fireworks.beat = pulse;
+                        self.fireworks.starts = self.analysis.starts().to_vec();
+                        self.fireworks.feed(levels, moved, dt_heard, size)
+                    }
+                    Visual::Hyperspace => {
+                        self.hyperspace.beat = pulse;
+                        self.hyperspace.feed(levels, moved, dt_heard, size)
+                    }
+                    _ => {
+                        self.aurora.beat = pulse;
+                        self.aurora.feed(levels.map(smoothed).as_deref(), moved, dt_heard)
+                    }
                 }
             }
             Visual::Goniometer => {
@@ -388,7 +380,7 @@ impl Visualizer {
                     let n = new.min(s.len());
                     (&s[s.len() - n..], &side[side.len() - n..])
                 });
-                self.goniometer.feed(fresh, new > 0, dt_heard, size);
+                self.goniometer.feed(fresh, clock.moved(), dt_heard, size);
             }
             Visual::Ridges => {
                 let cap = ridge_lines(size.y);
@@ -400,11 +392,7 @@ impl Visualizer {
                 // The line heard now, every frame: the front one, coming
                 // up into its place until it is kept.
                 let line = match heard {
-                    Some((s, h)) => smoothed(&self.analyzer.levels(
-                        &s[s.len() - spectrum::N..],
-                        h.rate,
-                        points,
-                    )),
+                    Some(_) => smoothed(&self.analysis.levels(points)),
                     None => vec![0.0; points],
                 };
                 match self.due(rate, new, RIDGE_S, dt, shown) {
@@ -428,55 +416,35 @@ impl Visualizer {
                 }
             }
             Visual::Harp => {
-                let bands = Harp::strings(size.x);
-                let levels = heard.map(|(s, h)| {
-                    let levels = self
-                        .analyzer
-                        .levels(&s[s.len() - spectrum::N..], h.rate, bands);
-                    (levels, new as f32 / h.rate as f32)
-                });
+                let levels = levels(&self.analysis, Harp::strings(size.x));
                 let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+                self.harp.beat = pulse;
+                self.harp.starts = self.analysis.starts().to_vec();
                 self.harp.feed(heard, dt, size.x);
             }
             Visual::Ribbons => {
-                let levels = heard.map(|(s, h)| {
-                    let levels =
-                        self.analyzer
-                            .levels(&s[s.len() - spectrum::N..], h.rate, ribbons::BANDS);
-                    (levels, new as f32 / h.rate as f32)
-                });
+                let levels = levels(&self.analysis, ribbons::BANDS);
                 let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+                self.ribbons.beat = pulse;
                 self.ribbons.feed(heard, dt, size.x);
             }
             Visual::Ripples => {
-                let levels = heard.map(|(s, h)| {
-                    let levels =
-                        self.analyzer
-                            .levels(&s[s.len() - spectrum::N..], h.rate, ripples::BANDS);
-                    (levels, new as f32 / h.rate as f32)
-                });
+                let levels = levels(&self.analysis, ripples::BANDS);
                 let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+                self.ripples.beat = pulse;
+                self.ripples.starts = self.analysis.starts().to_vec();
                 self.ripples.feed(heard, dt, size.x);
             }
             Visual::Cloth => {
-                let levels = heard.map(|(s, h)| {
-                    let levels =
-                        self.analyzer
-                            .levels(&s[s.len() - spectrum::N..], h.rate, cloth::BANDS);
-                    (smoothed(&levels), new as f32 / h.rate as f32)
-                });
+                let levels = levels(&self.analysis, cloth::BANDS).map(|(l, t)| (smoothed(&l), t));
                 let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+                self.cloth.beat = pulse;
                 self.cloth.feed(heard, dt);
             }
             Visual::Strata => {
-                let bands = Strata::lines(size.y);
-                let levels = heard.map(|(s, h)| {
-                    let levels = self
-                        .analyzer
-                        .levels(&s[s.len() - spectrum::N..], h.rate, bands);
-                    (levels, new as f32 / h.rate as f32)
-                });
+                let levels = levels(&self.analysis, Strata::lines(size.y));
                 let heard = levels.as_ref().map(|(l, seconds)| (l.as_slice(), *seconds));
+                self.strata.beat = pulse;
                 self.strata.feed(heard, dt, size);
             }
             Visual::Waveform => {
@@ -492,7 +460,7 @@ impl Visualizer {
                 }
                 // Nothing new heard (paused, or a frame between two steps
                 // of the device's clock): all stands. The frame's time is
-                // kept in `unspent` and taken by the next one that hears
+                // kept by the analysis and taken by the next one that hears
                 // something (`dt_heard`), so the live spectrum falls and
                 // its peaks hold as long at any frame rate.
                 if heard.is_some() && new == 0 && self.gram_live.len() == rows {
@@ -512,21 +480,23 @@ impl Visualizer {
                         // Repeating the latest spectrum missed short
                         // attacks between two display updates.
                         for back in (0..due.min(cap)).rev() {
-                            let mut column = match heard {
+                            let (mut column, kick) = match heard {
                                 Some((s, h)) => {
                                     let ago = (back as f32 + self.owed) * COLUMN_S * h.rate as f32;
                                     let end = s.len().saturating_sub(ago.round() as usize).max(spectrum::N);
-                                    self.analyzer.levels(&s[end - spectrum::N..end], h.rate, rows)
+                                    let at = h.end - (s.len() - end) as u64;
+                                    (
+                                        self.analyzer.levels(&s[end - spectrum::N..end], h.rate, rows),
+                                        self.analysis.kick_at(at),
+                                    )
                                 }
-                                None => vec![0.0; rows],
+                                None => (vec![0.0; rows], 0.0),
                             };
-                            let heard_now = heard.is_some().then_some(column.as_slice());
-                            self.gram_beat.feed(heard_now, COLUMN_S);
                             for (l, &c) in self.gram_live.iter_mut().zip(&column) {
                                 *l = l.max(c);
                             }
                             // Written brighter while a kick lasts.
-                            let boost = 1.0 + GRAM_KICK * self.gram_beat.kick;
+                            let boost = 1.0 + GRAM_KICK * kick;
                             for l in &mut column {
                                 *l = (*l * boost).min(1.0);
                             }
@@ -537,10 +507,7 @@ impl Visualizer {
                             self.gram.pop_front();
                         }
                     }
-                    None => {
-                        self.gram.clear();
-                        self.gram_beat = Beat::default();
-                    }
+                    None => self.gram.clear(),
                 }
                 for (p, &l) in self.gram_peaks.iter_mut().zip(&self.gram_live) {
                     if l >= p.0 {
@@ -555,7 +522,7 @@ impl Visualizer {
             Visual::Off => {}
             Visual::Scope => {
                 let heard = heard.map(|(s, h)| (s, h.rate));
-                self.scope.feed(heard, new > 0, dt_heard, size.x);
+                self.scope.feed(heard, clock.moved(), dt_heard, size.x);
             }
         }
     }
@@ -753,7 +720,7 @@ impl Visualizer {
         let room = floor - rect.top();
         let colours = palette::visual_for(Visual::Chroma);
         let half = (pitch * 0.38).min(23.0);
-        let moved = if self.end.is_some() { self.owed } else { self.idle };
+        let moved = if self.analysis.clock().heard() { self.owed } else { self.idle };
         let mut mesh = Mesh::default();
         for (c, &level) in self.notes.chroma.iter().enumerate() {
             let x = rect.left() + pitch * (c as f32 + 0.5);
@@ -1012,7 +979,7 @@ impl Visualizer {
             if let Some(t) = &self.gram_texture {
                 // Moved left by the share of the next column due, so it
                 // rolls smoothly rather than a column at a time.
-                let part = if self.end.is_some() { self.owed } else { self.idle };
+                let part = if self.analysis.clock().heard() { self.owed } else { self.idle };
                 let right = edge - part.clamp(0.0, 1.0) * GRAM_PITCH;
                 let image = Rect::from_min_max(
                     pos2(right - cap as f32 * GRAM_PITCH, rect.top()),
@@ -1041,7 +1008,7 @@ impl Visualizer {
             painter.add(mesh);
         }
         // The live spectrum: a bar a few rows, from the edge to the right.
-        let kick = self.gram_beat.kick;
+        let kick = self.analysis.pulse().kick;
         let dark = visual.is_dark();
         let row_h = rect.height() / rows as f32;
         let mut mesh = Mesh::default();
@@ -1161,34 +1128,8 @@ fn gram_colour(level: f32, colours: &[Color32; 4]) -> Color32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::audio::analysis::music::music;
     use std::f32::consts::PI;
-
-    /// Frames at 144 a second, a third of them between the device clock's
-    /// steps: the scenes standing without new sound still move by the
-    /// time passed; a pause owes them at most `UNSPENT_MOST`.
-    #[test]
-    fn frames_without_new_sound_keep_their_time() {
-        let dt = 1.0 / 144.0;
-        let mut unspent = 0.0;
-        let mut moved = 0.0;
-        for i in 0..144 {
-            let waiting = i % 3 == 1;
-            let d = spend(&mut unspent, waiting, dt);
-            if !waiting {
-                moved += d;
-            }
-        }
-        moved += unspent;
-        assert!((moved - 1.0).abs() < 1e-4, "{moved}");
-        // Paused for a second, then playing on.
-        let mut unspent = 0.0;
-        for _ in 0..50 {
-            spend(&mut unspent, true, 0.02);
-        }
-        let d = spend(&mut unspent, false, 0.02);
-        assert!((d - (0.02 + UNSPENT_MOST)).abs() < 1e-6, "{d}");
-        assert_eq!(unspent, 0.0);
-    }
 
     /// The analyzer's `bands` levels of 20 s of a real file
     /// (`METALAMP_SAMPLE`, from `METALAMP_FROM` s, 60 by default), 50 a
@@ -1565,7 +1506,7 @@ pub(crate) mod tests {
         assert!(v.gram[0].iter().all(|&l| l == 0.0));
         assert!(v.gram[2].iter().any(|&l| l > 0.5));
         assert!(v.gram[4].iter().all(|&l| l == 0.0));
-        assert!(v.gram_beat.kick > 0.0);
+        assert!(v.analysis.pulse().kick > 0.0);
     }
 
     /// Frames between two steps of the device's clock hear nothing new:
@@ -1613,7 +1554,7 @@ pub(crate) mod tests {
         assert_eq!(v.chroma.len(), NOTE_ROWS);
         assert!(v.chroma.iter().all(|row| row[9] == 1.0));
         let before = v.chroma.clone();
-        let h = Heard { rate: 48000, end: v.end.unwrap() };
+        let h = Heard { rate: 48000, end: FETCH as u64 + 200 * 960 };
         v.feed(Visual::Chroma, Some((&sound, h)), None, size);
         assert_eq!(before, v.chroma);
         for _ in 0..40 {
@@ -1621,74 +1562,6 @@ pub(crate) mod tests {
             v.feed(Visual::Chroma, None, None, size);
         }
         assert!(!v.active());
-    }
-
-    /// A few bars of made-up music at 48 kHz, sample `i`: a kick on every
-    /// beat (125 a minute), a snare on two and four, hi-hats on the eighths,
-    /// a bass line and a chord changing every bar.
-    fn music(i: usize) -> f32 {
-        let rate = 48_000.0;
-        let t = i as f32 / rate;
-        let beat = 60.0 / 125.0;
-        let in_beat = t % beat;
-        let beat_no = (t / beat) as usize;
-        let bar = beat_no / 4;
-        let noise = music_noise(i);
-        let kick = {
-            let f = 50.0 + 90.0 * (-in_beat * 30.0).exp();
-            (2.0 * PI * f * in_beat).sin() * (-in_beat * 7.0).exp() * 0.7
-        };
-        let snare = if beat_no % 2 == 1 {
-            (noise * 0.5 + (2.0 * PI * 190.0 * in_beat).sin() * 0.3) * (-in_beat * 14.0).exp()
-        } else {
-            0.0
-        };
-        let in_eighth = t % (beat / 2.0);
-        // Noise less its neighbour's: mostly treble.
-        let hat = (noise - music_noise(i + 1)) * (-in_eighth * 45.0).exp() * 0.18;
-        let roots = [55.0, 73.4, 61.7, 49.0];
-        let root = roots[bar % 4];
-        let bass = ((t * root).fract() * 2.0 - 1.0) * 0.18 * (0.6 + 0.4 * (-in_beat * 4.0).exp());
-        let chord: f32 = [4.0, 5.0, 6.0]
-            .iter()
-            .map(|k| (2.0 * PI * root * k * t).sin() * 0.06)
-            .sum();
-        kick + snare + hat + bass + chord
-    }
-
-    /// 125 BPM gives one kick every 480 ms. The first window sets the
-    /// background. The following sixteen kicks should each register
-    /// once, even at low gain or when the display updates less often.
-    #[test]
-    fn beats_follow_the_kicks_in_music() {
-        let sound: Vec<_> = (0..48_000 * 8).map(music).collect();
-        let mut analyzer = Analyzer::new();
-        for gain in [1.0, 0.025] {
-            let samples: Vec<_> = sound.iter().map(|s| s * gain).collect();
-            for step in [480, 960, 1600] {
-                let mut beat = Beat::default();
-                let mut hits = Vec::new();
-                for end in (spectrum::N..=sound.len()).step_by(step) {
-                    let levels = analyzer.levels(&samples[end - spectrum::N..end], 48_000, 24);
-                    if beat.feed(Some(&levels), step as f32 / 48_000.0).is_some() {
-                        hits.push(end / 48);
-                    }
-                }
-                assert_eq!(hits.len(), 16, "gain {gain}, step {step}: {hits:?}");
-                for (i, &hit) in hits.iter().enumerate() {
-                    let expected = (i + 1) * 480;
-                    assert!((expected..=expected + 60).contains(&hit), "{hits:?}");
-                }
-            }
-        }
-    }
-
-    fn music_noise(i: usize) -> f32 {
-        let mut x = (i as u32).wrapping_mul(0x9e37_79b9) ^ 0x85eb_ca6b;
-        x ^= x >> 15;
-        x = x.wrapping_mul(0x2c1b_3c6d);
-        x ^= x >> 12;
-        (x >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0
     }
 
     /// Every visualization fed music, paused and stopped in displays from a
