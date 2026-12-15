@@ -33,6 +33,8 @@ pub struct Tap {
     /// The frame index the last segment (a track, a place sought) starts
     /// at, heard or still ahead.
     segment: u64,
+    /// The silent frames running, for the clicks of `avlog`.
+    quiet: u32,
 }
 
 impl Default for Tap {
@@ -45,6 +47,7 @@ impl Default for Tap {
             heard: 0,
             rate: 0,
             segment: 0,
+            quiet: 0,
         }
     }
 }
@@ -60,8 +63,15 @@ impl Tap {
             self.filled = 0;
         }
         let mut frames = 0;
+        let clicks = super::avlog::on();
         for frame in samples.chunks_exact(channels) {
             let mono = frame.iter().sum::<f32>() / channels as f32;
+            if clicks {
+                if mono.abs() >= super::avlog::CLICK && self.quiet >= super::avlog::QUIET {
+                    super::avlog::line(format_args!("click {}", self.end));
+                }
+                self.quiet = if mono.abs() < super::avlog::SILENT { self.quiet.saturating_add(1) } else { 0 };
+            }
             // Over the channels' count, as the mix is, so that the mix
             // and the side make the left and the right of a stereo file and
             // keep to one scale with more channels.

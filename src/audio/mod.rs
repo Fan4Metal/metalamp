@@ -28,6 +28,7 @@
 //! fade does, so it is heard (and reported) from then on.
 
 pub mod analysis;
+pub mod avlog;
 pub mod capture;
 pub mod decoder;
 pub mod dsd;

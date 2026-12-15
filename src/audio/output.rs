@@ -312,8 +312,14 @@ impl Output for Wasapi {
 
     fn heard(&mut self) -> Result<u64> {
         let mut position = 0u64;
-        unsafe { self.clock.GetPosition(&mut position, None)? };
-        Ok((u128::from(position) * u128::from(self.rate) / u128::from(self.frequency)) as u64)
+        let mut qpc = 0u64;
+        let logged = super::avlog::on();
+        unsafe { self.clock.GetPosition(&mut position, logged.then_some(&mut qpc as *mut u64))? };
+        let frames = (u128::from(position) * u128::from(self.rate) / u128::from(self.frequency)) as u64;
+        if logged {
+            super::avlog::line(format_args!("pos {frames} {qpc} {}", self.rate));
+        }
+        Ok(frames)
     }
 
     fn buffer_frames(&self) -> u32 {
