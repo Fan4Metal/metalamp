@@ -33,21 +33,18 @@ use std::time::Instant;
 
 use egui::epaint::PathStroke;
 use egui::{
-    Align2, Color32, ColorImage, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureOptions,
+    Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureOptions,
     Vec2, pos2,
 };
 
 use crate::audio::vis::Heard;
 use crate::palette;
 use crate::settings::Visual;
-use crate::ui::scene::{Scene, Sound, scene_for};
-use crate::audio::analysis::notes;
+use crate::ui::scene::{Roll, Scene, Sound, scene_for};
 use crate::audio::analysis::{Analysis, Needs};
 pub use crate::audio::analysis::FETCH;
 use super::draw::{columns, level_at, smoothed};
-use crate::ui::sand::{self, Sand};
 use crate::ui::spectrum::{self, Analyzer};
-use crate::ui::strings::Strings;
 
 /// The time of a column of the spectrogram, and its width in points.
 const COLUMN_S: f32 = 0.02;
@@ -56,9 +53,6 @@ const GRAM_PITCH: f32 = 2.0;
 /// analyzer's foot, its top and its peaks.
 const GRAM_STOPS: [f32; 4] = [0.0, 0.4, 0.75, 1.0];
 const GRAM_CONTRAST: f32 = 1.62;
-/// The last 3.2 seconds of notes stream up from their names.
-const NOTE_STEP: f32 = 0.04;
-const NOTE_ROWS: usize = 80;
 /// The spectrogram's live spectrum on the right (the bands now, as bars
 /// from the history's edge, which it flows out of): its share of the
 /// width (within `GRAM_EMITTER`), rows a bar (one of them a gap), the
@@ -90,17 +84,6 @@ const RIDGE_EDGE: f32 = 0.12;
 const RIDGE_NARROWER: f32 = 0.3;
 const RIDGE_LOWER: f32 = 0.35;
 const RIDGE_FAINTER: f32 = 0.75;
-/// The piano's white keys are at least this wide; the keys take this
-/// share of the height, under the bars; a black key's width and length
-/// as shares of a white one's; a key's level from which it starts to
-/// light, and over which share of the scale it lights fully.
-const PIANO_WHITE: f32 = 9.0;
-const PIANO_KEYS: f32 = 0.5;
-const PIANO_BLACK_WIDTH: f32 = 0.6;
-const PIANO_BLACK_LENGTH: f32 = 0.62;
-const PIANO_LIGHT_FROM: f32 = 0.35;
-const PIANO_LIGHT_SPAN: f32 = 0.4;
-
 pub struct Visualizer {
     /// The analysis of the sound heard, which every scene reads; it goes
     /// on when another visualization is chosen.
@@ -109,9 +92,6 @@ pub struct Visualizer {
     /// (`scene_for`); the others are drawn here.
     scene: Option<Box<dyn Scene>>,
     analyzer: Analyzer,
-    chroma: VecDeque<[f32; 12]>,
-    sand: Sand,
-    strings: Strings,
     /// The ridges' lines, oldest first: the levels across, the lowest
     /// band first.
     ridges: VecDeque<Vec<f32>>,
@@ -119,9 +99,8 @@ pub struct Visualizer {
     /// share of the way the lines have moved on to their next places.
     ridge_live: Vec<f32>,
     ridge_moved: f32,
-    /// Columns (or lines) owed to the history shown (fractions carried
-    /// on).
-    owed: f32,
+    /// Columns (or lines) owed to the history shown.
+    roll: Roll,
     /// The spectrogram's columns, oldest first: the bands' levels, the
     /// lowest band first.
     gram: VecDeque<Vec<f32>>,
@@ -134,8 +113,6 @@ pub struct Visualizer {
     /// left held).
     gram_live: Vec<f32>,
     gram_peaks: Vec<(f32, f32)>,
-    /// Silence owed while nothing is heard, in seconds.
-    idle: f32,
     last: Instant,
     shown: Visual,
     /// The app icon shown while off.
@@ -154,20 +131,16 @@ impl Visualizer {
             analysis: Analysis::new(),
             scene: scene_for(Visual::default()),
             analyzer: Analyzer::new(),
-            chroma: VecDeque::new(),
-            sand: Sand::default(),
-            strings: Strings::new(),
             ridges: VecDeque::new(),
             ridge_live: Vec::new(),
             ridge_moved: 0.0,
-            owed: 0.0,
+            roll: Roll::default(),
             gram: VecDeque::new(),
             gram_texture: None,
             gram_drawn: None,
             gram_count: 0,
             gram_live: Vec::new(),
             gram_peaks: Vec::new(),
-            idle: 0.0,
             last: Instant::now(),
             shown: Visual::default(),
             icon: None,
@@ -198,13 +171,7 @@ impl Visualizer {
         };
         let needs = match &self.scene {
             Some(scene) => scene.needs(size),
-            None => Needs {
-                onsets: None,
-                notes: matches!(
-                    visual,
-                    Visual::Chroma | Visual::Piano | Visual::Strings | Visual::Sand
-                ),
-            },
+            None => Needs::default(),
         };
         self.analysis.feed(heard, dt, needs);
         if let Some(scene) = &mut self.scene {
@@ -222,7 +189,6 @@ impl Visualizer {
         }
         let clock = self.analysis.clock();
         let (new, rate, dt_heard, elapsed) = (clock.new, clock.rate, clock.dt_heard, clock.elapsed());
-        let pulse = self.analysis.pulse();
         match visual {
             Visual::Mirror => {
                 let mid = heard.map(|(s, _)| &s[s.len() - spectrum::N..]);
@@ -239,33 +205,6 @@ impl Visualizer {
                 };
                 self.analyzer.feed(heard.map(|_| self.analysis.levels(bands)), bands);
             }
-            Visual::Chroma | Visual::Piano | Visual::Strings | Visual::Sand => {
-                if visual == Visual::Sand {
-                    let levels = heard.map(|_| self.analysis.levels(sand::BANDS));
-                    let sound = levels.as_deref().map(|l| (l, &self.analysis.notes().chroma));
-                    self.sand.beat = pulse;
-                    self.sand.feed(sound, elapsed, size);
-                }
-                if visual == Visual::Chroma {
-                    let shown = heard.is_some() || self.analysis.notes().active()
-                        || self.chroma.iter().flatten().any(|&v| v > 0.0);
-                    match self.due(rate, new, NOTE_STEP, dt, shown) {
-                        Some(due) => {
-                            for _ in 0..due.min(NOTE_ROWS) {
-                                if self.chroma.len() == NOTE_ROWS {
-                                    self.chroma.pop_front();
-                                }
-                                self.chroma.push_back(self.analysis.notes().chroma);
-                            }
-                        }
-                        None => self.chroma.clear(),
-                    }
-                }
-                if visual == Visual::Strings {
-                    self.strings
-                        .feed(&self.analysis.notes().keys, heard.is_none() || clock.moved(), dt_heard, size.x);
-                }
-            }
             Visual::Ridges => {
                 let cap = ridge_lines(size.y);
                 let points = ((size.x / RIDGE_PITCH) as usize).clamp(24, 160);
@@ -279,7 +218,7 @@ impl Visualizer {
                     Some(_) => smoothed(&self.analysis.levels(points)),
                     None => vec![0.0; points],
                 };
-                match self.due(rate, new, RIDGE_S, dt, shown) {
+                match self.roll.due(rate, new, RIDGE_S, dt, shown) {
                     Some(due) => {
                         for _ in 0..due.min(cap) {
                             self.ridges.push_back(line.clone());
@@ -289,7 +228,7 @@ impl Visualizer {
                         }
                         // How far the lines have moved on to their next
                         // places.
-                        self.ridge_moved = if rate > 0 { self.owed } else { self.idle };
+                        self.ridge_moved = self.roll.part(rate > 0);
                         self.ridge_live = line;
                     }
                     None => {
@@ -320,7 +259,7 @@ impl Visualizer {
                     *l = (*l - dt_heard / GRAM_FALL_S).max(0.0);
                 }
                 let shown = self.gram.iter().any(|c| c.iter().any(|&l| l > 0.0));
-                match self.due(rate, new, COLUMN_S, dt, shown) {
+                match self.roll.due(rate, new, COLUMN_S, dt, shown) {
                     Some(due) => {
                         // Work backwards from the tap's end to each
                         // column boundary and feed them in time order.
@@ -329,7 +268,7 @@ impl Visualizer {
                         for back in (0..due.min(cap)).rev() {
                             let (mut column, kick) = match heard {
                                 Some((s, h)) => {
-                                    let ago = (back as f32 + self.owed) * COLUMN_S * h.rate as f32;
+                                    let ago = (back as f32 + self.roll.owed) * COLUMN_S * h.rate as f32;
                                     let end = s.len().saturating_sub(ago.round() as usize).max(spectrum::N);
                                     let at = h.end - (s.len() - end) as u64;
                                     (
@@ -370,33 +309,6 @@ impl Visualizer {
             // The scenes (`scene_for`).
             _ => {}
         }
-    }
-
-    /// The columns (or lines) of `period` seconds due to a history now:
-    /// those of the `new` frames heard at `rate`, the fractions carried
-    /// on; nothing heard, silent ones by the clock while something still
-    /// `shown`, else `None`: the history goes.
-    fn due(&mut self, rate: u32, new: usize, period: f32, dt: f32, shown: bool) -> Option<usize> {
-        if rate > 0 {
-            self.idle = 0.0;
-            self.owed += new as f32 / (rate as f32 * period);
-            let due = self.owed as usize;
-            self.owed -= due as f32;
-            Some(due)
-        } else if shown {
-            Some(self.idle_lines(dt, period))
-        } else {
-            None
-        }
-    }
-
-    /// Silent columns (or lines) of `period` seconds owed for `dt` seconds
-    /// of nothing heard.
-    fn idle_lines(&mut self, dt: f32, period: f32) -> usize {
-        self.idle += dt / period;
-        let due = self.idle as usize;
-        self.idle -= due as f32;
-        due
     }
 
     /// Whether the scene of `visual` wants the side of the samples heard
@@ -442,10 +354,6 @@ impl Visualizer {
                 self.analyzer.active()
             }
             Visual::Ridges => !self.ridges.is_empty(),
-            Visual::Chroma => self.analysis.notes().active() || !self.chroma.is_empty(),
-            Visual::Piano => self.analysis.notes().active(),
-            Visual::Strings => self.strings.active(),
-            Visual::Sand => self.sand.active(),
             Visual::Spectrogram => {
                 !self.gram.is_empty() || self.gram_live.iter().any(|&l| l > 0.0)
             }
@@ -465,11 +373,7 @@ impl Visualizer {
             Visual::Led => self.analyzer.paint_led(painter, rect),
             Visual::Curve => self.analyzer.paint_curve(painter, rect),
             Visual::Mirror => self.analyzer.paint_mirror(painter, rect),
-            Visual::Sand => self.sand.paint(painter, rect),
-            Visual::Strings => self.strings.paint(painter, rect),
             Visual::Ridges => self.paint_ridges(painter, rect),
-            Visual::Chroma => self.paint_chroma(painter, rect),
-            Visual::Piano => self.paint_piano(painter, rect),
             Visual::Spectrogram => self.paint_gram(painter, rect),
             Visual::Off => self.paint_logo(painter, rect),
             _ => {}
@@ -559,155 +463,6 @@ impl Visualizer {
                 }),
             ));
         }
-    }
-
-    /// Each pitch leaves a trail above its name. Width and brightness
-    /// show its strength, length shows how long it has been sounding.
-    fn paint_chroma(&self, painter: &Painter, rect: Rect) {
-        if rect.width() < 24.0 || rect.height() < 8.0 {
-            return;
-        }
-        let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-        let pitch = rect.width() / 12.0;
-        let compact = pitch < 20.0 || rect.height() < 50.0;
-        let font = FontId::proportional(if compact { 9.5 } else { 12.0 });
-        let labels = pitch >= 12.5 && rect.height() >= 26.0;
-        let label_h = if labels { font.size + 3.0 } else { 0.0 };
-        let floor = rect.bottom() - label_h;
-        let room = floor - rect.top();
-        let colours = palette::visual_for(Visual::Chroma);
-        let half = (pitch * 0.38).min(23.0);
-        let moved = if self.analysis.clock().heard() { self.owed } else { self.idle };
-        let mut mesh = Mesh::default();
-        for (c, &level) in self.analysis.notes().chroma.iter().enumerate() {
-            let x = rect.left() + pitch * (c as f32 + 0.5);
-            let place = c as f32 / 11.0;
-            let colour = colours.at(1.0, place);
-            let width = |v: f32| half * v * (0.4 + 0.6 * v);
-            let mut last = None;
-            // A short triangular filter rounds the trail without
-            // delaying the leading edge of a fresh note.
-            let rows = std::iter::once((0.0, level)).chain(
-                self.chroma.iter().enumerate().rev().map(|(i, row)| {
-                    let newer = self.chroma.get(i + 1).map_or(level, |r| r[c]);
-                    let older = self.chroma[i.saturating_sub(1)][c];
-                    let age = (self.chroma.len() - 1 - i) as f32 + moved;
-                    (age / NOTE_ROWS as f32, 0.5 * row[c] + 0.25 * (older + newer))
-                })
-            );
-            for (age, v) in rows {
-                let w = width(v);
-                let y = floor - room * age;
-                let ink = colour.gamma_multiply((0.18 + 0.78 * v) * (1.0 - age));
-                if let Some((prev_y, prev_w, prev_ink)) = last
-                    && (w > 0.0 || prev_w > 0.0)
-                {
-                    let i = mesh.vertices.len() as u32;
-                    mesh.colored_vertex(pos2(x - prev_w, prev_y), prev_ink);
-                    mesh.colored_vertex(pos2(x + prev_w, prev_y), prev_ink);
-                    mesh.colored_vertex(pos2(x + w, y), ink);
-                    mesh.colored_vertex(pos2(x - w, y), ink);
-                    mesh.add_triangle(i, i + 1, i + 2);
-                    mesh.add_triangle(i, i + 2, i + 3);
-                }
-                last = Some((y, w, ink));
-            }
-            // A bright edge and a coloured name mark the notes heard now.
-            let w = width(level).max(half * 0.16);
-            let ink = colour.lerp_to_gamma(colours.peak(place), 0.55 * level);
-            mesh.add_colored_rect(
-                Rect::from_min_max(pos2(x - w, floor - 1.0 - level), pos2(x + w, floor)),
-                ink.gamma_multiply(0.22 + 0.78 * level),
-            );
-            if labels {
-                let text = palette::text_weak().lerp_to_gamma(colour, level * level);
-                painter.text(
-                    pos2(x, rect.bottom() - label_h / 2.0),
-                    Align2::CENTER_CENTER, notes::NAMES[c], font.clone(), text,
-                );
-            }
-        }
-        painter.add(mesh);
-    }
-
-    /// A piano's keys at the bottom, lit by their notes' levels, and a bar
-    /// over each key; as many octaves about middle C as fit.
-    fn paint_piano(&self, painter: &Painter, rect: Rect) {
-        let octaves = ((rect.width() / (7.0 * PIANO_WHITE)) as u8).clamp(2, 7);
-        let lowest = 60 - 12 * (octaves / 2);
-        let highest = lowest + 12 * octaves;
-        let whites = 7 * usize::from(octaves) + 1;
-        let white_w = rect.width() / whites as f32;
-        let keys_top = rect.bottom() - (rect.height() * PIANO_KEYS).max(8.0);
-        let floor = keys_top - 2.0;
-        let room = (floor - rect.top()).max(1.0);
-        let colours = palette::visual_for(Visual::Piano);
-        let level = |m: u8| {
-            self.analysis.notes()
-                .keys
-                .get(usize::from(m.saturating_sub(notes::LOWEST)))
-                .copied()
-                .unwrap_or(0.0)
-        };
-        let place = |m: u8| f32::from(m - lowest) / f32::from(highest - lowest);
-        let light = |l: f32| {
-            ((l - PIANO_LIGHT_FROM) / PIANO_LIGHT_SPAN)
-                .clamp(0.0, 1.0)
-                .powf(1.5)
-        };
-        let white_key = palette::list_bg().lerp_to_gamma(palette::text_weak(), 0.28);
-        let black_key = palette::list_bg().lerp_to_gamma(Color32::BLACK, 0.35);
-        // Each note's key: its rect and whether it is black.
-        let keys: Vec<(u8, Rect, bool)> = {
-            let mut white = 0usize;
-            (lowest..=highest)
-                .map(|m| {
-                    let black = notes::is_black(usize::from(m % 12));
-                    let r = if black {
-                        let x = rect.left() + white_w * white as f32;
-                        let w = white_w * PIANO_BLACK_WIDTH;
-                        let bottom = keys_top + (rect.bottom() - keys_top) * PIANO_BLACK_LENGTH;
-                        Rect::from_min_max(pos2(x - w / 2.0, keys_top), pos2(x + w / 2.0, bottom))
-                    } else {
-                        let x = rect.left() + white_w * white as f32;
-                        white += 1;
-                        Rect::from_min_max(
-                            pos2(x + 0.5, keys_top),
-                            pos2(x + white_w - 0.5, rect.bottom()),
-                        )
-                    };
-                    (m, r, black)
-                })
-                .collect()
-        };
-        let mut mesh = Mesh::default();
-        // The bars, at the keys' middles.
-        let bar_w = (white_w * 0.4).max(1.0);
-        for &(m, r, _) in &keys {
-            let l = level(m);
-            if l <= 0.0 {
-                continue;
-            }
-            let x = r.center().x;
-            let top = floor - room * l;
-            let (tip, foot) = (colours.at(l, place(m)), colours.at(0.0, place(m)));
-            let i = mesh.vertices.len() as u32;
-            mesh.colored_vertex(pos2(x - bar_w / 2.0, top), tip);
-            mesh.colored_vertex(pos2(x + bar_w / 2.0, top), tip);
-            mesh.colored_vertex(pos2(x + bar_w / 2.0, floor), foot);
-            mesh.colored_vertex(pos2(x - bar_w / 2.0, floor), foot);
-            mesh.add_triangle(i, i + 1, i + 2);
-            mesh.add_triangle(i, i + 2, i + 3);
-        }
-        // The white keys, then the black ones over them.
-        for black in [false, true] {
-            for &(m, r, is_black) in keys.iter().filter(|k| k.2 == black) {
-                let base = if is_black { black_key } else { white_key };
-                let lit = colours.at(1.0, place(m));
-                mesh.add_colored_rect(r, base.lerp_to_gamma(lit, light(level(m))));
-            }
-        }
-        painter.add(mesh);
     }
 
     /// Off: the app icon and the name in the middle of the display,
@@ -836,7 +591,7 @@ impl Visualizer {
             if let Some(t) = &self.gram_texture {
                 // Moved left by the share of the next column due, so it
                 // rolls smoothly rather than a column at a time.
-                let part = if self.analysis.clock().heard() { self.owed } else { self.idle };
+                let part = self.roll.part(self.analysis.clock().heard());
                 let right = edge - part.clamp(0.0, 1.0) * GRAM_PITCH;
                 let image = Rect::from_min_max(
                     pos2(right - cap as f32 * GRAM_PITCH, rect.top()),
@@ -960,6 +715,9 @@ fn gram_colour(level: f32, colours: &[Color32; 4]) -> Color32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ui::chroma::{Chroma, NOTE_ROWS};
+    use crate::audio::analysis::notes;
+    use crate::ui::sand::Sand;
     use crate::ui::vortex::Vortex;
     use crate::ui::waveform::Waveform;
     use crate::audio::analysis::music::music;
@@ -1033,7 +791,7 @@ pub(crate) mod tests {
             let s = &sound[end - FETCH..end];
             v.last = Instant::now() - std::time::Duration::from_millis(20);
             v.feed(Visual::Sand, Some((s, Heard { rate, end: end as u64 })), None, Some(size));
-            let (figure, since_kick) = v.sand.figure();
+            let (figure, since_kick) = v.scene_as::<Sand>().unwrap().figure();
             if figure != last {
                 let t = end as f32 / rate as f32;
                 println!("{t:6.2} s  {:2}  kick {since_kick:.2} s before", notes::NAMES[figure]);
@@ -1245,7 +1003,7 @@ pub(crate) mod tests {
         assert_eq!(v.ridges.len(), ridge_lines(90.0));
         // Stopped: silent lines push the sound out, then nothing is left.
         for _ in 0..ridge_lines(90.0) + 2 {
-            v.idle = 1.0;
+            v.roll.idle = 1.0;
             v.feed(Visual::Ridges, None, None, size);
         }
         assert!(!v.active());
@@ -1387,12 +1145,13 @@ pub(crate) mod tests {
             let h = Heard { rate: 48000, end: FETCH as u64 + i * 960 };
             v.feed(Visual::Chroma, Some((&sound, h)), None, size);
         }
-        assert_eq!(v.chroma.len(), NOTE_ROWS);
-        assert!(v.chroma.iter().all(|row| row[9] == 1.0));
-        let before = v.chroma.clone();
+        let rows = |v: &mut Visualizer| v.scene_as::<Chroma>().unwrap().rows.clone();
+        assert_eq!(rows(&mut v).len(), NOTE_ROWS);
+        assert!(rows(&mut v).iter().all(|row| row[9] == 1.0));
+        let before = rows(&mut v);
         let h = Heard { rate: 48000, end: FETCH as u64 + 200 * 960 };
         v.feed(Visual::Chroma, Some((&sound, h)), None, size);
-        assert_eq!(before, v.chroma);
+        assert_eq!(before, rows(&mut v));
         for _ in 0..40 {
             v.last = Instant::now() - std::time::Duration::from_millis(100);
             v.feed(Visual::Chroma, None, None, size);

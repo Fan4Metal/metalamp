@@ -5,6 +5,7 @@
 
 pub mod about;
 pub mod aurora;
+pub mod chroma;
 pub mod cloth;
 pub mod draw;
 pub mod eq_window;

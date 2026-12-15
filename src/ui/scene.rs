@@ -9,6 +9,7 @@ use std::any::Any;
 
 use egui::{Painter, Rect, Vec2};
 
+use crate::audio::analysis::notes::Notes;
 use crate::audio::analysis::{Analysis, Clock, Needs, Pulse};
 use crate::audio::vis::Heard;
 use crate::settings::Visual;
@@ -52,6 +53,12 @@ impl<'a> Sound<'a> {
         self.levels(bands).map(|l| (l, self.clock.elapsed()))
     }
 
+    /// The notes heard, worked out for a scene that asks for them
+    /// (`Needs::notes`).
+    pub fn notes(&self) -> &'a Notes {
+        self.analysis.notes()
+    }
+
     /// The beat (`Analysis::pulse`).
     pub fn pulse(&self) -> Pulse {
         self.analysis.pulse()
@@ -63,6 +70,46 @@ impl<'a> Sound<'a> {
         let mut starts = self.analysis.starts().to_vec();
         starts.resize(groups, 0.0);
         starts
+    }
+}
+
+/// The rows of a history (columns, lines) owed to it as the sound is heard:
+/// those of the frames heard, the fractions carried on; nothing heard,
+/// silent ones by the clock while it still shows something.
+#[derive(Default)]
+pub struct Roll {
+    /// The share of the next row owed while sound is heard.
+    pub owed: f32,
+    /// The share of the next silent row owed while nothing is heard.
+    pub idle: f32,
+}
+
+impl Roll {
+    /// The rows of `period` seconds due now: those of the `new` frames
+    /// heard at `rate`; nothing heard (`rate` 0), silent ones for the
+    /// frame's `dt` while something is still `shown`, else `None`: the
+    /// history goes.
+    pub fn due(&mut self, rate: u32, new: usize, period: f32, dt: f32, shown: bool) -> Option<usize> {
+        if rate > 0 {
+            self.idle = 0.0;
+            self.owed += new as f32 / (rate as f32 * period);
+            let due = self.owed as usize;
+            self.owed -= due as f32;
+            Some(due)
+        } else if shown {
+            self.idle += dt / period;
+            let due = self.idle as usize;
+            self.idle -= due as f32;
+            Some(due)
+        } else {
+            None
+        }
+    }
+
+    /// The share of the next row due, sound `heard` or not: how far the
+    /// rows shown have moved on to their next places.
+    pub fn part(&self, heard: bool) -> f32 {
+        if heard { self.owed } else { self.idle }
     }
 }
 
@@ -94,6 +141,7 @@ pub fn scene_for(visual: Visual) -> Option<Box<dyn Scene>> {
     use crate::ui::*;
     Some(match visual {
         Visual::Aurora => Box::new(aurora::Aurora::new()),
+        Visual::Chroma => Box::new(chroma::Chroma::default()),
         Visual::Cloth => Box::new(cloth::Cloth::new()),
         Visual::Fire => Box::new(fire::Fire::new()),
         Visual::Goniometer => Box::new(goniometer::Goniometer::new()),
@@ -101,10 +149,13 @@ pub fn scene_for(visual: Visual) -> Option<Box<dyn Scene>> {
         Visual::Harp => Box::new(harp::Harp::new()),
         Visual::Hyperspace => Box::new(hyperspace::Hyperspace::new()),
         Visual::Lightning => Box::new(lightning::Lightning::new()),
+        Visual::Piano => Box::new(chroma::Piano::default()),
         Visual::Ribbons => Box::new(ribbons::Ribbons::new()),
         Visual::Ripples => Box::new(ripples::Ripples::new()),
+        Visual::Sand => Box::new(sand::Sand::default()),
         Visual::Scope => Box::new(scope::Scope::default()),
         Visual::Strata => Box::new(strata::Strata::new()),
+        Visual::Strings => Box::new(strings::Strings::new()),
         Visual::Synthwave => Box::new(synthwave::Synthwave::new()),
         Visual::Vortex => Box::new(vortex::Vortex::new()),
         Visual::Waveform => Box::new(waveform::Waveform::default()),

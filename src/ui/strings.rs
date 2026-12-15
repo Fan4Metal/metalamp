@@ -17,7 +17,8 @@ use egui::epaint::PathStroke;
 use egui::{Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 use super::draw::glow;
-use crate::audio::analysis::notes;
+use crate::audio::analysis::{Needs, notes};
+use super::scene::{Scene, Sound};
 use crate::palette;
 
 /// The open strings, the low E first (standard tuning: E2 A2 D3 G3 B3 E4).
@@ -275,6 +276,25 @@ fn fret_places(nut: f32, bridge: f32, frets: u8) -> Vec<f32> {
     let reach = |n: u8| 1.0 - 2f32.powf(-f32::from(n) / 12.0);
     let scale = bridge - nut;
     (0..=frets).map(|n| nut + scale * reach(n)).collect()
+}
+
+impl Scene for Strings {
+    fn needs(&self, _size: egui::Vec2) -> Needs {
+        Needs { notes: true, ..Needs::default() }
+    }
+
+    fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        let moved = sound.heard.is_none() || sound.clock.moved();
+        self.feed(&sound.notes().keys, moved, sound.clock.dt_heard, size.x);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Strings::paint(self, painter, rect)
+    }
+
+    fn active(&self) -> bool {
+        Strings::active(self)
+    }
 }
 
 #[cfg(test)]

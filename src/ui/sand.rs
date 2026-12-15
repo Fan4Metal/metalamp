@@ -6,7 +6,8 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, vec2};
 
-use crate::audio::analysis::Pulse;
+use crate::audio::analysis::{Needs, Pulse};
+use super::scene::{Scene, Sound};
 use super::draw::{Rng, glow};
 use crate::{palette, settings::Visual};
 
@@ -226,6 +227,27 @@ fn grain(mesh: &mut Mesh, p: Pos2, corner: Vec2, narrow: f32, ink: Color32) {
     }
     mesh.add_triangle(base, base + 1, base + 2);
     mesh.add_triangle(base, base + 2, base + 3);
+}
+
+impl Scene for Sand {
+    fn needs(&self, _size: Vec2) -> Needs {
+        Needs { notes: true, ..Needs::default() }
+    }
+
+    fn hear(&mut self, sound: &Sound, size: Vec2) {
+        let levels = sound.levels(BANDS);
+        let chroma = &sound.notes().chroma;
+        self.beat = sound.pulse();
+        self.feed(levels.as_deref().map(|l| (l, chroma)), sound.clock.elapsed(), size);
+    }
+
+    fn paint(&mut self, painter: &Painter, rect: Rect) {
+        Sand::paint(self, painter, rect)
+    }
+
+    fn active(&self) -> bool {
+        Sand::active(self)
+    }
 }
 
 #[cfg(test)]
