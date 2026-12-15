@@ -345,7 +345,7 @@ impl Engine {
 
     /// As `heard_samples` (with the side into `side` when given), followed
     /// by the frames written after them, `most_s` seconds at most, and how
-    /// many those are (`vis::Tap::latest_ahead`).
+    /// many those are, for the picture (`vis::Tap::picture`).
     pub fn heard_ahead(
         &self,
         n: usize,
@@ -357,7 +357,7 @@ impl Engine {
             .vis
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .latest_ahead(n, most_s, out, side)
+            .picture(n, most_s, out, side)
     }
 
     /// The frame (the tap's count) the last segment starts at: another

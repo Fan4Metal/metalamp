@@ -98,7 +98,9 @@ def window_of(pid: int):
 def shot() -> None:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     make_clicks()
-    before = portable_files()
+    # A shot after another (not cleaned) keeps the files there before the
+    # first: those the copy made since are its own.
+    before = set(json.loads(STATE.read_text())["before"]) if STATE.exists() else portable_files()
     settings = {
         "visualization": "scope",
         "volume": 10,
@@ -218,6 +220,7 @@ def clean() -> None:
                 p.unlink()
             print("removed", p.name)
     (EXE.parent / "metalamp.json").unlink(missing_ok=True)
+    STATE.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

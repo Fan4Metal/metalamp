@@ -5,6 +5,22 @@
 //! the UI can take the samples heard at this moment (the device plays
 //! what was written up to half a second ago).
 
+use std::time::{Duration, Instant};
+
+/// How far ahead of the device's clock the picture is drawn (`Tap::picture`):
+/// what a frame shows is on the screen this much later (the frame drawn,
+/// presented, composed). `METALAMP_AV_LEAD_MS` sets another, to measure
+/// (`tools/av_sync.py`). Measured at the machine, a 144 Hz screen: with the
+/// clock carried and no lead the picture came 11 ms after the sound
+/// (median), with this lead 1 ms (10% -5, 90% 6: the screen's frames).
+/// A slower screen lags more; the lead still takes off this much.
+pub const PICTURE_LEAD_MS: f32 = 11.0;
+
+/// The clock's last reading is carried on by the time since, while it
+/// moves (it is read at each turn of the audio thread, 10 ms apart while
+/// playing), at most this far.
+const CARRY_MOST: Duration = Duration::from_millis(40);
+
 /// Frames kept: at 48 kHz about 5 s, enough for the device's buffer and
 /// the window asked for at any rate up to 192 kHz.
 const CAP: usize = 1 << 18;
@@ -35,6 +51,14 @@ pub struct Tap {
     segment: u64,
     /// The silent frames running, for the clicks of `avlog`.
     quiet: u32,
+    /// When `heard` was read, and whether it had moved since the reading
+    /// before (the sound plays).
+    heard_at: Option<Instant>,
+    moving: bool,
+    /// The end `picture` gave last: it does not go back.
+    shown: u64,
+    /// `PICTURE_LEAD_MS` (or `METALAMP_AV_LEAD_MS`) in seconds.
+    lead: f32,
 }
 
 impl Default for Tap {
@@ -48,6 +72,14 @@ impl Default for Tap {
             rate: 0,
             segment: 0,
             quiet: 0,
+            heard_at: None,
+            moving: false,
+            shown: 0,
+            lead: std::env::var("METALAMP_AV_LEAD_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .unwrap_or(PICTURE_LEAD_MS)
+                / 1000.0,
         }
     }
 }
@@ -61,6 +93,7 @@ impl Tap {
         if start != self.end {
             self.end = start;
             self.filled = 0;
+            self.shown = 0;
         }
         let mut frames = 0;
         let clicks = super::avlog::on();
@@ -89,9 +122,12 @@ impl Tap {
         self.filled = (self.filled + frames).min(CAP as u64);
     }
 
+    /// The device's clock read: `heard` frames played.
     pub fn set_heard(&mut self, heard: u64, rate: u32) {
+        self.moving = heard > self.heard;
         self.heard = heard;
         self.rate = rate;
+        self.heard_at = Some(Instant::now());
     }
 
     /// Nothing plays: the window is silence.
@@ -100,6 +136,9 @@ impl Tap {
         self.filled = 0;
         self.heard = 0;
         self.segment = 0;
+        self.heard_at = None;
+        self.moving = false;
+        self.shown = 0;
     }
 
     /// A segment (another track, a place sought) starts at frame `at`.
@@ -135,6 +174,7 @@ impl Tap {
     /// frames written after them, `most_s` seconds at most: what the device
     /// holds and plays next, final. The frames heard end where `Heard`
     /// says; the count of frames after them in `out` comes with it.
+    #[cfg(test)]
     pub fn latest_ahead(
         &self,
         n: usize,
@@ -142,7 +182,58 @@ impl Tap {
         out: &mut Vec<f32>,
         side: Option<&mut Vec<f32>>,
     ) -> Option<(Heard, usize)> {
-        let end = self.heard.min(self.end);
+        self.take(self.heard.min(self.end), n, most_s, out, side)
+    }
+
+    /// As `latest_ahead`, for the picture: what is heard when it is on the
+    /// screen. The clock's last reading carried on to now while the sound
+    /// plays (`CARRY_MOST` at most), and `lead` past it; never before what
+    /// was given last (the clock read anew may be a little behind what was
+    /// carried), never past what was written. Measured at the machine
+    /// (`tools/av_sync.py`, 144 Hz): the picture came 18 ms after the sound
+    /// with the clock's reading as it was, 11 ms with it carried, 1 ms
+    /// with the lead.
+    pub fn picture(
+        &mut self,
+        n: usize,
+        most_s: f32,
+        out: &mut Vec<f32>,
+        side: Option<&mut Vec<f32>>,
+    ) -> Option<(Heard, usize)> {
+        self.picture_at(Instant::now(), n, most_s, out, side)
+    }
+
+    fn picture_at(
+        &mut self,
+        now: Instant,
+        n: usize,
+        most_s: f32,
+        out: &mut Vec<f32>,
+        side: Option<&mut Vec<f32>>,
+    ) -> Option<(Heard, usize)> {
+        let mut end = self.heard;
+        if self.moving
+            && let Some(at) = self.heard_at
+        {
+            let carried = now.saturating_duration_since(at).min(CARRY_MOST).as_secs_f32() + self.lead;
+            end += (carried.max(0.0) * self.rate as f32).round() as u64;
+        }
+        let end = end.max(self.shown).min(self.end);
+        let given = self.take(end, n, most_s, out, side)?;
+        self.shown = end;
+        Some(given)
+    }
+
+    /// The `n` frames up to `end` and those written after it, `most_s`
+    /// seconds at most.
+    fn take(
+        &self,
+        end: u64,
+        n: usize,
+        most_s: f32,
+        out: &mut Vec<f32>,
+        side: Option<&mut Vec<f32>>,
+    ) -> Option<(Heard, usize)> {
         let oldest = self.end - self.filled;
         if end < oldest + n as u64 {
             return None;
@@ -216,6 +307,44 @@ mod tests {
         assert_eq!(tap.latest_ahead(4, 10.0, &mut out, None).map(|(_, a)| a), Some(50));
         tap.set_heard(100, 100);
         assert_eq!(tap.latest_ahead(4, 0.2, &mut out, None).map(|(_, a)| a), Some(0));
+    }
+
+    /// The picture's frames: the clock carried on while it moves, the lead
+    /// past it, never back, never past what was written; standing still
+    /// (paused) nothing is carried.
+    #[test]
+    fn the_picture_is_ahead_of_the_clock() {
+        let mut tap = Tap { lead: 0.01, ..Tap::default() };
+        let samples: Vec<f32> = (0..1000).map(|i| i as f32).collect();
+        tap.push(&samples, 1, 0);
+        tap.set_heard(100, 1000);
+        let at = tap.heard_at.unwrap();
+        let mut out = Vec::new();
+        let end = |tap: &mut Tap, ms: u64, out: &mut Vec<f32>| {
+            tap.picture_at(at + Duration::from_millis(ms), 1, 0.0, out, None).map(|(h, _)| h.end)
+        };
+        // 5 ms since the reading and 10 ms of lead at 1 kHz.
+        assert_eq!(end(&mut tap, 5, &mut out), Some(115));
+        assert_eq!(out, [114.0]);
+        // Carried 40 ms at most.
+        assert_eq!(end(&mut tap, 500, &mut out), Some(150));
+        // A reading behind what was given: the picture stands.
+        tap.set_heard(120, 1000);
+        let at = tap.heard_at.unwrap();
+        assert_eq!(tap.picture_at(at, 1, 0.0, &mut out, None).map(|(h, _)| h.end), Some(150));
+        // Not moving (paused): nothing carried.
+        tap.set_heard(120, 1000);
+        let at = tap.heard_at.unwrap();
+        assert_eq!(tap.picture_at(at + Duration::from_millis(30), 1, 0.0, &mut out, None).map(|(h, _)| h.end), Some(150));
+        // Never past what was written.
+        tap.set_heard(995, 1000);
+        let at = tap.heard_at.unwrap();
+        assert_eq!(tap.picture_at(at + Duration::from_millis(30), 1, 0.0, &mut out, None).map(|(h, _)| h.end), Some(1000));
+        // A new count starts the picture again.
+        tap.push(&[1.0; 10], 1, 0);
+        tap.set_heard(2, 1000);
+        let at = tap.heard_at.unwrap();
+        assert_eq!(tap.picture_at(at, 1, 0.0, &mut out, None).map(|(h, _)| h.end), Some(2));
     }
 
     #[test]
