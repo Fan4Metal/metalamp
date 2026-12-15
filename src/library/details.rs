@@ -13,6 +13,10 @@ use lofty::tag::{ItemValue, TagType};
 
 pub struct Details {
     pub path: PathBuf,
+    /// The format as the file info shows it: the file's extension (`FLAC`),
+    /// a DSDIFF's compression with it (`DFF · DST`), a CUE sheet's track
+    /// its image's with `CUE` after it (`DFF · DST · CUE`).
+    pub format: String,
     pub size: u64,
     /// The tags in the file (`ID3v2.3`, `ID3v1`, `APE`, …), the one whose
     /// fields are shown first.
@@ -131,8 +135,16 @@ pub fn read(path: &Path) -> Result<Details, String> {
     let is_mp3 = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+    let mut format = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_uppercase())
+        .unwrap_or_default();
+    if crate::audio::dsd::is_dsd(path) && crate::audio::dsd::info(path).is_ok_and(|i| i.is_dst()) {
+        format.push_str(" · DST");
+    }
     Ok(Details {
         path: path.to_path_buf(),
+        format,
         size,
         tags,
         fields,
@@ -189,6 +201,7 @@ fn read_cue_track(path: &Path) -> Result<Details, String> {
         .fields
         .sort_by_key(|(k, _)| ORDER.iter().position(|o| o == k).unwrap_or(ORDER.len()));
     details.tags.insert(0, "CUE".into());
+    details.format.push_str(" · CUE");
     details.path = path.to_path_buf();
     details.size = track.size;
     details.duration_ms = u64::from(track.duration_ms);

@@ -4100,8 +4100,8 @@ fn spectrum_chip(ui: &mut Ui) -> bool {
 /// sample rate and depth, the channels, the size.
 fn chips(d: &Details) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(ext) = d.path.extension() {
-        out.push(ext.to_string_lossy().to_uppercase());
+    if !d.format.is_empty() {
+        out.push(d.format.clone());
     }
     out.push(format::time(d.duration_ms));
     if d.bitrate > 0 {
@@ -4676,6 +4676,7 @@ mod tests {
         ];
         Details {
             path: PathBuf::from(r"D:\Music\Nightwish\01 - Stargazers.mp3"),
+            format: "MP3".to_owned(),
             size: 10_000_000,
             tags: vec!["ID3v2.3".to_owned()],
             fields: fields.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),

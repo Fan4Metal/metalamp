@@ -1025,6 +1025,7 @@ mod tests {
             std::fs::write(&path, testing::dff_dst(&stream, indexed)).unwrap();
             let info = super::info(&path).unwrap();
             assert!(info.is_dst());
+            assert_eq!(crate::library::details::read(&path).unwrap().format, "DFF · DST");
             assert_eq!((info.samples, info.duration_ms()), (stream[0].len() as u64, 400));
             let mut dst = Dsd::open(&path).unwrap();
             assert_eq!(dst.dst.as_ref().unwrap().frames.len(), 30);
@@ -1081,6 +1082,9 @@ mod tests {
             assert_eq!((t.sample_rate, t.channels, t.album.as_str()), (2_822_400, 2, "Album"));
         }
         assert_eq!(cue::tracks_in(&sheet).len(), 3);
+        // The file info's format: the image's, then the sheet.
+        let details = crate::library::details::read(&cue::track_path(&sheet, 2)).unwrap();
+        assert_eq!(details.format, "DFF · CUE");
         let mut track = Decoder::open(&cue::track_path(&sheet, 3)).unwrap();
         track.seek(SECOND / 2).unwrap();
         let block = track.next().unwrap().unwrap();
