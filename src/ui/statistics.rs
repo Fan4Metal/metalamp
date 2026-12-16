@@ -58,6 +58,9 @@ pub struct StatisticsView {
     fresh: bool,
     /// The numbers, of (library generation, plays revision).
     summary: Option<(u64, u64, Summary)>,
+    /// The CUE sheets' image formats read, and the library generation
+    /// they were read in (`summary::SheetFormats`).
+    sheet_formats: (u64, summary::SheetFormats),
     took: Duration,
     /// Scrolled to this offset at start (`METALAMP_STATISTICS=<offset>`).
     scroll: Option<f32>,
@@ -132,7 +135,11 @@ impl StatisticsView {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            self.summary = Some((key.0, key.1, Summary::of(library, stats, now)));
+            if self.sheet_formats.0 != key.0 {
+                self.sheet_formats = (key.0, summary::SheetFormats::new());
+            }
+            let sheets = &mut self.sheet_formats.1;
+            self.summary = Some((key.0, key.1, Summary::of_with(library, stats, now, sheets)));
             self.took = start.elapsed();
             log::debug!("library statistics in {:?}", self.took);
         }

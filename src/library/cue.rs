@@ -470,10 +470,11 @@ pub struct Piece {
 }
 
 /// The place of the track at `path` ([`track_path`]); none for another
-/// path, or a sheet that cannot be read or no longer lists it.
+/// path, or a sheet that cannot be read or no longer lists it. The sheet
+/// read under `guard::catch` (some callers are the interface's).
 pub fn piece(path: &Path) -> Option<Piece> {
     let (cue, number) = split(path)?;
-    let sheet = sheet_at(&cue)?;
+    let sheet = read_sheet(&cue)?;
     let entry = sheet.tracks.iter().find(|t| t.number == number)?;
     Some(Piece {
         file: file_of(&cue, &entry.file)?,

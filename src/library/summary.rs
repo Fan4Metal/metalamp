@@ -119,15 +119,23 @@ fn lossless(extension: &str) -> bool {
     matches!(extension, "flac" | "wav" | "aiff" | "aif" | "aifc" | "dsf" | "dff")
 }
 
+/// Each CUE sheet's image format (its extension, lower case), read once:
+/// the statistics window keeps it while the library is the same, so a
+/// play counted does not read every sheet again in the interface's
+/// thread.
+pub type SheetFormats = HashMap<std::path::PathBuf, String>;
+
 /// The format of the track at `path`: its file's extension (lower case),
-/// a CUE sheet's track its image's (`sheets`: each sheet's, read once).
-fn extension_of(path: &std::path::Path, sheets: &mut HashMap<std::path::PathBuf, String>) -> String {
+/// a CUE sheet's track its image's (`sheets`: each sheet's, read once; a
+/// FLAC's own sheet the FLAC's, not read).
+fn extension_of(path: &std::path::Path, sheets: &mut SheetFormats) -> String {
     let of = |p: &std::path::Path| {
         p.extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default()
     };
     match super::cue::split(path) {
+        Some((sheet, _)) if !super::cue::is_cue(&sheet) => of(&sheet),
         Some((sheet, _)) => sheets
             .entry(sheet.clone())
             .or_insert_with(|| match super::cue::piece(path) {
@@ -202,7 +210,14 @@ const MOST_YEARS: u16 = 120;
 impl Summary {
     /// The statistics of `library` with the plays and ratings of `stats`,
     /// at `now` (Unix seconds).
+    #[cfg(test)]
     pub fn of(library: &Library, stats: &Stats, now: u64) -> Summary {
+        Summary::of_with(library, stats, now, &mut SheetFormats::new())
+    }
+
+    /// `of`, the formats of the CUE sheets' images taken from `sheets` and
+    /// those read added to it.
+    pub fn of_with(library: &Library, stats: &Stats, now: u64, sheets: &mut SheetFormats) -> Summary {
         let mut s = Summary {
             tracks: library.totals.tracks,
             albums: library.albums.len() as u64,
@@ -217,7 +232,6 @@ impl Summary {
         let mut added: HashMap<i32, u64> = HashMap::new();
         let mut rates: HashMap<u32, u64> = HashMap::new();
         let mut plays_of: Vec<u32> = Vec::with_capacity(library.tracks.len());
-        let mut sheets: HashMap<std::path::PathBuf, String> = HashMap::new();
         for t in &library.tracks {
             let stat = stats.get(&t.path);
             plays_of.push(stat.plays);
@@ -232,7 +246,7 @@ impl Summary {
             s.ratings[usize::from(stat.rating.min(5))] += 1;
             s.recency[recency_class(if stat.plays > 0 { stat.last } else { 0 }, now)] += 1;
 
-            let extension = extension_of(&t.path, &mut sheets);
+            let extension = extension_of(&t.path, sheets);
             if t.bitrate == 0 && !lossless(&extension) {
                 s.no_bitrate += 1;
             } else {
