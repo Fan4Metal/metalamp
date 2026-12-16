@@ -610,14 +610,14 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xe0f0ff, 0xe0fffb, 0xf2e8ff],
             by_level: false,
         },
-        // Marbling paints: a deep ultramarine and violet, cornflower and
-        // orchid, a pale lavender, white veins.
+        // Marbling paints: a deep ultramarine, violet and plum,
+        // cornflower, lilac and orchid, a pale lavender, white veins.
         Visual::Marble => Scheme {
             rows: &[
-                (0.0, &[0x0e1048, 0x1e0c4a]),
-                (0.3, &[0x2236c8, 0x5a22c0]),
-                (0.65, &[0x6a8cff, 0xb07cff]),
-                (1.0, &[0xdde4ff, 0xf0e0ff]),
+                (0.0, &[0x0e1048, 0x1e0c4a, 0x340a40]),
+                (0.3, &[0x2236c8, 0x5a22c0, 0x9a1ea8]),
+                (0.65, &[0x6a8cff, 0xb07cff, 0xe878e0]),
+                (1.0, &[0xdde4ff, 0xf0e0ff, 0xffe0f6]),
             ],
             peak: &[0xffffff],
             by_level: false,
