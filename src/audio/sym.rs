@@ -63,6 +63,9 @@ struct Stream {
     /// Frames decoded before the place sought, for the decoder to settle
     /// after its reset: an Opus's `OPUS_PREROLL`, none for the others.
     preroll: u64,
+    /// For each channel given, the decoder's channel it is: an Opus of
+    /// three channels or more (`opus_order`); `None` as decoded.
+    order: Option<&'static [usize]>,
     /// Sought to its end, or broken by a panic: nothing more is given.
     ended: bool,
 }
@@ -115,6 +118,46 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
         .is_some_and(|e| extensions.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
+/// The order an Opus's channels are given in, from its `OpusHead`: for
+/// each channel of the layout as Symphonia's other decoders give it
+/// (WAVE's, the order of the speakers' bits: FL FR FC LFE BL BR SL SR),
+/// the decoder's channel that is the speaker. symphonia-opus 0.1.3 marks
+/// its channels with WAVE's positions but gives them in Opus's own order
+/// (RFC 7845 5.1.1.2, Vorbis's: FL FC FR, the surrounds, LFE last), so a
+/// 5.1 would play its centre on the right and its LFE behind. `None` for
+/// mono and stereo, for quadraphonic (the same in both) and for the
+/// families with no speakers (255: discrete; 2, 3: ambisonics).
+fn opus_order(head: Option<&[u8]>) -> Option<&'static [usize]> {
+    let head = head?;
+    if head.len() < 19 || head[18] != 1 {
+        return None;
+    }
+    match head[9] {
+        // L C R.
+        3 => Some(&[0, 2, 1]),
+        // FL C FR RL RR.
+        5 => Some(&[0, 2, 1, 3, 4]),
+        // FL C FR RL RR LFE.
+        6 => Some(&[0, 2, 1, 5, 3, 4]),
+        // FL C FR SL SR RC LFE.
+        7 => Some(&[0, 2, 1, 6, 5, 3, 4]),
+        // FL C FR SL SR RL RR LFE.
+        8 => Some(&[0, 2, 1, 7, 5, 6, 3, 4]),
+        _ => None,
+    }
+}
+
+/// Puts the interleaved frames of `out` in `order` (`opus_order`).
+fn reorder(out: &mut [f32], order: &[usize]) {
+    let mut frame = [0f32; 8];
+    for chunk in out.chunks_exact_mut(order.len()) {
+        frame[..chunk.len()].copy_from_slice(chunk);
+        for (to, &from) in chunk.iter_mut().zip(order) {
+            *to = frame[from];
+        }
+    }
+}
+
 fn text(e: &Error) -> String {
     format!("symphonia: {e}")
 }
@@ -146,7 +189,9 @@ impl Sym {
                 Some((t.id, params.clone(), frames, offset))
             })
             .ok_or("symphonia: no audio stream")?;
-        let preroll = if params.codec == CODEC_ID_OPUS { OPUS_PREROLL } else { 0 };
+        let opus = params.codec == CODEC_ID_OPUS;
+        let preroll = if opus { OPUS_PREROLL } else { 0 };
+        let order = if opus { opus_order(params.extra_data.as_deref()) } else { None };
         let decoder = CODECS
             .make_audio_decoder(&params, &AudioDecoderOptions::default())
             .map_err(|e| text(&e))?;
@@ -170,6 +215,7 @@ impl Sym {
                 from: offset as i64,
                 offset,
                 preroll,
+                order,
                 ended: false,
             },
         })
@@ -258,6 +304,9 @@ impl Stream {
             }
             let mut out: Vec<f32> = Vec::with_capacity(decoded.frames() * channels);
             decoded.copy_to_vec_interleaved(&mut out);
+            if let Some(order) = self.order {
+                reorder(&mut out, order);
+            }
             // The packet's first frame given: its delay cut by the decoder.
             let first = packet.pts.get() + packet.trim_start.get() as i64;
             let early = (self.from - first).max(0) as u64;
@@ -329,6 +378,51 @@ pub(crate) mod tests {
         }
         sym.seek(72000).unwrap();
         assert_eq!(sym.next().unwrap(), None);
+    }
+
+    /// A 5.1 Opus (family 1) of a tone in each speaker, as WAVE orders
+    /// them: FL 200 Hz, FR 300, FC 400, LFE 50, BL 600, BR 700; given in
+    /// that order, as Symphonia's other decoders give a 5.1.
+    #[test]
+    fn opus_surround_given_in_wave_order() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/tones51.opus");
+        let mut sym = Sym::open(&path).unwrap();
+        assert_eq!((sym.rate, sym.channels), (48000, 6));
+        let whole = all(&mut sym);
+        let tones = [50.0, 200.0, 300.0, 400.0, 600.0, 700.0];
+        let found: Vec<f64> = (0..6)
+            .map(|c| {
+                let x: Vec<f64> =
+                    whole.iter().skip(c).step_by(6).skip(2400).take(19200).map(|&v| f64::from(v)).collect();
+                let power = |f: f64| {
+                    let w = 2.0 * std::f64::consts::PI * f / 48000.0;
+                    let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+                        (re + v * (w * i as f64).cos(), im + v * (w * i as f64).sin())
+                    });
+                    re * re + im * im
+                };
+                tones.into_iter().max_by(|&a, &b| power(a).total_cmp(&power(b))).unwrap()
+            })
+            .collect();
+        assert_eq!(found, [200.0, 300.0, 400.0, 50.0, 600.0, 700.0]);
+    }
+
+    #[test]
+    fn opus_orders_by_channels_and_family() {
+        let head = |channels: u8, family: u8| {
+            let mut h = b"OpusHead".to_vec();
+            h.extend_from_slice(&[1, channels, 0x38, 1, 0x80, 0xbb, 0, 0, 0, 0, family]);
+            h
+        };
+        assert_eq!(opus_order(Some(&head(2, 0))), None);
+        assert_eq!(opus_order(Some(&head(4, 1))), None);
+        assert_eq!(opus_order(Some(&head(6, 1))), Some(&[0, 2, 1, 5, 3, 4][..]));
+        assert_eq!(opus_order(Some(&head(8, 1))), Some(&[0, 2, 1, 7, 5, 6, 3, 4][..]));
+        assert_eq!(opus_order(Some(&head(6, 255))), None);
+        assert_eq!(opus_order(None), None);
+        let mut out = vec![1.0, 3.0, 2.0, 5.0, 6.0, 4.0, 1.0, 3.0, 2.0, 5.0, 6.0, 4.0];
+        reorder(&mut out, &[0, 2, 1, 5, 3, 4]);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     }
 
     /// An AIFF of 16-bit PCM, big-endian: the frames of 44100 Hz stereo,
