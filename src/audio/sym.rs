@@ -128,6 +128,12 @@ static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
 
 const PANIC: &str = "symphonia: a panic on a damaged file";
 
+/// The start of `Sym::open`'s error for a file whose container is read
+/// but whose audio Symphonia has no decoder for (a Matroska of AAC, AC-3,
+/// MP3): what may be left to Media Foundation. Any other error (a damaged
+/// file, a panic) is the file's.
+pub const NO_DECODER: &str = "symphonia: no decoder";
+
 /// Whether the file at `path` is a FLAC (`.flac`).
 pub fn is_flac(path: &Path) -> bool {
     has_extension(path, &["flac"])
@@ -234,7 +240,7 @@ impl Sym {
                 let frames = t.num_frames.map(|n| n.saturating_sub(offset)).filter(|&n| n > 0);
                 Some((t.id, params.clone(), frames, offset, t.time_base))
             })
-            .ok_or("symphonia: no audio stream")?;
+            .ok_or_else(|| format!("{NO_DECODER}: no audio stream of a known codec"))?;
         let opus = params.codec == CODEC_ID_OPUS;
         let clock = match (is_mkv(path), base, params.sample_rate) {
             (true, Some(base), Some(rate)) if rate > 0 => Some(Clock { base, rate }),
@@ -261,7 +267,7 @@ impl Sym {
         let order = if opus { opus_order(params.extra_data.as_deref()) } else { None };
         let decoder = CODECS
             .make_audio_decoder(&params, &AudioDecoderOptions::default())
-            .map_err(|e| text(&e))?;
+            .map_err(|e| format!("{NO_DECODER}: {e}"))?;
         let params = decoder.codec_params();
         let rate = params.sample_rate.unwrap_or(0);
         let channels = params.channels.as_ref().map_or(0, |c| c.count()) as u16;
@@ -514,6 +520,27 @@ pub(crate) mod tests {
         }
         sym.seek(72384).unwrap();
         assert_eq!(sym.next().unwrap(), None);
+    }
+
+    /// A Matroska of a codec Symphonia does not know is `NO_DECODER` (left
+    /// to Media Foundation); a damaged one is not.
+    #[test]
+    fn matroska_without_a_decoder_apart_from_a_damaged_one() {
+        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.mka")).unwrap();
+        let dir = std::env::temp_dir().join(format!("metalamp_mkv_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let unknown = dir.join("unknown.mka");
+        let at = bytes.windows(6).position(|w| w == b"A_OPUS").unwrap();
+        let mut renamed = bytes.clone();
+        renamed[at..at + 6].copy_from_slice(b"A_XYZW");
+        std::fs::write(&unknown, renamed).unwrap();
+        let e = Sym::open(&unknown).err().unwrap();
+        assert!(e.starts_with(NO_DECODER), "{e}");
+        let damaged = dir.join("damaged.mka");
+        std::fs::write(&damaged, &bytes[..40]).unwrap();
+        let e = Sym::open(&damaged).err().unwrap();
+        assert!(!e.starts_with(NO_DECODER), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

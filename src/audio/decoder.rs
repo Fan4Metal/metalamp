@@ -155,7 +155,9 @@ impl Decoder {
                 }
                 // A Matroska of a codec Symphonia lacks (AAC, AC-3, MP3):
                 // Media Foundation's, its seeks those of its own source.
-                Err(e) if super::sym::is_mkv(path) => {
+                // Not a damaged one: Media Foundation's Matroska source
+                // hangs on FLAC, and the "open" thread with it.
+                Err(e) if super::sym::is_mkv(path) && e.starts_with(super::sym::NO_DECODER) => {
                     log::debug!("{e}: {} left to Media Foundation", path.display());
                     None
                 }
