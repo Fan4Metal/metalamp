@@ -44,6 +44,8 @@ pub struct Details {
     pub cover: Option<egui::ColorImage>,
     /// The tag's picture that is the cover, as it is in the file.
     pub tag_cover: Option<Vec<u8>>,
+    /// Whether its tags can be written (`edit::can_write`).
+    pub writable: bool,
 }
 
 /// The largest side of [`Details::cover`].
@@ -167,6 +169,7 @@ pub fn read(path: &Path) -> Result<Details, String> {
             .flatten(),
         cover,
         tag_cover,
+        writable: super::edit::can_write(path),
     })
 }
 

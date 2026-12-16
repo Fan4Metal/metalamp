@@ -235,7 +235,7 @@ fn standard_for(kind: Kind) -> Vec<(Group, ItemKey)> {
 }
 
 /// The files whose tags can be written (`with_tag`'s formats), by the
-/// extension.
+/// extension alone (an Ogg of FLAC passes: `can_write`).
 pub fn writable(path: &Path) -> bool {
     matches!(
         super::tags::file_type(path),
@@ -250,6 +250,13 @@ pub fn writable(path: &Path) -> bool {
                 | FileType::Ape
         )
     )
+}
+
+/// Whether the tags of the file at `path` can be written: `writable`, and
+/// an Ogg not of FLAC (`ogg_flac`: read as a FLAC's, written by none).
+/// Opens an Ogg to see: not for each frame of the interface.
+pub fn can_write(path: &Path) -> bool {
+    writable(path) && !super::tags::is_ogg_flac(path)
 }
 
 /// A tag's fields as the window edits them.
@@ -1040,6 +1047,11 @@ fn with_tag<R>(
             }
             edit_vorbis(tag, f, changes, path)
         }
+        Some(FileType::Vorbis) if super::tags::is_ogg_flac(path) => Err(tr!(
+            "Tags of FLAC in Ogg cannot be written",
+            "Теги FLAC в Ogg записать нельзя"
+        )
+        .to_owned()),
         Some(FileType::Vorbis) => {
             // An Ogg's pictures are comments of its tag
             // (METADATA_BLOCK_PICTURE): they go along with it.

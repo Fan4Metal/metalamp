@@ -158,10 +158,14 @@ mod tests {
         assert_eq!(&flac[..8], b"fLaC\x00\x00\x00\x22");
         assert_eq!(flac.len(), 4 + 38 + 304);
         assert_eq!(&flac[42..46], &[0x84, 0, 0x01, 0x2c]);
+        // Its tags are not written: lofty would take it for a Vorbis.
+        assert!(crate::library::edit::writable(&path));
+        assert!(!crate::library::edit::can_write(&path));
         // A Vorbis is not FLAC.
         std::fs::write(&path, page(5, &[b"\x01vorbis and the rest of it, long enough to be a header...."]))
             .unwrap();
         assert_eq!(header(&path).unwrap(), None);
+        assert!(crate::library::edit::can_write(&path));
         std::fs::write(&path, b"not an Ogg").unwrap();
         assert_eq!(header(&path).unwrap(), None);
         std::fs::remove_dir_all(&dir).unwrap();

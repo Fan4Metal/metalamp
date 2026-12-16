@@ -950,7 +950,7 @@ impl InfoView {
     fn switch(&mut self, ctx: &egui::Context, to: Option<usize>) {
         self.at = to;
         let path = self.paths[to.unwrap_or(0)].clone();
-        if to.is_some() && !edit::writable(&path) {
+        if to.is_some() && !edit::can_write(&path) {
             self.editing = false;
         }
         self.form = match to {
@@ -1169,7 +1169,7 @@ impl InfoView {
         match self.at {
             Some(i) => {
                 let path = self.paths[i].clone();
-                if !edit::writable(&path) {
+                if !edit::can_write(&path) {
                     return;
                 }
                 let mut form = Form::read(ctx, vec![path], self.write_tags.id3v2);
@@ -2094,7 +2094,7 @@ fn tab_row(
                             if !editing {
                                 let why_not = sheet_track(std::slice::from_ref(&d.path))
                                     .or_else(|| {
-                                        (!edit::writable(&d.path)).then_some(tr!(
+                                        (!d.writable).then_some(tr!(
                                             "Tags of this format cannot be written",
                                             "Теги этого формата записать нельзя"
                                         ))
@@ -4690,6 +4690,7 @@ mod tests {
             encoder: None,
             cover: None,
             tag_cover: None,
+            writable: true,
         }
     }
 

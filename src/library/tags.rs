@@ -244,6 +244,27 @@ pub(super) fn file_type(path: &Path) -> Option<FileType> {
 /// first packet is `OpusHead`. Read from the start; where it is left does
 /// not matter (`Holed` seeks before it reads).
 fn holds_opus(file: &mut File) -> bool {
+    first_packet_starts(file, b"OpusHead")
+}
+
+/// Whether the Ogg `file` starts with a FLAC stream: its first packet is
+/// `0x7F FLAC` (`ogg_flac`). Its tags are read, not written: lofty takes
+/// it for a Vorbis.
+fn holds_flac(file: &mut File) -> bool {
+    first_packet_starts(file, b"\x7fFLAC")
+}
+
+/// Whether `path` is an Ogg (by its extension) of FLAC: read, not written.
+pub(super) fn is_ogg_flac(path: &Path) -> bool {
+    file_type(path) == Some(FileType::Vorbis) && File::open(path).is_ok_and(|mut f| holds_flac(&mut f))
+}
+
+/// Whether the Ogg `file`'s first page's first packet starts with `magic`
+/// (at most 8 bytes). Read from the start.
+fn first_packet_starts(file: &mut File, magic: &[u8]) -> bool {
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
     let mut head = [0u8; 27 + 255 + 8];
     let mut n = 0;
     while n < head.len() {
@@ -254,7 +275,7 @@ fn holds_opus(file: &mut File) -> bool {
     }
     let head = &head[..n];
     let at = 27 + usize::from(head.get(26).copied().unwrap_or(0));
-    head.starts_with(b"OggS") && head.get(at..at + 8) == Some(b"OpusHead")
+    head.starts_with(b"OggS") && head.get(at..at + magic.len()) == Some(magic)
 }
 
 /// `path` as `open` reads it (an MP3 without the ID3v2 tags after its

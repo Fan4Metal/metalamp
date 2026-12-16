@@ -66,7 +66,7 @@ pub struct Text {
     /// Why the file's own lyrics are shown though LRCLIB's were asked for,
     /// or why they could not be written into the tag.
     pub note: Note,
-    /// The file's tag can be written (`edit::writable`): LRCLIB's lyrics
+    /// The file's tag can be written (`edit::can_write`): LRCLIB's lyrics
     /// may be saved into it.
     pub writable: bool,
 }
@@ -389,7 +389,7 @@ fn lyrics_thread(asks: &Receiver<Job>, answers: &Sender<(u64, State)>, ctx: &egu
         if let State::Found(text) = &mut state
             && let Some(text) = Arc::get_mut(text)
         {
-            text.writable = crate::library::edit::writable(&job.ask.path);
+            text.writable = crate::library::edit::can_write(&job.ask.path);
         }
         log::debug!(
             "lyrics: {} {} in {} ms",

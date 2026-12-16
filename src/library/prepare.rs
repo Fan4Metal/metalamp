@@ -859,7 +859,7 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
                 path: path.clone(),
                 tag,
                 read_only: std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()),
-                writable: edit::writable(path),
+                writable: edit::can_write(path),
             }
         })
         .collect();
