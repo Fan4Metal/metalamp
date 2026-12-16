@@ -219,6 +219,7 @@ fn tag_name(tag: TagType, head: &[u8]) -> String {
         TagType::Mp4Ilst => "MP4".into(),
         TagType::VorbisComments => "Vorbis".into(),
         TagType::RiffInfo => "RIFF INFO".into(),
+        TagType::AiffText => "AIFF".into(),
         other => format!("{other:?}"),
     }
 }

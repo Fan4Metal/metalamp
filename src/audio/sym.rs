@@ -1,5 +1,5 @@
-//! FLAC and Ogg Vorbis decoded by Symphonia (pure Rust, linked in) instead
-//! of Media Foundation. Windows' FLAC source seeks wrongly: the first
+//! FLAC, Ogg Vorbis and AIFF decoded by Symphonia (pure Rust, linked in)
+//! instead of Media Foundation, which has no AIFF source on Windows 10. Windows' FLAC source seeks wrongly: the first
 //! blocks after `SetCurrentPosition` are those it had read ahead before
 //! it, stamped with the new time (measured on an image of 68 minutes: four
 //! blocks of 4096 frames, of the place it left), and a seek before the
@@ -21,7 +21,7 @@ use symphonia::core::errors::Error;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::units::Timestamp;
-use symphonia::default::formats::{FlacReader, OggReader};
+use symphonia::default::formats::{AiffReader, FlacReader, OggReader};
 
 pub struct Sym {
     /// The file, named in the log of a panic.
@@ -61,15 +61,21 @@ pub fn is_flac(path: &Path) -> bool {
     has_extension(path, &["flac"])
 }
 
-/// Whether the file at `path` is an Ogg (`.ogg`): Vorbis, or FLAC in Ogg;
-/// Opus is not decoded.
+/// Whether the file at `path` is an Ogg (`.ogg`, `.oga`): Vorbis, or FLAC
+/// in Ogg; Opus is not decoded.
 pub fn is_ogg(path: &Path) -> bool {
-    has_extension(path, &["ogg"])
+    has_extension(path, &["ogg", "oga"])
+}
+
+/// Whether the file at `path` is an AIFF (`.aiff`, `.aif`, `.aifc`): PCM,
+/// big-endian, or little-endian or float in an AIFF-C.
+pub fn is_aiff(path: &Path) -> bool {
+    has_extension(path, &["aiff", "aif", "aifc"])
 }
 
 /// Whether the file at `path` is decoded here, not by Media Foundation.
 pub fn decodes(path: &Path) -> bool {
-    is_flac(path) || is_ogg(path)
+    is_flac(path) || is_ogg(path) || is_aiff(path)
 }
 
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
@@ -92,6 +98,8 @@ impl Sym {
         let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
         let reader: Box<dyn FormatReader> = if is_ogg(path) {
             Box::new(OggReader::try_new(stream, FormatOptions::default()).map_err(|e| text(&e))?)
+        } else if is_aiff(path) {
+            Box::new(AiffReader::try_new(stream, FormatOptions::default()).map_err(|e| text(&e))?)
         } else {
             Box::new(FlacReader::try_new(stream, FormatOptions::default()).map_err(|e| text(&e))?)
         };
@@ -227,17 +235,71 @@ impl Stream {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
     fn decoded_here_by_extension() {
         assert!(decodes(Path::new(r"D:\Music\a.flac")));
         assert!(decodes(Path::new(r"D:\Music\a.OGG")));
+        assert!(decodes(Path::new(r"D:\Music\a.oga")));
+        assert!(decodes(Path::new(r"D:\Music\a.aif")));
+        assert!(decodes(Path::new(r"D:\Music\a.AIFF")));
         assert!(!decodes(Path::new(r"D:\Music\a.mp3")));
         assert!(!decodes(Path::new(r"D:\Music\a.opus")));
         assert!(is_flac(Path::new("a.FLAC")));
         assert!(!is_flac(Path::new("a.ogg")));
+        assert!(!is_aiff(Path::new("a.wav")));
+    }
+
+    /// An AIFF of 16-bit PCM, big-endian: the frames of 44100 Hz stereo,
+    /// left `i`, right `-i` (as 16-bit samples).
+    pub(crate) fn aiff(frames: u32) -> Vec<u8> {
+        let mut comm = 2u16.to_be_bytes().to_vec();
+        comm.extend_from_slice(&frames.to_be_bytes());
+        comm.extend_from_slice(&16u16.to_be_bytes());
+        // 44100 as an 80-bit extended float.
+        comm.extend_from_slice(&[0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0]);
+        let mut ssnd = vec![0u8; 8];
+        for i in 0..frames {
+            let v = (i % 30_000) as i16;
+            ssnd.extend_from_slice(&v.to_be_bytes());
+            ssnd.extend_from_slice(&(-v).to_be_bytes());
+        }
+        let mut body = b"AIFF".to_vec();
+        for (id, chunk) in [(b"COMM", &comm), (b"SSND", &ssnd)] {
+            body.extend_from_slice(id);
+            body.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
+            body.extend_from_slice(chunk);
+        }
+        let mut out = b"FORM".to_vec();
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend(body);
+        out
+    }
+
+    /// An AIFF is decoded to its length and its samples, and a seek gives
+    /// those of the place sought.
+    #[test]
+    fn aiff_decodes_and_seeks_exactly() {
+        let dir = std::env::temp_dir().join(format!("metalamp_aiff_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pcm.aif");
+        std::fs::write(&path, aiff(50_000)).unwrap();
+        let mut sym = Sym::open(&path).unwrap();
+        assert_eq!((sym.rate, sym.channels, sym.frames), (44100, 2, Some(50_000)));
+        let whole = all(&mut sym);
+        assert_eq!(whole.len(), 50_000 * 2);
+        let sample = |i: usize| f32::from((i % 30_000) as i16) / 32768.0;
+        assert!((0..50_000).all(|i| whole[2 * i] == sample(i) && whole[2 * i + 1] == -sample(i)));
+        for frame in [1usize, 4095, 31_234] {
+            sym.seek(frame as u64).unwrap();
+            let given = all(&mut sym);
+            assert!(given[..] == whole[frame * 2..], "from {frame}");
+        }
+        sym.seek(50_000).unwrap();
+        assert_eq!(sym.next().unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn all(sym: &mut Sym) -> Vec<f32> {

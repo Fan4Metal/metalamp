@@ -238,8 +238,15 @@ fn standard_for(kind: Kind) -> Vec<(Group, ItemKey)> {
 /// extension.
 pub fn writable(path: &Path) -> bool {
     matches!(
-        FileType::from_path(path),
-        Some(FileType::Mpeg | FileType::Wav | FileType::Flac | FileType::Vorbis | FileType::Mp4)
+        super::tags::file_type(path),
+        Some(
+            FileType::Mpeg
+                | FileType::Wav
+                | FileType::Aiff
+                | FileType::Flac
+                | FileType::Vorbis
+                | FileType::Mp4
+        )
     )
 }
 
@@ -1001,6 +1008,21 @@ fn with_tag<R>(
             let read = numbers_read(&tag);
             edit(tag, move |t| f(t, kind, raw), save, path, write, |t| numbers(t, &read))
         }
+        // An AIFF's ID3v2 tag (its `ID3 ` chunk), as a WAV's; one without
+        // gets one seeded from its text chunks (NAME, AUTH, ANNO, (c) ).
+        Some(FileType::Aiff) => {
+            let file = lofty::iff::aiff::AiffFile::read_from(&mut reader, options).map_err(err)?;
+            drop(reader);
+            let (write, kind) = id3(id3v23(file.id3v2()));
+            let tag = file
+                .id3v2()
+                .cloned()
+                .unwrap_or_else(|| seeded(file.text_chunks().cloned().map(Tag::from)));
+            let mut tag = mended(tag);
+            let raw = strip(&mut tag);
+            let read = numbers_read(&tag);
+            edit(tag, move |t| f(t, kind, raw), save, path, write, |t| numbers(t, &read))
+        }
         Some(FileType::Flac) => {
             // As written: lofty read `TRACKNUMBER=01` as the number 1, so a
             // prepared album's numbers were to be written again.
@@ -1727,6 +1749,35 @@ mod tests {
         assert_eq!(comments.get("TRACKTOTAL"), Some("12"));
         drop(f);
         assert_eq!(pictures(&file), 1, "the cover is lost");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An AIFF's fields are written into an ID3v2 tag, which the library
+    /// reads, and its sound is kept.
+    #[test]
+    fn aiff_tags_written() {
+        let dir = std::env::temp_dir().join(format!("metalamp_aiff_tags_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pcm.aiff");
+        std::fs::write(&file, crate::audio::sym::tests::aiff(1000)).unwrap();
+        assert!(writable(&file));
+        let mut changes: Changes = Default::default();
+        changes.main[Key::Title as usize] = Some("Тишина".into());
+        changes.main[Key::Artist as usize] = Some("Artist".into());
+        changes.main[Key::Track as usize] = Some("02".into());
+        write(&file, &changes, WriteTags::default()).unwrap();
+        let main = read(&file, Id3Version::default()).unwrap().main;
+        assert_eq!(main[Key::Title as usize], "Тишина");
+        assert_eq!(main[Key::Artist as usize], "Artist");
+        assert_eq!(main[Key::Track as usize], "02");
+        let tagged = crate::library::tags::open(&file, ParseOptions::new()).unwrap();
+        assert_eq!(tagged.primary_tag().and_then(|t| t.title()).as_deref(), Some("Тишина"));
+        let mut sym = crate::audio::sym::Sym::open(&file).unwrap();
+        let mut frames = 0;
+        while let Some(block) = sym.next().unwrap() {
+            frames += block.len() / 2;
+        }
+        assert_eq!(frames, 1000);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2495,6 +2546,9 @@ mod tests {
     fn writable_by_extension() {
         assert!(writable(Path::new("a.MP3")));
         assert!(writable(Path::new("a.flac")));
+        assert!(writable(Path::new("a.aif")));
+        assert!(writable(Path::new("a.oga")));
+        assert!(writable(Path::new("a.m4b")));
         assert!(!writable(Path::new("a.wma")));
         assert!(!writable(Path::new("a")));
     }

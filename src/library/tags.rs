@@ -89,11 +89,53 @@ pub fn open(path: &Path, options: ParseOptions) -> Result<TaggedFile, FileParseE
         Some(t) => probe.set_file_type(t),
         None => probe.guess_file_type()?,
     };
-    let mut file = probe.options(options).read()?;
+    let mut file = match probe.options(options).read() {
+        Ok(file) => file,
+        // FLAC in Ogg, which lofty takes for a Vorbis it cannot read.
+        Err(e) => match crate::audio::sym::is_ogg(path) {
+            true => match super::ogg_flac::header(path)? {
+                Some(flac) => return open_ogg_flac(path, flac),
+                None => return Err(e),
+            },
+            false => return Err(e),
+        },
+    };
     if let Some(tag) = file.tag_mut(lofty::tag::TagType::Id3v1) {
         super::id3v1::read_in_code_page(tag);
     }
     Ok(file)
+}
+
+/// A FLAC in Ogg (`ogg_flac`): its tags and pictures lofty's of the
+/// native FLAC its headers make; its length the STREAMINFO's, or, where
+/// that is 0 (as ffmpeg writes it), the last page's (Symphonia's); its bit
+/// rate of the file's bytes.
+fn open_ogg_flac(path: &Path, flac: Vec<u8>) -> Result<TaggedFile, FileParseError> {
+    use lofty::properties::FileProperties;
+    let file = Probe::new(std::io::Cursor::new(flac))
+        .set_file_type(FileType::Flac)
+        .options(ParseOptions::new().read_properties(true))
+        .read()?;
+    let p = file.properties();
+    let mut ms = p.duration().as_millis() as u64;
+    if ms == 0
+        && let Ok(sym) = crate::audio::sym::Sym::open(path)
+        && let Some(frames) = sym.frames
+    {
+        ms = frames * 1000 / u64::from(sym.rate.max(1));
+    }
+    let size = std::fs::metadata(path)?.len();
+    let kbps = (ms > 0).then(|| (u128::from(size) * 8 / u128::from(ms)).min(u128::from(u32::MAX)) as u32);
+    let properties = FileProperties::new(
+        std::time::Duration::from_millis(ms),
+        kbps,
+        kbps,
+        p.sample_rate(),
+        p.bit_depth(),
+        p.channels(),
+        p.channel_mask(),
+    );
+    Ok(TaggedFile::new(FileType::Flac, properties, file.tags().to_vec()))
 }
 
 /// A DSD file (`audio::dsd`), which lofty does not know: its properties
@@ -155,11 +197,20 @@ fn id3_tags(id3: &[u8]) -> Vec<lofty::tag::Tag> {
         })
 }
 
+/// The type lofty reads `path` as, by its extension: lofty's, and an
+/// `.oga` an Ogg Vorbis as an `.ogg` is (lofty does not know the extension).
+pub(super) fn file_type(path: &Path) -> Option<FileType> {
+    let oga = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("oga"));
+    if oga { Some(FileType::Vorbis) } else { FileType::from_path(path) }
+}
+
 /// `path` as `open` reads it (an MP3 without the ID3v2 tags after its
 /// first), and its type by its extension; also for writing its tags
 /// (`edit`), which must start from the tag that is read.
 pub(super) fn first_tag_view(path: &Path) -> std::io::Result<(Holed, Option<FileType>)> {
-    let file_type = FileType::from_path(path);
+    let file_type = file_type(path);
     let mut file = File::open(path)?;
     let tags = if file_type == Some(FileType::Mpeg) {
         crate::audio::mp3gap::leading_tags(&mut file)

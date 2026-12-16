@@ -116,7 +116,7 @@ pub struct Summary {
 /// Whether files of `extension` (lower case) are lossless whatever their
 /// bit rate.
 fn lossless(extension: &str) -> bool {
-    matches!(extension, "flac" | "wav" | "dsf" | "dff")
+    matches!(extension, "flac" | "wav" | "aiff" | "aif" | "aifc" | "dsf" | "dff")
 }
 
 /// The format of the track at `path`: its file's extension (lower case),
