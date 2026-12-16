@@ -179,52 +179,102 @@ fn comments_of(raw: &[(bool, String, String)], title: Option<String>) -> Vec<(St
 /// The segment's title (`Segment/Info/Title`), read from the file's first
 /// megabyte (where the `Info` is: before the clusters).
 fn segment_title(path: &Path) -> std::io::Result<Option<String>> {
+    Ok(title_in(&head_of(path)?))
+}
+
+/// A Matroska's first megabyte, where its header elements are.
+fn head_of(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut file = std::fs::File::open(path)?;
     let mut head = Vec::new();
     file.seek(SeekFrom::Start(0))?;
     file.take(1 << 20).read_to_end(&mut head)?;
-    Ok(title_in(&head))
+    Ok(head)
+}
+
+/// Whether the Matroska at `path` is to be played by Media Foundation:
+/// its first audio track's codec is one Symphonia has no decoder for and
+/// Media Foundation's Matroska source plays (AAC, AC-3, MP3). Known by
+/// its `CodecID`, not by Symphonia failing: a damaged file of FLAC fails
+/// there too, and Media Foundation's source hangs on FLAC.
+pub fn left_to_media_foundation(path: &Path) -> bool {
+    head_of(path).ok().and_then(|head| audio_codec_in(&head)).is_some_and(|codec| {
+        ["A_AAC", "A_AC3", "A_EAC3", "A_MPEG/L3", "A_MPEG/L2"]
+            .iter()
+            .any(|c| codec.starts_with(c))
+    })
 }
 
 const SEGMENT: u64 = 0x1853_8067;
 const INFO: u64 = 0x1549_a966;
 const TITLE: u64 = 0x7ba9;
+const TRACKS: u64 = 0x1654_ae6b;
+const TRACK_ENTRY: u64 = 0xae;
+const TRACK_TYPE: u64 = 0x83;
+const CODEC_ID: u64 = 0x86;
 const CLUSTER: u64 = 0x1f43_b675;
 
-/// The title in a Matroska's first bytes (`segment_title`).
-fn title_in(data: &[u8]) -> Option<String> {
-    let mut at = 0;
+/// The elements from `from` to `end` (clipped to `data`): each one's id,
+/// where its body starts and ends. Stops at one of unknown size, and at
+/// a cluster (the segment's children after it are not read).
+fn children(data: &[u8], from: usize, end: usize) -> Vec<(u64, usize, usize)> {
+    let mut out = Vec::new();
+    let mut at = from;
+    while at < end.min(data.len()) {
+        let Some((id, Some(size), body)) = element(data, at) else { break };
+        let Some(stop) = usize::try_from(size).ok().and_then(|s| body.checked_add(s)) else { break };
+        if id == CLUSTER {
+            break;
+        }
+        out.push((id, body, stop));
+        at = stop;
+    }
+    out
+}
+
+/// The body of the segment's child `wanted` (before its first cluster),
+/// from where it starts to where it ends.
+fn segment_child(data: &[u8], wanted: u64) -> Option<(usize, usize)> {
     // The EBML header, then the segment's header.
-    let (_, size, body) = element(data, at)?;
-    at = body + usize::try_from(size?).ok()?;
+    let (_, size, body) = element(data, 0)?;
+    let at = body.checked_add(usize::try_from(size?).ok()?)?;
     let (id, _, body) = element(data, at)?;
     if id != SEGMENT {
         return None;
     }
-    at = body;
-    // The segment's children up to the first cluster.
-    while let Some((id, size, body)) = element(data, at) {
-        if id == CLUSTER {
-            return None;
-        }
-        let end = body.checked_add(usize::try_from(size?).ok()?)?;
-        if id == INFO {
-            let mut inner = body;
-            while inner < end.min(data.len()) {
-                let (id, size, start) = element(data, inner)?;
-                let stop = start.checked_add(usize::try_from(size?).ok()?)?;
-                if id == TITLE {
-                    let text = String::from_utf8_lossy(data.get(start..stop)?);
-                    let text = text.trim_end_matches('\0').trim();
-                    return (!text.is_empty()).then(|| text.to_string());
-                }
-                inner = stop;
-            }
-            return None;
-        }
-        at = end;
-    }
-    None
+    children(data, body, usize::MAX)
+        .into_iter()
+        .find(|c| c.0 == wanted)
+        .map(|(_, body, end)| (body, end))
+}
+
+/// An element's text (a string, its trailing NULs cut).
+fn text_at(data: &[u8], body: usize, end: usize) -> Option<String> {
+    let text = String::from_utf8_lossy(data.get(body..end)?);
+    let text = text.trim_end_matches('\0').trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// The title in a Matroska's first bytes (`segment_title`).
+fn title_in(data: &[u8]) -> Option<String> {
+    let (body, end) = segment_child(data, INFO)?;
+    let (_, start, stop) = children(data, body, end).into_iter().find(|c| c.0 == TITLE)?;
+    text_at(data, start, stop)
+}
+
+/// The `CodecID` of the first audio track (`TrackType` 2) in a
+/// Matroska's first bytes.
+fn audio_codec_in(data: &[u8]) -> Option<String> {
+    let (body, end) = segment_child(data, TRACKS)?;
+    children(data, body, end)
+        .into_iter()
+        .filter(|c| c.0 == TRACK_ENTRY)
+        .find_map(|(_, body, end)| {
+            let fields = children(data, body, end);
+            let kind = fields.iter().find(|c| c.0 == TRACK_TYPE)?;
+            let kind = data.get(kind.1..kind.2)?.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b));
+            let codec = fields.iter().find(|c| c.0 == CODEC_ID)?;
+            (kind == 2).then(|| text_at(data, codec.1, codec.2)).flatten()
+        })
 }
 
 /// The element at `at`: its id (marker kept), its size (`None`: unknown),
@@ -319,6 +369,36 @@ mod tests {
         assert_eq!(segment_title(&path).unwrap().as_deref(), Some("Chirp"));
         assert_eq!(title_in(&[]), None);
         assert_eq!(title_in(&[0x1a, 0x45, 0xdf, 0xa3, 0x80]), None);
+    }
+
+    /// The first audio track's codec says whether Media Foundation plays
+    /// the file: AAC, AC-3 and MP3, which Symphonia lacks, not Opus, FLAC
+    /// or an unknown codec, nor a damaged file.
+    #[test]
+    fn codec_read_from_the_tracks() {
+        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.mka")).unwrap();
+        assert_eq!(audio_codec_in(&bytes).as_deref(), Some("A_OPUS"));
+        let at = bytes.windows(6).position(|w| w == b"A_OPUS").unwrap();
+        let with = |codec: &[u8; 6]| {
+            let mut b = bytes.clone();
+            b[at..at + 6].copy_from_slice(codec);
+            audio_codec_in(&b)
+        };
+        assert_eq!(with(b"A_AC3\0").as_deref(), Some("A_AC3"));
+        assert_eq!(with(b"A_FLAC").as_deref(), Some("A_FLAC"));
+        assert_eq!(audio_codec_in(&bytes[..40]), None);
+        let dir = std::env::temp_dir().join(format!("metalamp_mkv_codec_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.mka");
+        for (codec, left) in [(b"A_AAC\0", true), (b"A_AC3\0", true), (b"A_FLAC", false), (b"A_OPUS", false), (b"A_XYZW", false)] {
+            let mut b = bytes.clone();
+            b[at..at + 6].copy_from_slice(codec);
+            std::fs::write(&path, b).unwrap();
+            assert_eq!(left_to_media_foundation(&path), left, "{}", String::from_utf8_lossy(codec));
+        }
+        std::fs::write(&path, &bytes[..40]).unwrap();
+        assert!(!left_to_media_foundation(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
