@@ -1,6 +1,6 @@
 //! The audio file types MetalAMP plays: those Media Foundation decodes on
-//! Windows 10 (MP3, AAC or ALAC in MP4 or ADTS, WMA, WAV), FLAC, Ogg Vorbis
-//! and AIFF (Symphonia), DSD (DSF and DSDIFF, `audio::dsd`), the M3U playlists and
+//! Windows 10 (MP3, AAC or ALAC in MP4 or ADTS, WMA, WAV), FLAC, Ogg Vorbis,
+//! Opus and AIFF (Symphonia), DSD (DSF and DSDIFF, `audio::dsd`), the M3U playlists and
 //! CUE sheets. The library scan takes the audio
 //! extensions; `assoc.rs`
 //! registers every type in Windows with its own icon (`type_icon.rs`,
@@ -150,12 +150,13 @@ pub const FILE_TYPES: &[FileType] = &[
         "Аудио AIFF",
         TEAL,
     ),
+    audio("opus", "OPUS", &["opus"], "Opus Audio", "Аудио Opus", VIOLET),
 ];
 
 /// Lower-case audio extensions without the dot: the library's files.
-pub const AUDIO_EXTENSIONS: [&str; 14] = [
-    "mp3", "flac", "m4a", "aac", "m4b", "wav", "wma", "ogg", "oga", "dsf", "dff", "aiff",
-    "aif", "aifc",
+pub const AUDIO_EXTENSIONS: [&str; 15] = [
+    "mp3", "flac", "m4a", "aac", "m4b", "wav", "wma", "ogg", "oga", "opus", "dsf", "dff",
+    "aiff", "aif", "aifc",
 ];
 
 /// Whether `path` has one of [`AUDIO_EXTENSIONS`], in any case (`.MP3`).
@@ -190,6 +191,7 @@ mod tests {
         assert!(is_audio(Path::new("c.AIF")));
         assert!(is_audio(Path::new("d.oga")));
         assert!(is_audio(Path::new("e.m4b")));
+        assert!(is_audio(Path::new("f.Opus")));
         assert!(!is_audio(Path::new("folder.jpg")));
         assert!(!is_audio(Path::new("Thumbs.db")));
         assert!(!is_audio(Path::new("list.m3u8")));

@@ -2337,8 +2337,8 @@ mod tests {
     /// place left (`METALAMP_SAMPLE`): Windows' FLAC source gave four
     /// blocks it had read ahead first. Where the first block after a seek
     /// is found among the whole file's samples, in frames from the place
-    /// asked for; exact for FLAC, Ogg Vorbis and WAV, not for MP3's and
-    /// AAC's decoders.
+    /// asked for, and the error there; exact for FLAC, Ogg (Vorbis, Opus),
+    /// AIFF and WAV, not for MP3's and AAC's decoders.
     #[test]
     #[ignore = "needs METALAMP_SAMPLE, an audio file"]
     fn decoder_seeks_where_asked() {
@@ -2352,7 +2352,9 @@ mod tests {
             whole.extend(block);
         }
         let exact = path.extension().is_some_and(|e| {
-            ["flac", "ogg", "wav"].iter().any(|x| e.eq_ignore_ascii_case(x))
+            ["flac", "ogg", "oga", "opus", "aiff", "aif", "wav"]
+                .iter()
+                .any(|x| e.eq_ignore_ascii_case(x))
         });
         for seconds in [7usize, 31, 95, 64, 12] {
             let at = seconds * rate * channels;
@@ -2382,7 +2384,11 @@ mod tests {
                 );
             }
             let found = places[0];
-            println!("{seconds} s: found at {places:?} frames");
+            // The error at the place asked for, of the sound's energy.
+            let n = given.len().min(whole.len() - at);
+            let error: f64 = (0..n).map(|i| f64::from(given[i] - whole[at + i]).powi(2)).sum();
+            let energy: f64 = (0..n).map(|i| f64::from(whole[at + i]).powi(2)).sum();
+            println!("{seconds} s: error {:.1e}, found at {places:?} frames", error / energy.max(1e-12));
             if exact {
                 assert_eq!(found, Some(0), "{seconds} s");
             }

@@ -245,6 +245,7 @@ pub fn writable(path: &Path) -> bool {
                 | FileType::Aiff
                 | FileType::Flac
                 | FileType::Vorbis
+                | FileType::Opus
                 | FileType::Mp4
         )
     )
@@ -1046,6 +1047,14 @@ fn with_tag<R>(
             drop(reader);
             edit_vorbis(file.vorbis_comments().clone(), f, changes, path)
         }
+        // An Opus's tag (OpusTags) is Vorbis comments too, its pictures
+        // among them.
+        Some(FileType::Opus) => {
+            let options = { options }.implicit_conversions(false);
+            let file = lofty::ogg::OpusFile::read_from(&mut reader, options).map_err(err)?;
+            drop(reader);
+            edit_vorbis(file.vorbis_comments().clone(), f, changes, path)
+        }
         Some(FileType::Mp4) => {
             let file = lofty::mp4::Mp4File::read_from(&mut reader, options).map_err(err)?;
             drop(reader);
@@ -1778,6 +1787,34 @@ mod tests {
             frames += block.len() / 2;
         }
         assert_eq!(frames, 1000);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An Opus's comments are written, also in a file named `.ogg` (known
+    /// by its first packet), and it decodes as before.
+    #[test]
+    fn opus_tags_written() {
+        let dir = std::env::temp_dir().join(format!("metalamp_opus_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.opus");
+        for name in ["chirp.opus", "chirp.ogg"] {
+            let file = dir.join(name);
+            std::fs::copy(&sample, &file).unwrap();
+            assert!(writable(&file));
+            let mut changes: Changes = Default::default();
+            changes.main[Key::Title as usize] = Some("Чирп".into());
+            changes.main[Key::Track as usize] = Some("03/12".into());
+            write(&file, &changes, WriteTags::default()).unwrap();
+            let main = read(&file, Id3Version::default()).unwrap().main;
+            assert_eq!(main[Key::Title as usize], "Чирп", "{name}");
+            assert_eq!(main[Key::Track as usize], "03/12", "{name}");
+            let mut sym = crate::audio::sym::Sym::open(&file).unwrap();
+            let mut frames = 0;
+            while let Some(block) = sym.next().unwrap() {
+                frames += block.len() / 2;
+            }
+            assert_eq!(frames, 72000, "{name}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2549,6 +2586,7 @@ mod tests {
         assert!(writable(Path::new("a.aif")));
         assert!(writable(Path::new("a.oga")));
         assert!(writable(Path::new("a.m4b")));
+        assert!(writable(Path::new("a.opus")));
         assert!(!writable(Path::new("a.wma")));
         assert!(!writable(Path::new("a")));
     }

@@ -206,12 +206,33 @@ pub(super) fn file_type(path: &Path) -> Option<FileType> {
     if oga { Some(FileType::Vorbis) } else { FileType::from_path(path) }
 }
 
+/// Whether the Ogg `file` starts with an Opus stream: its first page's
+/// first packet is `OpusHead`. Read from the start; where it is left does
+/// not matter (`Holed` seeks before it reads).
+fn holds_opus(file: &mut File) -> bool {
+    let mut head = [0u8; 27 + 255 + 8];
+    let mut n = 0;
+    while n < head.len() {
+        match file.read(&mut head[n..]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k,
+        }
+    }
+    let head = &head[..n];
+    let at = 27 + usize::from(head.get(26).copied().unwrap_or(0));
+    head.starts_with(b"OggS") && head.get(at..at + 8) == Some(b"OpusHead")
+}
+
 /// `path` as `open` reads it (an MP3 without the ID3v2 tags after its
 /// first), and its type by its extension; also for writing its tags
 /// (`edit`), which must start from the tag that is read.
 pub(super) fn first_tag_view(path: &Path) -> std::io::Result<(Holed, Option<FileType>)> {
-    let file_type = file_type(path);
+    let mut file_type = file_type(path);
     let mut file = File::open(path)?;
+    // An `.ogg` or `.oga` holding Opus: lofty reads it as such.
+    if file_type == Some(FileType::Vorbis) && holds_opus(&mut file) {
+        file_type = Some(FileType::Opus);
+    }
     let tags = if file_type == Some(FileType::Mpeg) {
         crate::audio::mp3gap::leading_tags(&mut file)
     } else {

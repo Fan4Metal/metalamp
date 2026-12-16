@@ -1,22 +1,28 @@
-//! FLAC, Ogg Vorbis and AIFF decoded by Symphonia (pure Rust, linked in)
-//! instead of Media Foundation, which has no AIFF source on Windows 10. Windows' FLAC source seeks wrongly: the first
-//! blocks after `SetCurrentPosition` are those it had read ahead before
-//! it, stamped with the new time (measured on an image of 68 minutes: four
-//! blocks of 4096 frames, of the place it left), and a seek before the
-//! first read is ignored. A CUE sheet's track must start on its sample,
+//! FLAC, Ogg (Vorbis, Opus, FLAC) and AIFF decoded by Symphonia (pure
+//! Rust, linked in; Opus by `symphonia-opus`) instead of Media Foundation,
+//! which has no Ogg or AIFF source on Windows 10. Windows' FLAC source
+//! seeks wrongly: the first blocks after `SetCurrentPosition` are those it
+//! had read ahead before it, stamped with the new time (measured on an
+//! image of 68 minutes: four blocks of 4096 frames, of the place it left),
+//! and a seek before the first read is ignored. A CUE sheet's track must start on its sample,
 //! and a seek must not play a moment of the place left; Symphonia seeks by
 //! the SEEKTABLE and the frames' own numbers, to the frame holding the
-//! place. Windows 10 has no Ogg source at all; Symphonia's finds the page
-//! by bisection and the packet by the granule positions, and marks the
-//! encoder's delay and padding, which its Vorbis decoder cuts (gapless).
-//! Every packet carries the number of its first frame: the frames decoded
+//! place. Symphonia's Ogg reader finds the page by bisection and the
+//! packet by the granule positions, and marks the encoder's delay (an
+//! Opus's pre-skip) and padding, which the decoder cuts (gapless). An Opus
+//! decoder reset by a seek must settle before the place sought: decoded
+//! from a second before it (`OPUS_PREROLL`) and dropped. Every packet
+//! carries the number of its first frame: the frames decoded
 //! before the place sought are dropped here. Symphonia parses the user's
 //! files: it runs under `guard::catch`, a panic on a damaged file is that
 //! file failing, and a damaged frame is skipped, as Media Foundation does.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
@@ -45,14 +51,39 @@ struct Stream {
     frames: Option<u64>,
     /// The first frame given: those decoded before it (the rest of the
     /// packet holding the place sought, an encoder's frames before the
-    /// stream's start) are dropped.
+    /// stream's start, an Opus's pre-roll) are dropped; in the reader's
+    /// time, `offset` past the frame counted from the music's start.
     from: i64,
+    /// The reader's time of the music's first frame: its start plus the
+    /// encoder's delay. A Vorbis's delay is marked as packets' trim, its
+    /// time starting at minus the delay (0); an Opus's pre-skip only told
+    /// (`Track::delay`), its time starting at 0 (the pre-skip, 312 frames
+    /// from libopus), dropped here as the frames before the place sought.
+    offset: u64,
+    /// Frames decoded before the place sought, for the decoder to settle
+    /// after its reset: an Opus's `OPUS_PREROLL`, none for the others.
+    preroll: u64,
     /// Sought to its end, or broken by a panic: nothing more is given.
     ended: bool,
 }
 
 /// Damaged packets in a row skipped before the file is taken as broken.
 const BAD_IN_A_ROW: u32 = 64;
+
+/// An Opus decoder's pre-roll after a seek: a second at its 48 kHz. RFC
+/// 7845 (4.6) asks for 80 ms; measured (`decoder_seeks_where_asked`, the
+/// error at the place against the file decoded through, of its energy):
+/// none 1e-2, 80 ms 1e-4, 200 ms 4e-8, 400 ms 5e-14, a second exact, at a
+/// cost of a few milliseconds (reopened, `reacquire`, in 8 ms; 21 ms 5.1).
+const OPUS_PREROLL: u64 = 48000;
+
+/// Symphonia's codecs and Opus.
+static CODECS: LazyLock<CodecRegistry> = LazyLock::new(|| {
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_audio_decoder::<symphonia_opus::OpusDecoder>();
+    codecs
+});
 
 const PANIC: &str = "symphonia: a panic on a damaged file";
 
@@ -61,10 +92,10 @@ pub fn is_flac(path: &Path) -> bool {
     has_extension(path, &["flac"])
 }
 
-/// Whether the file at `path` is an Ogg (`.ogg`, `.oga`): Vorbis, or FLAC
-/// in Ogg; Opus is not decoded.
+/// Whether the file at `path` is an Ogg (`.ogg`, `.oga`, `.opus`): Vorbis,
+/// Opus or FLAC in Ogg.
 pub fn is_ogg(path: &Path) -> bool {
-    has_extension(path, &["ogg", "oga"])
+    has_extension(path, &["ogg", "oga", "opus"])
 }
 
 /// Whether the file at `path` is an AIFF (`.aiff`, `.aif`, `.aifc`): PCM,
@@ -104,15 +135,19 @@ impl Sym {
             Box::new(FlacReader::try_new(stream, FormatOptions::default()).map_err(|e| text(&e))?)
         };
         // The first audio stream (an Ogg may carry others).
-        let (track, params, frames) = reader
+        let (track, params, frames, offset) = reader
             .tracks()
             .iter()
             .find_map(|t| {
                 let params = t.codec_params.as_ref()?.audio()?;
-                Some((t.id, params.clone(), t.num_frames.filter(|&n| n > 0)))
+                let offset = (t.start_ts.get() + i64::from(t.delay.unwrap_or(0))).max(0) as u64;
+                // The track's frames counted in the reader's time, to its end.
+                let frames = t.num_frames.map(|n| n.saturating_sub(offset)).filter(|&n| n > 0);
+                Some((t.id, params.clone(), frames, offset))
             })
             .ok_or("symphonia: no audio stream")?;
-        let decoder = symphonia::default::get_codecs()
+        let preroll = if params.codec == CODEC_ID_OPUS { OPUS_PREROLL } else { 0 };
+        let decoder = CODECS
             .make_audio_decoder(&params, &AudioDecoderOptions::default())
             .map_err(|e| text(&e))?;
         let params = decoder.codec_params();
@@ -132,7 +167,9 @@ impl Sym {
                 track,
                 channels,
                 frames,
-                from: 0,
+                from: offset as i64,
+                offset,
+                preroll,
                 ended: false,
             },
         })
@@ -161,13 +198,14 @@ impl Sym {
 impl Stream {
     fn seek(&mut self, frame: u64) -> Result<(), String> {
         self.decoder.reset();
-        self.from = i64::try_from(frame).map_err(|e| e.to_string())?;
+        let at = frame.saturating_add(self.offset);
+        self.from = i64::try_from(at).map_err(|e| e.to_string())?;
         self.ended = self.frames.is_some_and(|n| frame >= n);
         if self.ended {
             return Ok(());
         }
         let to = SeekTo::Timestamp {
-            ts: Timestamp::new(self.from),
+            ts: Timestamp::new(at.saturating_sub(self.preroll) as i64),
             track_id: self.track,
         };
         self.reader.seek(SeekMode::Accurate, to).map_err(|e| text(&e))?;
@@ -227,6 +265,18 @@ impl Stream {
                 let frames = (out.len() / channels) as u64;
                 out.drain(..early.min(frames) as usize * channels);
             }
+            // Nothing past the track's end: an Opus's padding (the last
+            // page's granule position) is not trimmed by the reader.
+            if let Some(n) = self.frames {
+                let kept = first.max(self.from);
+                let end = (self.offset + n) as i64;
+                let room = (end - kept).max(0) as usize * channels;
+                if room == 0 {
+                    self.ended = true;
+                    return Ok(None);
+                }
+                out.truncate(room);
+            }
             if !out.is_empty() {
                 return Ok(Some(out));
             }
@@ -243,13 +293,42 @@ pub(crate) mod tests {
         assert!(decodes(Path::new(r"D:\Music\a.flac")));
         assert!(decodes(Path::new(r"D:\Music\a.OGG")));
         assert!(decodes(Path::new(r"D:\Music\a.oga")));
+        assert!(decodes(Path::new(r"D:\Music\a.opus")));
         assert!(decodes(Path::new(r"D:\Music\a.aif")));
         assert!(decodes(Path::new(r"D:\Music\a.AIFF")));
         assert!(!decodes(Path::new(r"D:\Music\a.mp3")));
-        assert!(!decodes(Path::new(r"D:\Music\a.opus")));
         assert!(is_flac(Path::new("a.FLAC")));
         assert!(!is_flac(Path::new("a.ogg")));
         assert!(!is_aiff(Path::new("a.wav")));
+    }
+
+    /// An Ogg Opus of 1.5 s (72000 frames at 48 kHz, a chirp in each
+    /// channel, made by ffmpeg's libopus) is decoded to its length, its
+    /// pre-skip and padding cut, its first frame the chirp's, and a seek
+    /// (past the pre-roll too) gives the frames decoded through.
+    #[test]
+    fn ogg_opus_decodes_to_its_length_and_seeks_exactly() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.opus");
+        let mut sym = Sym::open(&path).unwrap();
+        assert_eq!((sym.rate, sym.channels, sym.frames), (48000, 2, Some(72000)));
+        let whole = all(&mut sym);
+        assert_eq!(whole.len(), 72000 * 2);
+        let chirp = |i: i64| {
+            let t = i as f64 / 48000.0;
+            (2.0 * std::f64::consts::PI * (200.0 + 400.0 * t) * t).sin()
+        };
+        let likeness = |shift: i64| -> f64 {
+            (0..4096i64).map(|i| f64::from(whole[i as usize * 2]) * chirp(i + shift)).sum()
+        };
+        let best = (-64..=64).max_by(|&a, &b| likeness(a).total_cmp(&likeness(b)));
+        assert_eq!(best, Some(0));
+        for frame in [0usize, 1, 30_000, 50_000, 71_000] {
+            sym.seek(frame as u64).unwrap();
+            let given = all(&mut sym);
+            assert!(given[..] == whole[frame * 2..], "from {frame}");
+        }
+        sym.seek(72000).unwrap();
+        assert_eq!(sym.next().unwrap(), None);
     }
 
     /// An AIFF of 16-bit PCM, big-endian: the frames of 44100 Hz stereo,
