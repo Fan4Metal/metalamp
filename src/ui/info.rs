@@ -7,7 +7,10 @@
 //! in boxes as while editing), the tag's other fields under them (only
 //! those it has), the lyrics, the file's path and the rest; the text can be
 //! selected and copied. Several files are shown one at a time (‹ ›) or all
-//! at once: the main fields with the value the files share or
+//! at once: as an album (the album, its artist, length and chips on top,
+//! Play, Add to playlist, Show in folder, the track list from the library's
+//! index, the tags every file shares and the fields they differ in named),
+//! and while editing, the main fields with the value the files share or
 //! "(different)", and the files' names.
 //!
 //! Editing ("Edit" or Ctrl+E, `Form`): the main fields and the other fields
@@ -162,6 +165,164 @@ pub struct InfoView {
     /// The track's spectrum in a window of its own (the "Spectrum" chip),
     /// which stays open when this one closes.
     spectrum: super::track_spectrum::SpectrumWindow,
+    /// Several files: their lines of the track list and what they come to,
+    /// from the library's index (`set_library`), made again for each
+    /// library.
+    album: Option<AlbumRows>,
+    /// The track heard (`set_heard`), marked in the track list.
+    heard: Option<PathBuf>,
+    /// The files to play from the one given ("Play", a track's play
+    /// button): the app takes it after `show`.
+    pub play: Option<(Vec<PathBuf>, usize)>,
+    /// The files to add to the playlist's end: the app takes it.
+    pub enqueue: Option<Vec<PathBuf>>,
+}
+
+/// A file's line in the track list of several files: its tags from the
+/// library's index (a file it does not hold: its name).
+#[derive(Debug, PartialEq)]
+struct Row {
+    title: String,
+    artist: String,
+    track: u16,
+    disc: u16,
+    /// 0: not known.
+    duration_ms: u32,
+}
+
+/// Several files as an album: each one's line, and what they come to.
+#[derive(Debug)]
+struct AlbumRows {
+    /// The library they were read from (`Library::generation`).
+    generation: u64,
+    rows: Vec<Row>,
+    /// The length of all of them, when the library holds each.
+    duration_ms: Option<u64>,
+    /// The album, its artist, year and genre, when every file is the
+    /// library's and they share it (empty otherwise): the top of the
+    /// window says them while the tags are read.
+    common: [String; 4],
+    /// The files' artists differ (a compilation): each line says its own.
+    various: bool,
+    /// The format, the bit rate, the sample rate, the channels and the
+    /// size of all of them.
+    chips: Vec<String>,
+}
+
+impl AlbumRows {
+    /// The lines of `paths` from `library`, and what they come to.
+    fn of(library: &crate::library::Library, paths: &[PathBuf]) -> AlbumRows {
+        use crate::library::cue;
+        let tracks: Vec<Option<&crate::library::Track>> = paths
+            .iter()
+            .map(|p| library.track_at(p).map(|id| &library.tracks[id as usize]))
+            .collect();
+        let rows = paths
+            .iter()
+            .zip(&tracks)
+            .map(|(path, track)| match track {
+                Some(t) => Row {
+                    title: if t.title.trim().is_empty() {
+                        stem(path)
+                    } else {
+                        t.title.clone()
+                    },
+                    artist: t.artist.clone(),
+                    track: t.track,
+                    disc: t.disc,
+                    duration_ms: t.duration_ms,
+                },
+                None => Row {
+                    title: stem(path),
+                    artist: String::new(),
+                    track: 0,
+                    disc: 0,
+                    duration_ms: 0,
+                },
+            })
+            .collect();
+        let known: Vec<&crate::library::Track> = tracks.iter().flatten().copied().collect();
+        let all_known = !known.is_empty() && known.len() == paths.len();
+        // One value shared by every file, else none.
+        fn shared<T: PartialEq + Clone>(mut values: impl Iterator<Item = T>) -> Option<T> {
+            let first = values.next()?;
+            values.all(|v| v == first).then_some(first)
+        }
+        let common_of = |f: fn(&crate::library::Track) -> String| {
+            if all_known {
+                shared(known.iter().map(|t| f(t))).unwrap_or_default()
+            } else {
+                String::new()
+            }
+        };
+        let common = [
+            common_of(|t| t.album.clone()),
+            common_of(|t| t.filed_artist().to_owned()),
+            common_of(|t| if t.year > 0 { t.year.to_string() } else { String::new() }),
+            common_of(|t| t.genre.clone()),
+        ];
+        let various = shared(known.iter().map(|t| t.artist.to_lowercase())).is_none();
+        let mut chips = Vec::new();
+        let mut formats: Vec<String> = Vec::new();
+        for path in paths {
+            let name = cue::format_name(path);
+            if !name.is_empty() && !formats.contains(&name) {
+                formats.push(name);
+            }
+        }
+        if !formats.is_empty() {
+            chips.push(formats.join(" / "));
+        }
+        let rates: Vec<u32> = known.iter().map(|t| t.bitrate).filter(|&b| b > 0).collect();
+        if let (Some(&lo), Some(&hi)) = (rates.iter().min(), rates.iter().max()) {
+            chips.push(if lo == hi {
+                format::bitrate(lo)
+            } else {
+                tr!(format!("{lo}–{hi} kbps"), format!("{lo}–{hi} кбит/с"))
+            });
+        }
+        let mut samples: Vec<u32> = Vec::new();
+        for t in &known {
+            if t.sample_rate > 0 && !samples.contains(&t.sample_rate) {
+                samples.push(t.sample_rate);
+            }
+        }
+        samples.sort_unstable();
+        if !samples.is_empty() {
+            chips.push(
+                samples
+                    .iter()
+                    .map(|&hz| format::sample_rate(hz))
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+            );
+        }
+        if let Some(c) = shared(known.iter().map(|t| t.channels)).and_then(format::channels) {
+            chips.push(c);
+        }
+        let duration_ms = all_known.then(|| known.iter().map(|t| u64::from(t.duration_ms)).sum());
+        if all_known {
+            // A CUE sheet's tracks share their image: counted once.
+            let mut files: Vec<PathBuf> = Vec::new();
+            let mut size = 0;
+            for (path, t) in paths.iter().zip(&known) {
+                let file = cue::real_file(path);
+                if !files.contains(&file) {
+                    size += t.size;
+                    files.push(file);
+                }
+            }
+            chips.push(format::size(size));
+        }
+        AlbumRows {
+            generation: library.generation,
+            rows,
+            duration_ms,
+            common,
+            various,
+            chips,
+        }
+    }
 }
 
 /// The cover shown large: the window's preview at first, then the picture
@@ -229,6 +390,12 @@ enum Act {
     Lrclib { again: bool },
     /// The file's spectrum in a window of its own.
     Spectrum,
+    /// All the files played from the one given (the track list).
+    Play(usize),
+    /// All the files added to the playlist's end.
+    Enqueue,
+    /// The first file shown in its folder.
+    ShowFolder,
 }
 
 #[derive(Default, PartialEq)]
@@ -935,6 +1102,7 @@ impl InfoView {
         self.zoom = None;
         let to = if all { None } else { Some(0) };
         self.paths = paths;
+        self.album = None;
         self.lrclib_found.clear();
         // Another file's details are not shown while these are read.
         self.shown = None;
@@ -1260,6 +1428,13 @@ impl InfoView {
                     self.spectrum.open(ctx, path, heading, facts);
                 }
             }
+            Act::Play(i) => self.play = Some((self.paths.clone(), i)),
+            Act::Enqueue => self.enqueue = Some(self.paths.clone()),
+            Act::ShowFolder => {
+                if let Some(path) = self.paths.first() {
+                    crate::win::show_in_folder(path);
+                }
+            }
         }
     }
 
@@ -1290,6 +1465,10 @@ impl InfoView {
     /// The track heard, where it is and whether it plays, for the
     /// spectrum's line of the position (each frame, before `show`).
     pub fn set_heard(&mut self, heard: Option<(&Path, u64, bool)>) {
+        let path = heard.map(|(p, _, _)| p);
+        if self.heard.as_deref() != path {
+            self.heard = path.map(Path::to_path_buf);
+        }
         self.spectrum.set_heard(heard);
     }
 
@@ -1659,6 +1838,17 @@ impl InfoView {
             self.genres = crate::library::genres::of_library(library);
             self.genres_of = Some(library.generation);
         }
+        // Several files: their track list (made again once written files
+        // were read into a new library).
+        if self.open
+            && self.paths.len() > 1
+            && self
+                .album
+                .as_ref()
+                .is_none_or(|a| a.generation != library.generation)
+        {
+            self.album = Some(AlbumRows::of(library, &self.paths));
+        }
     }
 
     /// Draws the window while it is open; whether files were written (the
@@ -1816,7 +2006,12 @@ impl InfoView {
             held: self.held(),
         };
         let top = match (self.at, shown) {
-            (None, _) => Top::all(self.paths.len(), self.form.as_ref()),
+            (None, _) => Top::all(
+                self.paths.len(),
+                self.form.as_ref(),
+                self.album.as_ref(),
+                !self.editing,
+            ),
             (Some(_), Some(Ok(d))) => Top::of(d),
             (Some(_), _) => Top::named(&wanted),
         };
@@ -1883,12 +2078,22 @@ impl InfoView {
         };
         match (self.at, shown) {
             (None, _) => match &mut self.form {
-                Some(form) => {
+                Some(form) if editing => {
                     let paths = &self.paths;
                     scrolled(ui, room, |ui| {
                         ui.add_enabled_ui(!saving, |ui| {
                             body_all(ui, form, paths, editing, genres, acts)
                         });
+                    });
+                }
+                Some(form) => {
+                    let list = TrackList {
+                        paths: &self.paths,
+                        album: self.album.as_ref(),
+                        heard: self.heard.as_deref(),
+                    };
+                    scrolled(ui, room, |ui| {
+                        ui.add_enabled_ui(!saving, |ui| body_album(ui, form, &list, acts));
                     });
                 }
                 None => reading(ui),
@@ -2353,6 +2558,9 @@ struct Top {
     chips: Vec<String>,
     /// The "Spectrum" chip after them (one file, read).
     spectrum: bool,
+    /// Play, Add to playlist and Show in folder under them (all the files
+    /// at once, not editing).
+    actions: bool,
 }
 
 impl Top {
@@ -2372,6 +2580,7 @@ impl Top {
             album: joined(&album),
             chips: chips(d),
             spectrum: true,
+            actions: false,
         }
     }
 
@@ -2383,34 +2592,52 @@ impl Top {
             album: String::new(),
             chips: Vec::new(),
             spectrum: false,
+            actions: false,
         }
     }
 
-    /// All the files: their number, and what they share.
-    fn all(count: usize, form: Option<&Form>) -> Top {
-        let title =
+    /// All the files as an album: the album they share as the title (else
+    /// their number), its artist, "year · genre · 11 tracks · 48:12", and
+    /// the chips of all of them; `actions`: Play, Add to playlist and Show
+    /// in folder under them (not while editing). Their tags as read once
+    /// they are, the library's meanwhile.
+    fn all(count: usize, form: Option<&Form>, album: Option<&AlbumRows>, actions: bool) -> Top {
+        let [name, artist, year, genre] = match form.filter(|f| f.state != State::Reading) {
+            Some(form) => {
+                let artist = match form.common(edit::Key::Artist) {
+                    "" => form.common(edit::Key::AlbumArtist),
+                    a => a,
+                };
+                [
+                    form.common(edit::Key::Album),
+                    artist,
+                    form.common(edit::Key::Year),
+                    form.common(edit::Key::Genre),
+                ]
+                .map(str::to_owned)
+            }
+            None => album.map(|a| a.common.clone()).unwrap_or_default(),
+        };
+        let files =
             crate::i18n::count(count as u64, ["file", "files"], ["файл", "файла", "файлов"]);
-        let Some(form) = form.filter(|f| f.state != State::Reading) else {
-            return Top {
-                title,
-                ..Top::named(Path::new(""))
-            };
+        let tracks =
+            crate::i18n::count(count as u64, ["track", "tracks"], ["трек", "трека", "треков"]);
+        let duration = album
+            .and_then(|a| a.duration_ms)
+            .map(format::time)
+            .unwrap_or_default();
+        let (title, count) = if name.is_empty() {
+            (files, String::new())
+        } else {
+            (name, tracks)
         };
-        let artist = match form.common(edit::Key::Artist) {
-            "" => form.common(edit::Key::AlbumArtist),
-            a => a,
-        };
-        let album = [
-            form.common(edit::Key::Album),
-            form.common(edit::Key::Year),
-            form.common(edit::Key::Genre),
-        ];
         Top {
             title,
-            artist: artist.to_owned(),
-            album: joined(&album),
-            chips: Vec::new(),
+            artist,
+            album: joined(&[&year, &genre, &count, &duration]),
+            chips: album.map(|a| a.chips.clone()).unwrap_or_default(),
             spectrum: false,
+            actions,
         }
     }
 }
@@ -2504,6 +2731,10 @@ fn hero(
                         acts.push(Act::Spectrum);
                     }
                 });
+            }
+            if top.actions {
+                ui.add_space(12.0);
+                album_actions(ui, acts);
             }
             if let Some((text, error)) = &menu.note {
                 ui.add_space(8.0);
@@ -2798,6 +3029,360 @@ fn body_all(
             acts.push(Act::Go(Some(i)));
         }
     }
+}
+
+/// What the track list of all the files shows: the files, their lines
+/// (none until the library was asked, for a frame) and the track heard.
+struct TrackList<'a> {
+    paths: &'a [PathBuf],
+    album: Option<&'a AlbumRows>,
+    heard: Option<&'a Path>,
+}
+
+/// All the files at once, not editing, as an album: the track list, then
+/// the tags every file shares (only those not empty; the main fields the
+/// files differ in are named under them, not shown as "(different)"), and
+/// Edit.
+fn body_album(ui: &mut Ui, form: &Form, list: &TrackList, acts: &mut Vec<Act>) {
+    ui.add_space(18.0);
+    section(ui, tr!("Tracks", "Треки"), |_| {});
+    track_list(ui, list, acts);
+    ui.add_space(18.0);
+    section(ui, tr!("Shared tags", "Общие теги"), |ui| {
+        let reading = form.state != State::Ready;
+        let why_not = sheet_track(list.paths).or(reading.then_some(tr!("Reading…", "Чтение…")));
+        edit_button(ui, why_not, acts);
+    });
+    shared_tags(ui, form);
+}
+
+/// The height of a line of the track list, in points.
+const TRACK_ROW: f32 = 28.0;
+
+/// The files as an album's tracks: the number (a play button under the
+/// pointer, a loudspeaker for the track heard), the title (and the artist
+/// on a compilation), the length; a disc's heading before its tracks when
+/// there are several. A click shows the file, the play button plays all
+/// of them from it.
+fn track_list(ui: &mut Ui, list: &TrackList, acts: &mut Vec<Act>) {
+    let Some(album) = list.album else { return };
+    let rows = &album.rows;
+    let mut discs: Vec<u16> = rows.iter().map(|r| r.disc).filter(|&d| d > 0).collect();
+    discs.sort_unstable();
+    discs.dedup();
+    let several_discs = discs.len() > 1;
+    let numbers: Vec<String> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| match r.track {
+            0 => (i + 1).to_string(),
+            n => n.to_string(),
+        })
+        .collect();
+    let font = egui::FontId::proportional(13.0);
+    let number_width = numbers
+        .iter()
+        .map(|n| {
+            ui.painter()
+                .layout_no_wrap(n.clone(), font.clone(), palette::text_weak())
+                .size()
+                .x
+        })
+        .fold(14.0, f32::max);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut disc = None;
+    for (i, row) in rows.iter().enumerate() {
+        if several_discs && row.disc > 0 && disc != Some(row.disc) {
+            disc = Some(row.disc);
+            if i > 0 {
+                ui.add_space(10.0);
+            }
+            ui.label(
+                RichText::new(tr!(
+                    format!("Disc {}", row.disc),
+                    format!("Диск {}", row.disc)
+                ))
+                .size(12.0)
+                .strong()
+                .color(palette::text_weak()),
+            );
+            ui.add_space(4.0);
+        }
+        let Some(path) = list.paths.get(i) else { break };
+        let line = TrackLine {
+            at: i,
+            row,
+            number: &numbers[i],
+            number_width,
+            heard: list.heard == Some(path.as_path()),
+            artist: album.various,
+            path,
+        };
+        track_row(ui, &line, acts);
+    }
+}
+
+/// A line of the track list.
+struct TrackLine<'a> {
+    at: usize,
+    row: &'a Row,
+    number: &'a str,
+    number_width: f32,
+    heard: bool,
+    /// The artist after the title (a compilation).
+    artist: bool,
+    path: &'a Path,
+}
+
+fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
+    use crate::ui::icons::{self, Icon};
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width(), TRACK_ROW), egui::Sense::click());
+    // The number's place plays (made after the line: it takes its clicks).
+    let lead = egui::Rect::from_min_size(rect.min, vec2(line.number_width + 18.0, TRACK_ROW));
+    let play = ui.interact(
+        lead,
+        ui.id().with(("album_track_play", line.at)),
+        egui::Sense::click(),
+    );
+    let hovered = resp.hovered() || play.hovered();
+    let painter = ui.painter();
+    if hovered {
+        painter.rect_filled(rect, 6.0, palette::hover());
+    }
+    let mid = rect.center().y;
+    let left = rect.left() + 8.0;
+    let number_centre = egui::pos2(left + line.number_width / 2.0, mid);
+    let fill = if hovered {
+        palette::hover()
+    } else {
+        palette::panel_bg()
+    };
+    if hovered {
+        let colour = if play.hovered() {
+            palette::accent()
+        } else {
+            palette::text_bright()
+        };
+        icons::paint(painter, Icon::Play, number_centre, 12.0, colour, fill);
+    } else if line.heard {
+        icons::paint(painter, Icon::Volume(2), number_centre, 14.0, palette::playing(), fill);
+    } else {
+        painter.text(
+            egui::pos2(left + line.number_width, mid),
+            egui::Align2::RIGHT_CENTER,
+            line.number,
+            egui::FontId::proportional(13.0),
+            palette::text_weak(),
+        );
+    }
+    let length = match line.row.duration_ms {
+        0 => String::new(),
+        ms => format::time(u64::from(ms)),
+    };
+    let length = painter.layout_no_wrap(
+        length,
+        egui::FontId::proportional(13.0),
+        palette::text_weak(),
+    );
+    let length_width = length.size().x;
+    painter.galley(
+        egui::pos2(rect.right() - 8.0 - length_width, mid - length.size().y / 2.0),
+        length,
+        palette::text_weak(),
+    );
+    let colour = if line.heard {
+        palette::playing()
+    } else if hovered {
+        palette::text_bright()
+    } else {
+        palette::text()
+    };
+    let title_left = left + line.number_width + 14.0;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &line.row.title,
+        0.0,
+        egui::TextFormat::simple(egui::FontId::proportional(14.0), colour),
+    );
+    if line.artist && !line.row.artist.is_empty() {
+        job.append(
+            &format!("  ·  {}", line.row.artist),
+            0.0,
+            egui::TextFormat::simple(egui::FontId::proportional(12.5), palette::text_weak()),
+        );
+    }
+    job.wrap = egui::text::TextWrapping {
+        max_width: (rect.right() - 8.0 - length_width - 16.0 - title_left).max(20.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let painter = ui.painter();
+    painter.galley(
+        egui::pos2(title_left, mid - galley.size().y / 2.0),
+        galley,
+        colour,
+    );
+    let tip = format!(
+        "{}\n{}\n\n{}",
+        line.row.title,
+        line.path.display(),
+        tr!("A click shows the file's details", "Щелчок — сведения о файле")
+    );
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    let play = play
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tr!(
+            "Play the tracks from this one",
+            "Воспроизвести треки начиная с этого"
+        ));
+    if play.clicked() {
+        acts.push(Act::Play(line.at));
+    } else if resp.clicked() {
+        acts.push(Act::Go(Some(line.at)));
+    }
+}
+
+/// The main fields after the title and the track's number (each file has
+/// its own), in `MAIN`'s order.
+fn album_keys() -> impl Iterator<Item = edit::Key> {
+    MAIN.iter()
+        .flat_map(|l| match l {
+            Line::One(k) => [Some(*k), None],
+            Line::Two(a, b) => [Some(*a), Some(*b)],
+        })
+        .flatten()
+        .filter(|k| !matches!(k, edit::Key::Title | edit::Key::Track))
+}
+
+/// The tags every file shares and has, as text; then the main fields the
+/// files differ in, named (title and track left out: each file has its
+/// own); the files that could not be read.
+fn shared_tags(ui: &mut Ui, form: &Form) {
+    if form.state == State::Reading {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.weak(tr!("Reading the tags…", "Чтение тегов…"));
+        });
+        return;
+    }
+    let shared = |f: &Field| !f.mixed && !f.shown.trim().is_empty();
+    let mut lines: Vec<(String, &str)> = album_keys()
+        .filter_map(|k| {
+            let f = form.main.get(k as usize).filter(|f| shared(f))?;
+            Some((main_name(k), f.shown.as_str()))
+        })
+        .collect();
+    lines.extend(
+        form.other
+            .iter()
+            .filter(|(_, f)| shared(f))
+            .map(|(k, f)| (field_name(*k), f.shown.as_str())),
+    );
+    let differ: Vec<String> = album_keys()
+        .filter(|&k| form.main.get(k as usize).is_some_and(|f| f.mixed))
+        .map(|k| main_name(k).to_lowercase())
+        .collect();
+    ui.spacing_mut().item_spacing.y = 6.0;
+    let width = names_width(ui, lines.iter().map(|(n, _)| n.clone()));
+    for (name, value) in &lines {
+        line(ui, width, name, 0.0, |ui| shown_value(ui, value, true));
+    }
+    if lines.is_empty() {
+        ui.weak(tr!("The files share no tags", "Общих тегов у файлов нет"));
+    }
+    if !differ.is_empty() {
+        ui.add_space(6.0);
+        let list = differ.join(", ");
+        ui.label(
+            RichText::new(tr!(
+                format!("Different in the files: {list}"),
+                format!("У файлов различаются: {list}")
+            ))
+            .size(12.5)
+            .color(palette::text_weak()),
+        )
+        .on_hover_text(tr!(
+            "Each file's own values are on its page (a click on its track) and while editing",
+            "Значения каждого файла — на его странице (щелчок по треку) и при редактировании"
+        ));
+    }
+    errors(ui, &form.errors);
+}
+
+/// The buttons under the album's chips: Play, Add to playlist, Show in
+/// folder.
+fn album_actions(ui: &mut Ui, acts: &mut Vec<Act>) {
+    use crate::ui::icons::Icon;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if icon_text_button(
+            ui,
+            Icon::Play,
+            tr!("Play", "Воспроизвести"),
+            tr!(
+                "Replace the playlist with these tracks and play them",
+                "Заменить плейлист этими треками и воспроизвести"
+            ),
+        )
+        .clicked()
+        {
+            acts.push(Act::Play(0));
+        }
+        if icon_text_button(
+            ui,
+            Icon::Plus,
+            tr!("Add to playlist", "В плейлист"),
+            tr!(
+                "Add these tracks to the playlist's end",
+                "Добавить эти треки в конец плейлиста"
+            ),
+        )
+        .clicked()
+        {
+            acts.push(Act::Enqueue);
+        }
+        if icon_text_button(
+            ui,
+            Icon::Folder,
+            tr!("Show in folder", "Показать в папке"),
+            tr!("Open the folder in Explorer", "Открыть папку в Проводнике"),
+        )
+        .clicked()
+        {
+            acts.push(Act::ShowFolder);
+        }
+    });
+}
+
+/// A button with a painted icon before its text.
+fn icon_text_button(
+    ui: &mut Ui,
+    icon: crate::ui::icons::Icon,
+    text: &str,
+    tip: &str,
+) -> egui::Response {
+    use crate::ui::icons;
+    let id = ui.id().with(("info_action", icon));
+    let size = egui::Vec2::splat(icons::SIZE);
+    let shown = egui::Button::new((egui::Atom::custom(id, size), text)).atom_ui(ui);
+    let response = shown.response.clone().on_hover_text(tip);
+    if let Some(rect) = shown.rect(id) {
+        let visuals = ui.style().interact(&response);
+        icons::paint(
+            ui.painter(),
+            icon,
+            rect.center(),
+            icons::SIZE,
+            visuals.text_color(),
+            visuals.weak_bg_fill,
+        );
+    }
+    response
 }
 
 /// All the files' other fields ("(different)" where they differ or some
@@ -4253,6 +4838,81 @@ fn picture_name(kind: PictureType) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_albums_track_list_from_the_library() {
+        use crate::library::{Library, Track};
+        let track = |path: &str, title: &str, artist: &str, n: u16, ms: u32, kbps: u32| Track {
+            path: PathBuf::from(path),
+            size: 1000,
+            title: title.into(),
+            artist: artist.into(),
+            album_artist: "Band".into(),
+            album: "Dreams".into(),
+            year: 2026,
+            track: n,
+            disc: 1,
+            genre: "Power Metal".into(),
+            duration_ms: ms,
+            bitrate: kbps,
+            sample_rate: 44_100,
+            channels: 2,
+            ..Default::default()
+        };
+        let library = Library::new(vec![
+            track("D:/M/Band/01.mp3", "One", "Band", 1, 60_000, 320),
+            track("D:/M/Band/02.flac", "", "Band", 2, 90_500, 192),
+        ]);
+        let paths = vec![
+            PathBuf::from("D:/M/Band/01.mp3"),
+            PathBuf::from("D:/M/Band/02.flac"),
+            // Not the library's: its name only.
+            PathBuf::from("D:/M/Band/03 - Three.mp3"),
+        ];
+        let album = AlbumRows::of(&library, &paths);
+        let titles: Vec<&str> = album.rows.iter().map(|r| r.title.as_str()).collect();
+        // A track without a title: its file's name.
+        assert_eq!(titles, ["One", "02", "03 - Three"]);
+        assert_eq!(album.rows[1].track, 2);
+        assert_eq!(album.rows[2].duration_ms, 0);
+        // A file outside the library: no length, nothing shared.
+        assert_eq!(album.duration_ms, None);
+        assert_eq!(album.common, [String::new(), String::new(), String::new(), String::new()]);
+        assert!(!album.various);
+        assert_eq!(album.chips[0], "MP3 / FLAC");
+        assert!(album.chips[1].starts_with("192–320 "), "{:?}", album.chips);
+
+        let album = AlbumRows::of(&library, &paths[..2]);
+        assert_eq!(album.duration_ms, Some(150_500));
+        assert_eq!(album.common, ["Dreams", "Band", "2026", "Power Metal"].map(String::from));
+        // The format, the bit rate, the sample rate, the channels, the size.
+        assert_eq!(album.chips.len(), 5, "{:?}", album.chips);
+        assert_eq!(album.generation, library.generation);
+    }
+
+    #[test]
+    fn a_compilations_lines_name_their_artists() {
+        use crate::library::{Library, Track};
+        let track = |path: &str, artist: &str| Track {
+            path: PathBuf::from(path),
+            title: "Song".into(),
+            artist: artist.into(),
+            album: "Hits".into(),
+            ..Default::default()
+        };
+        let library = Library::new(vec![track("D:/M/H/01.mp3", "A"), track("D:/M/H/02.mp3", "B")]);
+        let paths = [PathBuf::from("D:/M/H/01.mp3"), PathBuf::from("D:/M/H/02.mp3")];
+        assert!(AlbumRows::of(&library, &paths).various);
+    }
+
+    #[test]
+    fn the_album_keys_leave_out_the_title_and_the_track() {
+        let keys: Vec<edit::Key> = album_keys().collect();
+        assert!(!keys.contains(&edit::Key::Title));
+        assert!(!keys.contains(&edit::Key::Track));
+        assert!(keys.contains(&edit::Key::Disc));
+        assert_eq!(keys.first(), Some(&edit::Key::Artist));
+    }
 
     #[test]
     fn the_encoders_line() {

@@ -2659,6 +2659,14 @@ impl eframe::App for App {
             let paths = std::env::split_paths(&paths).collect();
             self.file_info.open(&ctx, paths, true);
         }
+        // `METALAMP_ALBUM_INFO=<file>[;<file>…]`: the file info on all of
+        // them at once, as an album's, at start (GUI checks).
+        if let Some(paths) = std::env::var_os("METALAMP_ALBUM_INFO")
+            && ctx.cumulative_frame_nr() == 1
+        {
+            let paths = std::env::split_paths(&paths).collect();
+            self.file_info.open_all(&ctx, paths);
+        }
         // `METALAMP_PREPARE=<folder>`: the preparation of its album at
         // start (GUI checks).
         if let Some(folder) = std::env::var_os("METALAMP_PREPARE")
@@ -3065,6 +3073,13 @@ impl eframe::App for App {
             self.outside.read_again(&ctx);
             self.playlist_view.loose.forget();
             self.lyrics.again();
+        }
+        // The album's tracks played or added from the track list.
+        if let Some((paths, start)) = self.file_info.play.take() {
+            self.player.play_paths(paths, start);
+        }
+        if let Some(paths) = self.file_info.enqueue.take() {
+            self.player.enqueue(paths);
         }
         // The size chosen in the cover's menu is kept.
         if self.file_info.cover_side != self.settings.tag_cover_side {
