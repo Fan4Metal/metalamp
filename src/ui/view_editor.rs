@@ -12,7 +12,7 @@ use egui::{Align, Key, Layout, RichText, Sense, Stroke, Ui, pos2, vec2};
 use std::path::PathBuf;
 
 use crate::format::natural_cmp;
-use crate::library::filter::{Field, Filter, Kind, Op, Rule, ViewIcon};
+use crate::library::filter::{self, Field, Filter, Kind, Op, Rule, ViewIcon};
 use crate::library::{Library, search_form};
 use crate::palette;
 use crate::settings::Settings;
@@ -596,6 +596,7 @@ fn rule_row(
                     number_field(ui, &mut rule.to);
                 }
             }
+            Kind::Format => format_choice(ui, i, &mut rule.value, room),
             _ => {}
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -614,6 +615,38 @@ fn rule_row(
         RowClick::Browse
     } else {
         RowClick::None
+    }
+}
+
+/// A format rule's value: the audio file types, ticked in a list that
+/// stays open for several, shown by their labels (`FLAC, APE`).
+fn format_choice(ui: &mut Ui, i: usize, value: &mut String, width: f32) {
+    let chosen: Vec<&'static str> = filter::formats(value).collect();
+    let shown = crate::filetypes::audio_types()
+        .filter(|t| chosen.contains(&t.id))
+        .map(|t| t.label)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut ticked = chosen.clone();
+    egui::ComboBox::from_id_salt(("view_format", i))
+        .width(width.max(60.0))
+        .selected_text(shown)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            for t in crate::filetypes::audio_types() {
+                let mut on = ticked.contains(&t.id);
+                if ui.checkbox(&mut on, t.label).changed() {
+                    ticked.retain(|&id| id != t.id);
+                    if on {
+                        ticked.push(t.id);
+                    }
+                }
+            }
+        });
+    if ticked != chosen {
+        // In the list's order, whatever the order of the ticks.
+        let ids = crate::filetypes::audio_types().map(|t| t.id).filter(|id| ticked.contains(id));
+        *value = filter::formats_value(ids);
     }
 }
 

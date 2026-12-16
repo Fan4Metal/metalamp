@@ -10,13 +10,16 @@
 //! a number (the year, the bit rate, the sample rate, the length in minutes, the days since
 //! the track came into the library, the plays, the days since the last one, the rating;
 //! the last three from `stats`) against one or two, the folder the file is
-//! in, or whether its tag holds a cover. The filters are kept in the settings
-//! (`views`) and compiled ([`Filter::compile`]) once per view built.
+//! in, its format (one of several), or whether its tag holds a cover. The
+//! filters are kept in the settings (`views`) and compiled
+//! ([`Filter::compile`]) once per view built.
 
 use super::{Track, search_form};
 use crate::stats::Stat;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -126,6 +129,9 @@ pub enum Field {
     Year,
     /// The folder the file is in, or one above it.
     Folder,
+    /// The file's type (`filetypes`, by its extension; a CUE sheet's
+    /// track its image's): the value lists the types' ids ([`formats`]).
+    Format,
     /// Kilobits per second.
     Bitrate,
     /// Kilohertz.
@@ -151,6 +157,8 @@ pub enum Kind {
     Text,
     Number,
     Folder,
+    /// One of several file types, picked from a list.
+    Format,
     Flag,
 }
 
@@ -173,7 +181,7 @@ pub enum Op {
 }
 
 impl Field {
-    pub const ALL: [Field; 15] = [
+    pub const ALL: [Field; 16] = [
         Field::Genre,
         Field::Artist,
         Field::AlbumArtist,
@@ -181,6 +189,7 @@ impl Field {
         Field::Title,
         Field::Year,
         Field::Folder,
+        Field::Format,
         Field::Bitrate,
         Field::SampleRate,
         Field::Length,
@@ -200,6 +209,7 @@ impl Field {
             Field::Title => tr!("Title", "Название"),
             Field::Year => tr!("Year", "Год"),
             Field::Folder => tr!("Folder", "Папка"),
+            Field::Format => tr!("Format", "Формат"),
             Field::Bitrate => tr!("Bit rate, kbps", "Битрейт, кбит/с"),
             Field::SampleRate => tr!("Sample rate, kHz", "Частота дискретизации, кГц"),
             Field::Length => tr!("Length, minutes", "Длительность, минут"),
@@ -225,6 +235,7 @@ impl Field {
             | Field::LastPlayed
             | Field::Rating => Kind::Number,
             Field::Folder => Kind::Folder,
+            Field::Format => Kind::Format,
             Field::Cover => Kind::Flag,
         }
     }
@@ -242,7 +253,7 @@ impl Field {
                 Op::NotEmpty,
             ],
             Kind::Number => &[Op::Is, Op::IsNot, Op::Less, Op::Greater, Op::Between],
-            Kind::Folder => &[Op::Is, Op::IsNot],
+            Kind::Folder | Kind::Format => &[Op::Is, Op::IsNot],
             Kind::Flag => &[Op::NotEmpty, Op::Empty],
         }
     }
@@ -284,6 +295,8 @@ impl Op {
         match (self, kind) {
             (Op::Is, Kind::Folder) => tr!("inside", "внутри"),
             (Op::IsNot, Kind::Folder) => tr!("not inside", "не внутри"),
+            (Op::Is, Kind::Format) => tr!("is one of", "один из"),
+            (Op::IsNot, Kind::Format) => tr!("is none of", "ни один из"),
             (Op::NotEmpty, Kind::Flag) => tr!("yes", "есть"),
             (Op::Empty, Kind::Flag) => tr!("no", "нет"),
             (Op::Is, _) => tr!("is", "равно"),
@@ -330,6 +343,7 @@ impl Filter {
                         && (r.op != Op::Between || parse_number(&r.to).is_some())
                 }
                 Kind::Text | Kind::Folder => r.op.values() == 0 || !r.value.trim().is_empty(),
+                Kind::Format => formats(&r.value).next().is_some(),
                 Kind::Flag => true,
             })
     }
@@ -362,6 +376,7 @@ impl Filter {
                         }
                     }
                     Kind::Folder => Test::Folder(folder_form(r.value.trim())),
+                    Kind::Format => Test::Format(formats(&r.value).collect()),
                     Kind::Flag => Test::Flag,
                 };
                 CompiledRule {
@@ -402,6 +417,8 @@ enum Test {
     Number { op: Op, from: f64, to: f64 },
     /// The folder in [`folder_form`].
     Folder(String),
+    /// The track's type is one of these ids.
+    Format(Vec<&'static str>),
     /// The flag is set.
     Flag,
 }
@@ -461,9 +478,67 @@ impl CompiledRule {
                     || (folder.starts_with(prefix.as_str())
                         && (prefix.ends_with('\\') || folder[prefix.len()..].starts_with('\\')))
             }
+            Test::Format(ids) => format_of(t).is_some_and(|id| ids.contains(&id)),
             Test::Flag => t.has_cover,
         }
     }
+}
+
+/// The ids of the file types (`filetypes::audio_types`) a format rule's
+/// value lists, separated by commas; unknown ones (a later version's)
+/// left out.
+pub fn formats(value: &str) -> impl Iterator<Item = &'static str> + '_ {
+    value.split(',').filter_map(|id| {
+        let id = id.trim();
+        crate::filetypes::audio_types()
+            .find(|t| t.id.eq_ignore_ascii_case(id))
+            .map(|t| t.id)
+    })
+}
+
+/// A format rule's value listing `ids`.
+pub fn formats_value<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    ids.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+/// The type of the track's file: by its extension, a sheet's track by its
+/// image's (a FLAC's own sheet the FLAC's); none for an image gone.
+fn format_of(t: &Track) -> Option<&'static str> {
+    let of = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .and_then(crate::filetypes::audio_type)
+            .map(|t| t.id)
+    };
+    match super::cue::split(&t.path) {
+        Some((sheet, _)) if super::cue::is_cue(&sheet) => image_format(t),
+        Some((sheet, _)) => of(&sheet),
+        None => of(&t.path),
+    }
+}
+
+/// A `.cue` sheet's track's image type, the sheet read once for each
+/// stamp of the track (`Track::mtime`: the sheet's and its files' latest
+/// time), so building views again reads no sheet in the interface's
+/// thread.
+fn image_format(t: &Track) -> Option<&'static str> {
+    type Images = HashMap<PathBuf, (u64, Option<&'static str>)>;
+    static IMAGES: LazyLock<Mutex<Images>> = LazyLock::new(Mutex::default);
+    let mut images = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(stamp, id)) = images.get(&t.path)
+        && stamp == t.mtime
+    {
+        return id;
+    }
+    let id = super::cue::piece(&t.path).and_then(|p| {
+        p.file
+            .extension()
+            .and_then(|e| e.to_str())
+            .and_then(crate::filetypes::audio_type)
+            .map(|t| t.id)
+    });
+    images.insert(t.path.clone(), (t.mtime, id));
+    id
 }
 
 /// A number as typed: a decimal comma is a point too; nothing else.
@@ -749,5 +824,57 @@ mod tests {
             let json = serde_json::to_string(&f).unwrap();
             assert_eq!(serde_json::from_str::<Filter>(&json).unwrap(), f, "{json}");
         }
+    }
+
+    #[test]
+    fn format_rules() {
+        let at = |path: &str| Track {
+            path: PathBuf::from(path),
+            ..Track::default()
+        };
+        let mp3 = track("Soundtrack", "Hans Zimmer", 2021);
+        let is = |value: &str| filter(vec![rule(Field::Format, Op::Is, value)]);
+        let is_not = |value: &str| filter(vec![rule(Field::Format, Op::IsNot, value)]);
+        let none = Stat::default();
+        assert!(is("mp3").matches(&mp3, &none));
+        assert!(is("flac, mp3").matches(&mp3, &none));
+        assert!(!is("flac, ape").matches(&mp3, &none));
+        assert!(is_not("flac, ape").matches(&mp3, &none));
+        assert!(!is_not("mp3").matches(&mp3, &none));
+        // A type is its extensions, in any case.
+        assert!(is("m4a").matches(&at(r"D:\Music\a\01.M4B"), &none));
+        assert!(is("dsd").matches(&at(r"D:\Music\a\01.dff"), &none));
+        assert!(is("ogg").matches(&at(r"D:\Music\a\01.oga"), &none));
+        // A FLAC's own sheet's track: the FLAC's.
+        assert!(is("flac").matches(&at(r"D:\Music\a\image.flac#03"), &none));
+        // An id this version does not know is left out; none known: incomplete.
+        assert!(is("rocket, mp3").matches(&mp3, &none));
+        let only = |value: &str| Filter {
+            name: "v".into(),
+            rules: vec![rule(Field::Format, Op::Is, value)],
+            ..Filter::default()
+        };
+        assert!(only("ape").is_complete());
+        assert!(!only("").is_complete() && !only("rocket").is_complete());
+        assert_eq!(formats(" FLAC ,ape,").collect::<Vec<_>>(), ["flac", "ape"]);
+        assert_eq!(formats_value(["flac", "ape"]), "flac, ape");
+
+        // A sheet's track: its image's, the sheet read once for a stamp.
+        let dir = std::env::temp_dir().join(format!("metalamp_format_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("image.ape"), b"").unwrap();
+        let sheet = dir.join("image.cue");
+        std::fs::write(&sheet, "FILE \"image.ape\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n")
+            .unwrap();
+        let mut cue = at(&format!("{}#01", sheet.display()));
+        cue.mtime = 1;
+        assert!(is("ape").matches(&cue, &none));
+        assert!(!is("cue, flac").matches(&cue, &none));
+        // The image gone: kept for the same stamp, found gone for a new one.
+        std::fs::remove_file(dir.join("image.ape")).unwrap();
+        assert!(is("ape").matches(&cue, &none));
+        cue.mtime = 2;
+        assert!(!is("ape").matches(&cue, &none) && is_not("ape").matches(&cue, &none));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

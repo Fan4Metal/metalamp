@@ -162,6 +162,17 @@ pub const AUDIO_EXTENSIONS: [&str; 18] = [
     "aiff", "aif", "aifc", "mka", "webm", "ape",
 ];
 
+/// The audio types of [`FILE_TYPES`], in its order.
+pub fn audio_types() -> impl Iterator<Item = &'static FileType> {
+    FILE_TYPES.iter().filter(|t| t.kind == Kind::Audio)
+}
+
+/// The audio type of a file with `extension` (any case, no dot): `m4a`
+/// for `.M4B` too.
+pub fn audio_type(extension: &str) -> Option<&'static FileType> {
+    audio_types().find(|t| t.extensions.iter().any(|e| e.eq_ignore_ascii_case(extension)))
+}
+
 /// Whether `path` has one of [`AUDIO_EXTENSIONS`], in any case (`.MP3`).
 pub fn is_audio(path: &Path) -> bool {
     path.extension()
