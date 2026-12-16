@@ -79,6 +79,11 @@ pub struct Info {
     /// A DSDIFF's own title and artist (`DIIN`: `DITI`, `DIAR`).
     pub title: String,
     pub artist: String,
+    /// Each channel's speaker, as its bit of WAVE's channel mask (0 the
+    /// front left, 2 the centre, 3 the LFE, 4 and 5 the back or sides): a
+    /// DSF's by its channel type, a DSDIFF's by its `CHNL` ids. Empty when
+    /// the file does not say or says something else.
+    speakers: Vec<u8>,
 }
 
 impl Info {
@@ -99,6 +104,60 @@ impl Info {
             d *= 2;
         }
         d
+    }
+
+    /// The channels given and where each of the file's goes among them.
+    /// The output takes its speakers from the count alone (mono, stereo,
+    /// 3.0, quad, 5.0, 5.1: `output::float_format`): the file's channels
+    /// are put in that layout's order, and a layout of another kind (a
+    /// DSF's 3.1, front left, right, centre and LFE, not quad) goes out as
+    /// 5.1 with its missing speakers silent. Unknown speakers, or a
+    /// speaker twice: the file's order, as it is.
+    pub fn placing(&self) -> (u16, Vec<usize>) {
+        let n = usize::from(self.channels);
+        let same = (self.channels, (0..n).collect());
+        if n < 3 || self.speakers.len() != n {
+            return same;
+        }
+        let mask = self.speakers.iter().fold(0u32, |m, &b| m | 1 << b);
+        if mask.count_ones() as usize != n || mask & !0x3f != 0 {
+            return same;
+        }
+        let usual = [0, 0, 0, 0x7, 0x33, 0x37, 0x3f].get(n).copied().unwrap_or(0);
+        if mask == usual {
+            // Each to its rank among the speakers, WAVE's order.
+            let rank = |b: u8| (mask & ((1 << b) - 1)).count_ones() as usize;
+            (self.channels, self.speakers.iter().map(|&b| rank(b)).collect())
+        } else {
+            (6, self.speakers.iter().map(|&b| usize::from(b)).collect())
+        }
+    }
+}
+
+/// A DSF's speakers by its channel type (1 to 7).
+fn dsf_speakers(kind: u32) -> Vec<u8> {
+    match kind {
+        1 => vec![2],
+        2 => vec![0, 1],
+        3 => vec![0, 1, 2],
+        4 => vec![0, 1, 4, 5],
+        5 => vec![0, 1, 2, 3],
+        6 => vec![0, 1, 2, 4, 5],
+        7 => vec![0, 1, 2, 3, 4, 5],
+        _ => Vec::new(),
+    }
+}
+
+/// A DSDIFF's speaker by its `CHNL` id.
+fn dff_speaker(id: &[u8]) -> Option<u8> {
+    match id {
+        b"SLFT" | b"MLFT" => Some(0),
+        b"SRGT" | b"MRGT" => Some(1),
+        b"C   " => Some(2),
+        b"LFE " => Some(3),
+        b"LS  " => Some(4),
+        b"RS  " => Some(5),
+        _ => None,
     }
 }
 
@@ -156,6 +215,7 @@ fn dsf(file: &mut File, len: u64) -> std::io::Result<Info> {
     if u32_le(fmt, 16) != 0 {
         return Err(invalid("a DSF of another format than raw DSD"));
     }
+    let speakers = dsf_speakers(u32_le(fmt, 20));
     let channels = u32_le(fmt, 24);
     let rate = u32_le(fmt, 28);
     let bits = u32_le(fmt, 32);
@@ -179,6 +239,7 @@ fn dsf(file: &mut File, len: u64) -> std::io::Result<Info> {
         tag,
         title: String::new(),
         artist: String::new(),
+        speakers,
     })
 }
 
@@ -213,6 +274,7 @@ fn dff(file: &mut File, len: u64) -> std::io::Result<Info> {
     let size = u64::from_be_bytes(head[4..12].try_into().unwrap_or_default());
     let end = 12u64.saturating_add(size).min(len);
     let (mut rate, mut channels, mut dsd) = (0u32, 0u16, true);
+    let mut speakers = Vec::new();
     let mut stream: Option<(u64, u64)> = None;
     // The `DST ` chunk and the `DSTI` one: where each starts, its length.
     let mut dst: Option<(u64, u64)> = None;
@@ -236,7 +298,16 @@ fn dff(file: &mut File, len: u64) -> std::io::Result<Info> {
                         (b"FS  ", 4..) => {
                             rate = u32::from_be_bytes(bytes[..4].try_into().unwrap_or_default());
                         }
-                        (b"CHNL", 2..) => channels = u16::from_be_bytes([bytes[0], bytes[1]]),
+                        (b"CHNL", 2..) => {
+                            channels = u16::from_be_bytes([bytes[0], bytes[1]]);
+                            speakers = bytes[2..]
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|id| dff_speaker(id))
+                                .collect::<Option<Vec<u8>>>()
+                                .unwrap_or_default();
+                        }
                         (b"CMPR", 4..) => dsd = &bytes[..4] == b"DSD ",
                         _ => {}
                     }
@@ -289,6 +360,7 @@ fn dff(file: &mut File, len: u64) -> std::io::Result<Info> {
             tag,
             title,
             artist,
+            speakers,
         });
     }
     if !dsd {
@@ -306,6 +378,7 @@ fn dff(file: &mut File, len: u64) -> std::io::Result<Info> {
         tag,
         title,
         artist,
+        speakers,
     })
 }
 
@@ -315,6 +388,11 @@ pub fn tag(path: &Path, info: &Info) -> std::io::Result<Option<Vec<u8>>> {
     let Some((at, room)) = info.tag else {
         return Ok(None);
     };
+    // A chunk shorter than a tag's own header holds none (the header
+    // would be read past it, and its length less 10 would wrap).
+    if room < 10 {
+        return Ok(None);
+    }
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(at))?;
     let mut head = [0u8; 10];
@@ -386,6 +464,9 @@ pub struct Dsd {
     pub channels: u16,
     pub frames: u64,
     tables: Vec<[f32; 256]>,
+    /// Where each of the file's channels goes among those given
+    /// (`Info::placing`).
+    slots: Vec<usize>,
     /// Bytes of a channel from one PCM frame to the next.
     step: u64,
     /// The next frame given.
@@ -543,12 +624,14 @@ impl Dsd {
             _ => None,
         };
         let decimation = info.decimation();
+        let (channels, slots) = info.placing();
         Ok(Dsd {
             file,
             rate: info.rate / decimation,
-            channels: info.channels,
+            channels,
             frames: info.samples / u64::from(decimation),
             tables: tables(decimation),
+            slots,
             step: u64::from(decimation / 8),
             next: 0,
             held: vec![Vec::new(); usize::from(info.channels)],
@@ -578,7 +661,7 @@ impl Dsd {
         self.hold(first, end).map_err(|e| format!("dsd: {e}"))?;
         let channels = usize::from(self.channels);
         let mut out = vec![0f32; n as usize * channels];
-        for (c, held) in self.held.iter().enumerate() {
+        for (&c, held) in self.slots.iter().zip(&self.held) {
             let bytes = &held[..];
             for k in 0..n as usize {
                 let window = &bytes[k * step as usize..][..width as usize];
@@ -631,7 +714,8 @@ impl Dsd {
     /// Each channel's bytes from `from` to `end`: silence outside the
     /// stream, and where the file is cut short.
     fn read(&mut self, from: i64, end: i64) -> std::io::Result<Vec<Vec<u8>>> {
-        let channels = usize::from(self.channels);
+        // The file's channels, not those given.
+        let channels = usize::from(self.info.channels);
         let n = (end - from) as usize;
         let mut out = vec![vec![SILENCE; n]; channels];
         let lo = from.max(0) as u64;
@@ -901,6 +985,7 @@ mod tests {
             tag: None,
             title: String::new(),
             artist: String::new(),
+            speakers: Vec::new(),
         };
         assert_eq!(at(2_822_400).decimation(), 32);
         assert_eq!(at(5_644_800).decimation(), 64);
@@ -1005,6 +1090,67 @@ mod tests {
         bytes[at..at + 4].copy_from_slice(b"DST ");
         std::fs::write(&dst, bytes).unwrap();
         assert!(Dsd::open(&dst).err().unwrap().contains("DST"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Each channel goes to its speaker: the usual layout of a count in
+    /// WAVE's order, another one as 5.1, unknown speakers as they are.
+    #[test]
+    fn channels_go_to_their_speakers() {
+        let with = |speakers: Vec<u8>| Info {
+            rate: 2_822_400,
+            channels: speakers.len() as u16,
+            samples: 0,
+            layout: Layout::Interleaved,
+            data: 0,
+            bytes: 0,
+            tag: None,
+            title: String::new(),
+            artist: String::new(),
+            speakers,
+        };
+        assert_eq!(with(dsf_speakers(2)).placing(), (2, vec![0, 1]));
+        assert_eq!(with(dsf_speakers(4)).placing(), (4, vec![0, 1, 2, 3]));
+        assert_eq!(with(dsf_speakers(7)).placing(), (6, vec![0, 1, 2, 3, 4, 5]));
+        // 3.1 is not quad: out as 5.1, the back silent.
+        assert_eq!(with(dsf_speakers(5)).placing(), (6, vec![0, 1, 2, 3]));
+        // A DSDIFF's 5.1 in another order: WAVE's.
+        let ids = [b"MLFT", b"MRGT", b"LS  ", b"RS  ", b"C   ", b"LFE "];
+        let speakers: Vec<u8> = ids.iter().map(|id| dff_speaker(&id[..]).unwrap()).collect();
+        assert_eq!(with(speakers).placing(), (6, vec![0, 1, 4, 5, 2, 3]));
+        // Unknown, or a speaker twice: as they are.
+        assert_eq!(with(Vec::new()).placing(), (0, vec![]));
+        let mut twice = with(vec![0, 1, 0, 1]);
+        assert_eq!(twice.placing(), (4, vec![0, 1, 2, 3]));
+        twice.speakers.clear();
+        twice.channels = 4;
+        assert_eq!(twice.placing(), (4, vec![0, 1, 2, 3]));
+    }
+
+    /// A DSDIFF's `ID3 ` chunk shorter than a tag's header holds no tag,
+    /// and the rest of the file is not read as one.
+    #[test]
+    fn a_tag_chunk_shorter_than_its_header_is_none() {
+        let dir = temp_dir("short_tag");
+        let path = dir.join("a.dff");
+        let mut bytes = b"ID3\x04\x00\x00\x00\x00\x00\x7f".to_vec();
+        bytes.resize(4096, 0);
+        std::fs::write(&path, bytes).unwrap();
+        let mut info = Info {
+            rate: 2_822_400,
+            channels: 2,
+            samples: 0,
+            layout: Layout::Interleaved,
+            data: 0,
+            bytes: 0,
+            tag: Some((0, 4)),
+            title: String::new(),
+            artist: String::new(),
+            speakers: Vec::new(),
+        };
+        assert_eq!(tag(&path, &info).unwrap(), None);
+        info.tag = Some((0, 20));
+        assert_eq!(tag(&path, &info).unwrap().unwrap().len(), 20);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
