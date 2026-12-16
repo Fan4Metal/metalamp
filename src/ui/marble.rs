@@ -9,12 +9,15 @@
 //! curl of a slowly changing noise, so nothing is lost or gained), so the
 //! paint moves and stretches as a liquid does rather than changing in
 //! place. Where it would stretch too thin it is drawn back towards where it
-//! lay at rest. The current runs faster with the level; a note starting in
-//! a band sets an eddy turning at its place (the bass on the left), which
-//! winds the paint round and dies away. A beat sends a play of colour
-//! across (`Wave`): a front running from the left, its edge following the
-//! folds, turning the paint it passes towards the palette's other end and
-//! lighting it, and fading behind.
+//! lay at rest. The current is slow, a little faster with the level; a note
+//! starting in a band sets a gentle eddy turning at its place (the bass on
+//! the left), which winds the paint round and dies away.
+//!
+//! The colours play over the folds (iridescence): the place across the
+//! colours moves with the tone, so each fold carries bands of colour, and
+//! the bands run on along a phase, slowly, faster with the level, and with
+//! a push on each beat: the colours shimmer with the music while the paint
+//! itself flows slowly on.
 
 use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use rayon::prelude::*;
@@ -30,7 +33,7 @@ const SCALE: f32 = 0.85;
 const WARP: f32 = 2.0;
 /// The warps' own time a second: calm, and what the level adds.
 const MORPH: f32 = 0.03;
-const MORPH_LOUD: f32 = 0.05;
+const MORPH_LOUD: f32 = 0.01;
 /// The map's nodes a display height, and the nodes it reaches beyond each
 /// edge, out of sight, where the paint flowing in from beyond (at rest)
 /// meets what the map holds.
@@ -40,8 +43,8 @@ const DOWN: usize = ROWS + 1 + 2 * MARGIN;
 /// The current's mean speed (heights a second), calm and loud, the level
 /// followed within `FOLLOW_S`; its eddies `EDDY` a height, changing at
 /// `EDDY_DRIFT` of the noise a second.
-const CALM: f32 = 0.08;
-const LOUD: f32 = 0.3;
+const CALM: f32 = 0.06;
+const LOUD: f32 = 0.09;
 const FOLLOW_S: f32 = 0.8;
 const EDDY: f32 = 0.7;
 const EDDY_DRIFT: f32 = 0.05;
@@ -61,25 +64,26 @@ const SPONGE_REACH: usize = 3;
 /// An eddy of a note: its turn at the middle (radians a second), its reach
 /// (heights), how fast it turns up and dies away (seconds); the most at
 /// once, the least start that sets one, and the time between two.
-const SPIN: f32 = 2.4;
+const SPIN: f32 = 1.1;
 const SPIN_REACH: f32 = 0.32;
-const SPIN_RISE: f32 = 0.25;
-const SPIN_FADE: f32 = 1.1;
-const SPIN_LIFE: f32 = 5.0;
-const EDDIES: usize = 8;
+const SPIN_RISE: f32 = 0.6;
+const SPIN_FADE: f32 = 2.0;
+const SPIN_LIFE: f32 = 8.0;
+const EDDIES: usize = 6;
 const NOTE_FROM: f32 = 0.4;
-const NOTE_GAP_S: f32 = 0.12;
-/// A beat's play of colour: the seconds its front takes across, its edge
-/// ahead and its tail behind (heights), how far it turns the colours across
-/// and lightens them, how fast it fades.
-const WAVE_CROSS: f32 = 1.5;
-const WAVE_EDGE: f32 = 0.35;
-const WAVE_TAIL: f32 = 1.3;
-const WAVE_TURN: f32 = 0.55;
-const WAVE_LIFT: f32 = 0.22;
-const WAVE_FADE: f32 = 1.4;
-/// How far the front runs ahead in the pale paint (heights a tone).
-const WAVE_FOLD: f32 = 0.9;
+const NOTE_GAP_S: f32 = 0.35;
+/// The play of colour over the folds: the place across the colours moves
+/// by `SHIMMER` for each unit of tone, and on by the phase, which runs
+/// `HUE_CALM` a second and `HUE_LOUD` more with the level; a beat pushes it
+/// on by `HUE_PUSH` (a bar's first beat the most), spent within about
+/// `HUE_PUSH_S`, at most `HUE_PUSH_MOST` waiting. The place goes there and
+/// back across the colours in a phase of 2.
+const SHIMMER: f32 = 1.6;
+const HUE_CALM: f32 = 0.04;
+const HUE_LOUD: f32 = 0.08;
+const HUE_PUSH: f32 = 0.3;
+const HUE_PUSH_S: f32 = 0.35;
+const HUE_PUSH_MOST: f32 = 0.6;
 /// The tone from the field's value, the vein's level and width there.
 const TONE: f32 = 1.05;
 const VEIN: f32 = 0.2;
@@ -112,27 +116,6 @@ impl Eddy {
     }
 }
 
-/// A beat's play of colour.
-struct Wave {
-    strength: f32,
-    age: f32,
-}
-
-impl Wave {
-    /// The front's place across (heights) on a display `aspect` heights
-    /// wide: it comes in from the left and leaves on the right.
-    fn front(&self, aspect: f32) -> f32 {
-        -WAVE_EDGE * 2.0 + self.age * (aspect + WAVE_TAIL + WAVE_EDGE * 2.0) / WAVE_CROSS
-    }
-
-    /// How much it turns the paint at `x` (heights, moved by the fold).
-    fn at(&self, x: f32, front: f32) -> f32 {
-        let d = x - front;
-        let width = if d > 0.0 { WAVE_EDGE } else { WAVE_TAIL };
-        self.strength * (-self.age / WAVE_FADE).exp() * (-(d / width) * (d / width)).exp()
-    }
-}
-
 pub struct Marble {
     /// The beat heard and the tempo, and the notes started in each band
     /// (`Analysis::starts`), set before each feed.
@@ -151,7 +134,9 @@ pub struct Marble {
     loud: f32,
     light: f32,
     eddies: Vec<Eddy>,
-    waves: Vec<Wave>,
+    /// The play of colour's phase (0 to 2), and the beats' push not spent.
+    hue: f32,
+    push: f32,
     /// Seconds since the last eddy.
     since_note: f32,
     seed: u32,
@@ -182,7 +167,8 @@ impl Marble {
             loud: 0.0,
             light: 0.0,
             eddies: Vec::new(),
-            waves: Vec::new(),
+            hue: 0.0,
+            push: 0.0,
             since_note: 0.0,
             seed: 0x9e37_79b9,
             aspect: 1.0,
@@ -246,12 +232,11 @@ impl Marble {
             eddy.age += seconds;
         }
         self.eddies.retain(|e| e.age < SPIN_LIFE);
-        for wave in &mut self.waves {
-            wave.age += seconds;
-        }
-        let gone = self.aspect + WAVE_TAIL * 2.5;
-        let aspect = self.aspect;
-        self.waves.retain(|w| w.front(aspect) < gone);
+        // The push spent as it would be in small steps: the same at any
+        // frame rate.
+        let spent = self.push * (1.0 - (-seconds / HUE_PUSH_S).exp());
+        self.push -= spent;
+        self.hue = (self.hue + spent + seconds * (HUE_CALM + HUE_LOUD * self.loud)).rem_euclid(2.0);
         self.since_note += seconds;
         let mut starts = std::mem::take(&mut self.starts);
         match levels.filter(|l| !l.is_empty()) {
@@ -263,7 +248,7 @@ impl Marble {
                 self.light = (peak * 4.0).min(1.0).max(self.light - seconds / 1.5);
                 if let Some(strength) = self.beat.struck() {
                     let strength = if self.beat.downbeat() { 1.0 } else { 0.75 * strength.min(1.0) };
-                    self.waves.push(Wave { strength, age: 0.0 });
+                    self.push = (self.push + HUE_PUSH * strength).min(HUE_PUSH_MOST);
                 }
                 starts.resize(BANDS, 0.0);
                 self.note(&starts);
@@ -478,7 +463,6 @@ impl Marble {
             }
         });
         let warps: Vec<Warp> = warps.into_iter().map(Warp).collect();
-        let fronts: Vec<(f32, &Wave)> = self.waves.iter().map(|w| (w.front(self.aspect), w)).collect();
         let mut fields = vec![[0.0; 3]; w * h];
         fields.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             for (x, field) in row.iter_mut().enumerate() {
@@ -486,19 +470,12 @@ impl Marble {
                 let Warp(warp) = self.sample(&warps, p).0;
                 let u = self.taken(p) * SCALE + vec2(warp[0], warp[1]);
                 let f = fbm(u.x, u.y, 3);
-                let mut tone = (0.5 + TONE * f).clamp(0.0, 1.0);
-                let mut place = (0.5 + 1.3 * warp[2]).clamp(0.0, 1.0);
-                let mut vein = bell((f - VEIN) / VEIN_WIDTH);
-                // The play of colour runs ahead in the pale paint.
-                let folded = p.x + WAVE_FOLD * (tone - 0.5);
-                let turn = fronts.iter().map(|(front, w)| w.at(folded, *front)).sum::<f32>().min(1.0);
-                if turn > 0.0 {
-                    // On along the colours across, back from the far end.
-                    let on = place + WAVE_TURN * turn;
-                    place = if on > 1.0 { 2.0 - on } else { on };
-                    tone += (1.0 - tone) * WAVE_LIFT * turn;
-                    vein *= 1.0 + turn;
-                }
+                let tone = (0.5 + TONE * f).clamp(0.0, 1.0);
+                // There and back across the colours: bands along the folds,
+                // running on with the phase.
+                let on = (0.5 + 1.3 * warp[2] + SHIMMER * tone + self.hue).rem_euclid(2.0);
+                let place = if on > 1.0 { 2.0 - on } else { on };
+                let vein = bell((f - VEIN) / VEIN_WIDTH);
                 *field = [tone, place, vein];
             }
         });
@@ -736,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn the_paint_flows_faster_when_loud_and_never_tears() {
+    fn the_paint_flows_slowly_a_little_faster_when_loud_and_never_tears() {
         // How far the paint at the nodes has come in two seconds.
         let moved = |level: f32| {
             let mut scene = Marble::new();
@@ -752,7 +729,7 @@ mod tests {
         };
         let (calm, _) = moved(0.2);
         let (loud, mut scene) = moved(0.9);
-        assert!(calm > 0.02 && loud > 2.0 * calm, "{calm} {loud}");
+        assert!(calm > 0.02 && loud > 1.1 * calm && loud < 1.8 * calm, "{calm} {loud}");
         // A minute of loud music with notes: stretched, but held.
         let mut levels = vec![0.9; BANDS];
         for frame in 0..3000 {
@@ -788,7 +765,7 @@ mod tests {
         for _ in 0..40 {
             scene.feed(Some((&bass(0.3), 0.02)), 0.02, SIZE);
         }
-        assert!(scene.eddies.is_empty() && scene.waves.is_empty());
+        assert!(scene.eddies.is_empty() && scene.push == 0.0);
         let mut levels = bass(0.3);
         levels[9] = 0.95;
         scene.feed(Some((&levels, 0.02)), 0.02, SIZE);
@@ -798,47 +775,62 @@ mod tests {
         // It turns up, then dies away.
         let mut eddy = Eddy { at: Vec2::ZERO, spin: 2.0, age: 0.0 };
         assert_eq!(eddy.spin(), 0.0);
-        eddy.age = 0.4;
+        eddy.age = 1.0;
         assert!(eddy.spin() > 0.8);
         eddy.age = SPIN_LIFE;
         assert!(eddy.spin().abs() < 0.05);
-        for _ in 0..300 {
+        for _ in 0..(SPIN_LIFE / 0.02) as usize + 10 {
             scene.feed(Some((&bass(0.3), 0.02)), 0.02, SIZE);
         }
         assert!(scene.eddies.is_empty());
     }
 
     #[test]
-    fn a_beat_sends_a_play_of_colour_across_from_the_left() {
-        let mut scene = Driven::new(Marble::new());
-        for _ in 0..40 {
-            scene.feed(Some((&bass(0.3), 0.02)), 0.02, SIZE);
-        }
-        scene.feed(Some((&bass(0.95), 0.02)), 0.02, SIZE);
-        assert_eq!(scene.waves.len(), 1);
-        // It comes in from beyond the left edge; a height in, it turns the
-        // colours there and not further on.
-        assert!(scene.waves[0].front(scene.aspect) < -0.5);
-        let speed = (scene.aspect + WAVE_TAIL + WAVE_EDGE * 2.0) / WAVE_CROSS;
-        scene.waves[0].age = (1.0 + WAVE_EDGE * 2.0) / speed;
+    fn a_beat_runs_the_colours_along_the_folds_the_paint_flowing_on_as_before() {
+        // Two baths alike, a beat in one of them.
+        let run = |beat: bool| {
+            let mut scene = Driven::new(Marble::new());
+            for _ in 0..40 {
+                scene.feed(Some((&bass(0.3), 0.02)), 0.02, SIZE);
+            }
+            assert_eq!(scene.push, 0.0);
+            let hue = scene.hue;
+            scene.feed(Some((&bass(if beat { 0.95 } else { 0.3 }), 0.02)), 0.02, SIZE);
+            assert_eq!(scene.push > 0.0, beat);
+            for _ in 0..25 {
+                scene.feed(Some((&bass(0.3), 0.02)), 0.02, SIZE);
+            }
+            (scene.hue - hue, scene)
+        };
+        let (quiet, plain) = run(false);
+        let (pushed, struck) = run(true);
+        // Half a second on, most of the push is spent (the beat, not the
+        // bar's first, pushes less than the whole); the calm alone runs the
+        // colours little.
+        assert!(quiet > 0.0 && quiet < 0.05, "{quiet}");
+        assert!(pushed - quiet > 0.4 * HUE_PUSH, "{pushed} {quiet}");
         let size = [190, 30];
-        let places = |scene: &Marble| scene.fields(size).iter().map(|f| f[1]).collect::<Vec<_>>();
-        let lit = places(&scene);
-        let wave = scene.waves.pop().unwrap();
-        let plain = places(&scene);
-        let changed = |x: usize| (0..30).any(|y| (plain[y * 190 + x] - lit[y * 190 + x]).abs() > 0.05);
-        assert!(changed(30) && !changed(120) && !changed(185));
-        scene.waves.push(Wave { age: 0.0, ..wave });
-        // Halfway across, then gone.
-        for _ in 0..(WAVE_CROSS / 0.04) as usize {
-            scene.feed(Some((&bass(0.3), 0.02)), 0.02, SIZE);
-        }
-        let front = scene.waves[0].front(scene.aspect) / scene.aspect;
-        assert!((0.3..0.7).contains(&front), "{front}");
-        for _ in 0..200 {
-            scene.feed(Some((&bass(0.3), 0.02)), 0.02, SIZE);
-        }
-        assert!(scene.waves.is_empty());
+        let (a, b) = (plain.fields(size), struck.fields(size));
+        let mean = |k: usize| a.iter().zip(&b).map(|(a, b)| (a[k] - b[k]).abs()).sum::<f32>() / a.len() as f32;
+        let (tone, place) = (mean(0), mean(1));
+        assert!(tone < 0.01 && place > 0.1, "{tone} {place}");
+    }
+
+    #[test]
+    fn the_push_is_spent_alike_at_any_frame_rate() {
+        let run = |frames: usize| {
+            // Calm: the level adds nothing to the phase's run.
+            let mut scene = Marble::new();
+            let levels = vec![0.2; BANDS];
+            scene.feed(Some((&levels, 0.02)), 0.02, SIZE);
+            scene.push = HUE_PUSH;
+            for _ in 0..frames {
+                scene.feed(Some((&levels, 0.6 / frames as f32)), 0.02, SIZE);
+            }
+            (scene.hue, scene.push)
+        };
+        let ((h1, p1), (h30, p30)) = (run(1), run(30));
+        assert!((h1 - h30).abs() < 0.01 && (p1 - p30).abs() < 1e-4, "{h1} {h30} {p1} {p30}");
     }
 
     #[test]
@@ -847,10 +839,11 @@ mod tests {
         for _ in 0..20 {
             scene.feed(Some((&bass(0.6), 0.02)), 0.02, SIZE);
         }
-        let (time, map) = (scene.time, scene.map.clone());
+        let (time, map, hue) = (scene.time, scene.map.clone(), scene.hue);
         scene.drawn = Some((palette::visual_for(Visual::Marble), Color32::BLACK, [2, 2]));
         scene.feed(Some((&bass(0.6), 0.0)), 0.02, SIZE);
         assert_eq!(scene.time, time);
+        assert_eq!(scene.hue, hue);
         assert_eq!(scene.map, map);
         assert!(scene.drawn.is_some());
         for _ in 0..30 {
@@ -860,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tempo_sure_each_beat_of_the_bar_sends_a_play_the_first_the_strongest() {
+    fn the_tempo_sure_each_beat_of_the_bar_pushes_the_colours_the_first_the_most() {
         let mut scene = Marble::new();
         for frame in 0..100usize {
             let struck = frame % 25 == 0;
@@ -873,14 +866,14 @@ mod tests {
                 hit: struck.then_some(0.9),
                 ..BeatInfo::default()
             };
-            let before = scene.waves.len();
+            let before = scene.push;
             scene.feed(Some((&[0.5; BANDS], 0.02)), 0.02, SIZE);
+            // The push added, less what this frame spent of the one before.
+            let added = (scene.push - before * (-0.02 / HUE_PUSH_S).exp()) / HUE_PUSH;
             if struck {
-                assert_eq!(scene.waves.len(), before + 1, "{frame}");
-                let strength = scene.waves.last().unwrap().strength;
-                assert!(if frame == 0 { strength == 1.0 } else { strength < 0.9 });
+                assert!(if frame == 0 { (added - 1.0).abs() < 1e-4 } else { added > 0.1 && added < 0.9 }, "{frame} {added}");
             } else {
-                assert!(scene.waves.len() <= before);
+                assert!(added.abs() < 1e-4, "{frame} {added}");
             }
         }
     }

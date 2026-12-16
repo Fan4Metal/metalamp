@@ -897,8 +897,9 @@ visuals! {
     Ripples,
     /// Grains gather along the nodes of a vibrating plate.
     Sand,
-    /// Paints flowing as on marbled paper, eddies turning as notes start,
-    /// a play of colour across on the beats (liquid metal's place, which
+    /// Paints flowing slowly as on marbled paper, eddies turning as notes
+    /// start, the colours over the folds pushed on by the beats (liquid
+    /// metal's place, which
     /// it takes in older settings).
     #[serde(alias = "liquid_metal")]
     Marble,
