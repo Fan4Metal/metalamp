@@ -1,8 +1,8 @@
 //! A file decoded to interleaved 32-bit float by Media Foundation's source
 //! reader (qrec's `trim::Sound`, for audio files): Windows' own decoders
 //! for MP3, AAC (MP4 and ADTS), WMA and WAV, the reader converting their
-//! output to float. FLAC and Ogg Vorbis are Symphonia's (`sym.rs`), DSD is
-//! made PCM in `dsd.rs`.
+//! output to float. FLAC, Ogg, AIFF and Matroska are Symphonia's (`sym.rs`),
+//! Monkey's Audio `ape.rs`'s, DSD is made PCM in `dsd.rs`.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -49,8 +49,8 @@ pub struct Decoder {
     carry: Option<Vec<f32>>,
     /// The external input instead of a file (`Decoder::live`).
     live: Option<super::capture::Capture>,
-    /// A FLAC, an Ogg or a DSD file, decoded here instead of by the
-    /// reader; none while released.
+    /// A FLAC, an Ogg, an APE or a DSD file, decoded here instead of by
+    /// the reader; none while released.
     own: Option<Own>,
 }
 
@@ -60,6 +60,8 @@ enum Own {
     Sym(Box<super::sym::Sym>),
     /// DSF and DSDIFF (`dsd.rs`).
     Dsd(Box<super::dsd::Dsd>),
+    /// Monkey's Audio (`ape.rs`).
+    Ape(Box<super::ape::Ape>),
 }
 
 impl Own {
@@ -67,6 +69,7 @@ impl Own {
         match self {
             Own::Sym(s) => s.seek(frame),
             Own::Dsd(d) => d.seek(frame),
+            Own::Ape(a) => a.seek(frame),
         }
         .map_err(failed)
     }
@@ -75,12 +78,13 @@ impl Own {
         match self {
             Own::Sym(s) => s.next(),
             Own::Dsd(d) => d.next(),
+            Own::Ape(a) => a.next(),
         }
         .map_err(failed)
     }
 }
 
-/// An error of Symphonia's or of `dsd.rs` as Media Foundation's are.
+/// An error of Symphonia's, `ape.rs`'s or `dsd.rs`'s as Media Foundation's are.
 fn failed(message: String) -> windows::core::Error {
     windows::core::Error::new(E_FAIL, message)
 }
@@ -160,6 +164,9 @@ impl Decoder {
         } else if super::dsd::is_dsd(path) {
             let dsd = Box::new(super::dsd::Dsd::open(path).map_err(failed)?);
             Some((dsd.rate, dsd.channels, Some(dsd.frames), Own::Dsd(dsd)))
+        } else if super::ape::is_ape(path) {
+            let ape = Box::new(super::ape::Ape::open(path).map_err(failed)?);
+            Some((ape.rate, ape.channels, Some(ape.frames), Own::Ape(ape)))
         } else {
             None
         };

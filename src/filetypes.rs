@@ -153,12 +153,13 @@ pub const FILE_TYPES: &[FileType] = &[
     audio("opus", "OPUS", &["opus"], "Opus Audio", "Аудио Opus", VIOLET),
     audio("mka", "MKA", &["mka"], "Matroska Audio", "Аудио Matroska", CRIMSON),
     audio("webm", "WEBM", &["webm"], "WebM Audio", "Аудио WebM", LIME),
+    audio("ape", "APE", &["ape"], "Monkey's Audio", "Аудио Monkey's Audio", AMBER),
 ];
 
 /// Lower-case audio extensions without the dot: the library's files.
-pub const AUDIO_EXTENSIONS: [&str; 17] = [
+pub const AUDIO_EXTENSIONS: [&str; 18] = [
     "mp3", "flac", "m4a", "aac", "m4b", "wav", "wma", "ogg", "oga", "opus", "dsf", "dff",
-    "aiff", "aif", "aifc", "mka", "webm",
+    "aiff", "aif", "aifc", "mka", "webm", "ape",
 ];
 
 /// Whether `path` has one of [`AUDIO_EXTENSIONS`], in any case (`.MP3`).
@@ -196,6 +197,7 @@ mod tests {
         assert!(is_audio(Path::new("f.Opus")));
         assert!(is_audio(Path::new("g.mka")));
         assert!(is_audio(Path::new("h.WebM")));
+        assert!(is_audio(Path::new("i.APE")));
         assert!(!is_audio(Path::new("film.mkv")));
         assert!(!is_audio(Path::new("folder.jpg")));
         assert!(!is_audio(Path::new("Thumbs.db")));

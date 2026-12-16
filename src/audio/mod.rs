@@ -28,6 +28,7 @@
 //! fade does, so it is heard (and reported) from then on.
 
 pub mod analysis;
+pub mod ape;
 pub mod avlog;
 pub mod capture;
 pub mod decoder;
@@ -2338,7 +2339,7 @@ mod tests {
     /// blocks it had read ahead first. Where the first block after a seek
     /// is found among the whole file's samples, in frames from the place
     /// asked for, and the error there; exact for FLAC, Ogg (Vorbis, Opus),
-    /// AIFF and WAV, not for MP3's and AAC's decoders.
+    /// AIFF, WAV and APE, not for MP3's and AAC's decoders.
     #[test]
     #[ignore = "needs METALAMP_SAMPLE, an audio file"]
     fn decoder_seeks_where_asked() {
@@ -2352,7 +2353,7 @@ mod tests {
             whole.extend(block);
         }
         let exact = path.extension().is_some_and(|e| {
-            ["flac", "ogg", "oga", "opus", "aiff", "aif", "wav"]
+            ["flac", "ogg", "oga", "opus", "aiff", "aif", "wav", "ape"]
                 .iter()
                 .any(|x| e.eq_ignore_ascii_case(x))
         });

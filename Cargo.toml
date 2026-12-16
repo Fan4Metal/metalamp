@@ -54,6 +54,12 @@ symphonia-opus = "0.1.3"
 # dependencies, no segmentation) on a real album: the same bytes, 15x real
 # time against 11x.
 dst-decoder = "0.1.2"
+# Monkey's Audio (audio/ape.rs), which neither Media Foundation nor Symphonia
+# reads: pure Rust, streaming (a frame at a time, from a seek table), exact
+# on real music at every level, 16 and 24 bits, against oxideav-ape (as
+# exact, 1.5x faster, but the whole file in memory) and ffmpeg 8.0 (wrong on
+# 24-bit Insane).
+ape-decoder = "0.3.2"
 
 [target.'cfg(windows)'.dependencies]
 # Keep the feature list minimal; add a feature only for an API that is used.
