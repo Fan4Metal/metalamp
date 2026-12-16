@@ -144,8 +144,19 @@ impl Decoder {
 
     fn open_file(path: &Path) -> Result<Decoder> {
         let own = if super::sym::decodes(path) {
-            let sym = Box::new(super::sym::Sym::open(path).map_err(failed)?);
-            Some((sym.rate, sym.channels, sym.frames, Own::Sym(sym)))
+            match super::sym::Sym::open(path) {
+                Ok(sym) => {
+                    let sym = Box::new(sym);
+                    Some((sym.rate, sym.channels, sym.frames, Own::Sym(sym)))
+                }
+                // A Matroska of a codec Symphonia lacks (AAC, AC-3, MP3):
+                // Media Foundation's, its seeks those of its own source.
+                Err(e) if super::sym::is_mkv(path) => {
+                    log::debug!("{e}: {} left to Media Foundation", path.display());
+                    None
+                }
+                Err(e) => return Err(failed(e)),
+            }
         } else if super::dsd::is_dsd(path) {
             let dsd = Box::new(super::dsd::Dsd::open(path).map_err(failed)?);
             Some((dsd.rate, dsd.channels, Some(dsd.frames), Own::Dsd(dsd)))

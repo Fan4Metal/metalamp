@@ -151,12 +151,14 @@ pub const FILE_TYPES: &[FileType] = &[
         TEAL,
     ),
     audio("opus", "OPUS", &["opus"], "Opus Audio", "Аудио Opus", VIOLET),
+    audio("mka", "MKA", &["mka"], "Matroska Audio", "Аудио Matroska", CRIMSON),
+    audio("webm", "WEBM", &["webm"], "WebM Audio", "Аудио WebM", LIME),
 ];
 
 /// Lower-case audio extensions without the dot: the library's files.
-pub const AUDIO_EXTENSIONS: [&str; 15] = [
+pub const AUDIO_EXTENSIONS: [&str; 17] = [
     "mp3", "flac", "m4a", "aac", "m4b", "wav", "wma", "ogg", "oga", "opus", "dsf", "dff",
-    "aiff", "aif", "aifc",
+    "aiff", "aif", "aifc", "mka", "webm",
 ];
 
 /// Whether `path` has one of [`AUDIO_EXTENSIONS`], in any case (`.MP3`).
@@ -192,6 +194,9 @@ mod tests {
         assert!(is_audio(Path::new("d.oga")));
         assert!(is_audio(Path::new("e.m4b")));
         assert!(is_audio(Path::new("f.Opus")));
+        assert!(is_audio(Path::new("g.mka")));
+        assert!(is_audio(Path::new("h.WebM")));
+        assert!(!is_audio(Path::new("film.mkv")));
         assert!(!is_audio(Path::new("folder.jpg")));
         assert!(!is_audio(Path::new("Thumbs.db")));
         assert!(!is_audio(Path::new("list.m3u8")));

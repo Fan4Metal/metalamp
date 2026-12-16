@@ -83,6 +83,9 @@ pub fn open(path: &Path, options: ParseOptions) -> Result<TaggedFile, FileParseE
     if crate::audio::dsd::is_dsd(path) {
         return open_dsd(path);
     }
+    if crate::audio::sym::is_mkv(path) {
+        return super::mkv::open(path);
+    }
     let (holed, file_type) = first_tag_view(path)?;
     let probe = Probe::new(BufReader::new(holed));
     let probe = match file_type {

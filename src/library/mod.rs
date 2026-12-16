@@ -13,6 +13,7 @@ pub mod filter;
 pub mod genres;
 pub mod id3v1;
 pub mod index;
+pub mod mkv;
 pub mod ogg_flac;
 pub mod outside;
 pub mod prepare;

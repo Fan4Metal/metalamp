@@ -1,6 +1,9 @@
-//! FLAC, Ogg (Vorbis, Opus, FLAC) and AIFF decoded by Symphonia (pure
-//! Rust, linked in; Opus by `symphonia-opus`) instead of Media Foundation,
-//! which has no Ogg or AIFF source on Windows 10. Windows' FLAC source
+//! FLAC, Ogg (Vorbis, Opus, FLAC), AIFF and Matroska (`.mka`, `.webm`:
+//! Opus, Vorbis, FLAC, PCM) decoded by Symphonia (pure Rust, linked in;
+//! Opus by `symphonia-opus`) instead of Media Foundation, which has no Ogg
+//! or AIFF source on Windows 10, and whose Matroska source fails on
+//! Vorbis, hangs on FLAC and plays Opus 360 frames late (a Matroska of
+//! another codec, AAC, is left to it: `decoder.rs`). Windows' FLAC source
 //! seeks wrongly: the first blocks after `SetCurrentPosition` are those it
 //! had read ahead before it, stamped with the new time (measured on an
 //! image of 68 minutes: four blocks of 4096 frames, of the place it left),
@@ -26,8 +29,8 @@ use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
-use symphonia::core::units::Timestamp;
-use symphonia::default::formats::{AiffReader, FlacReader, OggReader};
+use symphonia::core::units::{TimeBase, Timestamp};
+use symphonia::default::formats::{AiffReader, FlacReader, MkvReader, OggReader};
 
 pub struct Sym {
     /// The file, named in the log of a panic.
@@ -43,6 +46,8 @@ pub struct Sym {
 /// What Symphonia reads with, apart from `Sym::path` (borrowed beside it
 /// by `guard::catch`).
 struct Stream {
+    /// The file, opened again to go back to its start (a Matroska's).
+    path: PathBuf,
     reader: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     /// The audio stream's id among the file's (an Ogg stream's serial).
@@ -66,8 +71,41 @@ struct Stream {
     /// For each channel given, the decoder's channel it is: an Opus of
     /// three channels or more (`opus_order`); `None` as decoded.
     order: Option<&'static [usize]>,
+    /// A Matroska's: the reader's time in its ticks (a millisecond), not
+    /// frames, and rounded to them; its packets give no length and no
+    /// trim. Its frames are counted from the stream's first decoded (the
+    /// reader's time 0 the music's start, `offset` frames in), and from
+    /// the first packet after a seek, at its time (`next`).
+    clock: Option<Clock>,
+    /// The frame the next packet decoded starts at (a Matroska's), counted
+    /// on from the packets before it; `None` after a seek, until one is
+    /// decoded.
+    next: Option<i64>,
     /// Sought to its end, or broken by a panic: nothing more is given.
     ended: bool,
+}
+
+/// A Matroska track's time base and the stream's rate: its ticks to
+/// frames and back.
+#[derive(Clone, Copy)]
+struct Clock {
+    base: TimeBase,
+    rate: u32,
+}
+
+impl Clock {
+    /// The frame at `ticks`, rounded.
+    fn frames(self, ticks: i64) -> i64 {
+        let n = i128::from(ticks) * i128::from(self.rate) * i128::from(self.base.numer.get());
+        let d = i128::from(self.base.denom.get());
+        (n + n.signum() * d / 2) as i64 / d as i64
+    }
+
+    /// The last tick at or before `frames`.
+    fn ticks(self, frames: i64) -> i64 {
+        let d = i128::from(self.rate) * i128::from(self.base.numer.get());
+        (i128::from(frames) * i128::from(self.base.denom.get())).div_euclid(d) as i64
+    }
 }
 
 /// Damaged packets in a row skipped before the file is taken as broken.
@@ -107,9 +145,15 @@ pub fn is_aiff(path: &Path) -> bool {
     has_extension(path, &["aiff", "aif", "aifc"])
 }
 
-/// Whether the file at `path` is decoded here, not by Media Foundation.
+/// Whether the file at `path` is a Matroska of audio (`.mka`, `.webm`).
+pub fn is_mkv(path: &Path) -> bool {
+    has_extension(path, &["mka", "webm"])
+}
+
+/// Whether the file at `path` is decoded here, not by Media Foundation (a
+/// Matroska only if its codec is one of Symphonia's: `decoder.rs`).
 pub fn decodes(path: &Path) -> bool {
-    is_flac(path) || is_ogg(path) || is_aiff(path)
+    is_flac(path) || is_ogg(path) || is_aiff(path) || is_mkv(path)
 }
 
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
@@ -174,11 +218,13 @@ impl Sym {
             Box::new(OggReader::try_new(stream, FormatOptions::default()).map_err(|e| text(&e))?)
         } else if is_aiff(path) {
             Box::new(AiffReader::try_new(stream, FormatOptions::default()).map_err(|e| text(&e))?)
+        } else if is_mkv(path) {
+            Box::new(MkvReader::try_new(stream, FormatOptions::default()).map_err(|e| text(&e))?)
         } else {
             Box::new(FlacReader::try_new(stream, FormatOptions::default()).map_err(|e| text(&e))?)
         };
         // The first audio stream (an Ogg may carry others).
-        let (track, params, frames, offset) = reader
+        let (track, params, mut frames, mut offset, base) = reader
             .tracks()
             .iter()
             .find_map(|t| {
@@ -186,10 +232,31 @@ impl Sym {
                 let offset = (t.start_ts.get() + i64::from(t.delay.unwrap_or(0))).max(0) as u64;
                 // The track's frames counted in the reader's time, to its end.
                 let frames = t.num_frames.map(|n| n.saturating_sub(offset)).filter(|&n| n > 0);
-                Some((t.id, params.clone(), frames, offset))
+                Some((t.id, params.clone(), frames, offset, t.time_base))
             })
             .ok_or("symphonia: no audio stream")?;
         let opus = params.codec == CODEC_ID_OPUS;
+        let clock = match (is_mkv(path), base, params.sample_rate) {
+            (true, Some(base), Some(rate)) if rate > 0 => Some(Clock { base, rate }),
+            _ => None,
+        };
+        if let Some(clock) = clock {
+            // An Opus's pre-skip, its OpusHead's (the CodecDelay the reader
+            // takes off its times, rounded to a tick); the length the
+            // segment's (to a tick: a millisecond's padding may be left).
+            offset = match (opus, params.extra_data.as_deref()) {
+                (true, Some(head)) if head.len() >= 12 => u64::from(u16::from_le_bytes([head[10], head[11]])),
+                _ => 0,
+            };
+            let info = reader.media_info();
+            frames = match (info.duration, info.time_base) {
+                (Some(d), Some(b)) => {
+                    let ticks = i64::try_from(d.get()).unwrap_or(i64::MAX);
+                    u64::try_from(Clock { base: b, rate: clock.rate }.frames(ticks)).ok().filter(|&n| n > 0)
+                }
+                _ => None,
+            };
+        }
         let preroll = if opus { OPUS_PREROLL } else { 0 };
         let order = if opus { opus_order(params.extra_data.as_deref()) } else { None };
         let decoder = CODECS
@@ -207,6 +274,7 @@ impl Sym {
             channels,
             frames,
             stream: Stream {
+                path: path.to_path_buf(),
                 reader,
                 decoder,
                 track,
@@ -216,6 +284,8 @@ impl Sym {
                 offset,
                 preroll,
                 order,
+                clock,
+                next: clock.map(|_| 0),
                 ended: false,
             },
         })
@@ -250,11 +320,43 @@ impl Stream {
         if self.ended {
             return Ok(());
         }
-        let to = SeekTo::Timestamp {
-            ts: Timestamp::new(at.saturating_sub(self.preroll) as i64),
-            track_id: self.track,
-        };
+        let target = at.saturating_sub(self.preroll) as i64;
+        if let Some(clock) = self.clock {
+            // The reader's time is the music's: 0 at `offset`.
+            return self.seek_mkv(clock.ticks(target - self.offset as i64), clock);
+        }
+        let to = SeekTo::Timestamp { ts: Timestamp::new(target), track_id: self.track };
         self.reader.seek(SeekMode::Accurate, to).map_err(|e| text(&e))?;
+        Ok(())
+    }
+
+    /// A Matroska's reader at a packet at or before the tick `want`. Its
+    /// seek lands on a cluster's start right, but past one inside it
+    /// (Symphonia 0.6.1: measured on ffmpeg's files, 3-5 s late, at the
+    /// next cluster's start), and at 0 it skips the first packet (an
+    /// Opus's, at minus its pre-skip); so it is asked for earlier places,
+    /// the distance it went past doubled each time, until it lands at or
+    /// before the place, and the frames to it are decoded and dropped. A
+    /// place at the start, or one it cannot land before, reads the file
+    /// from its start again (opened anew, a few milliseconds).
+    fn seek_mkv(&mut self, want: i64, clock: Clock) -> Result<(), String> {
+        self.next = None;
+        let second = clock.ticks(i64::from(clock.rate)).max(1);
+        let mut at = want;
+        let mut back = second;
+        while at > 0 {
+            let to = SeekTo::Timestamp { ts: Timestamp::new(at), track_id: self.track };
+            match self.reader.seek(SeekMode::Accurate, to) {
+                Ok(landed) if landed.actual_ts.get() <= want => return Ok(()),
+                Ok(landed) => back = back.max(landed.actual_ts.get() - want) * 2,
+                Err(_) => back *= 2,
+            }
+            at = want - back;
+        }
+        let file = std::fs::File::open(&self.path).map_err(|e| e.to_string())?;
+        let stream = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+        self.reader = Box::new(MkvReader::try_new(stream, FormatOptions::default()).map_err(|e| text(&e))?);
+        self.next = Some(0);
         Ok(())
     }
 
@@ -307,8 +409,16 @@ impl Stream {
             if let Some(order) = self.order {
                 reorder(&mut out, order);
             }
-            // The packet's first frame given: its delay cut by the decoder.
-            let first = packet.pts.get() + packet.trim_start.get() as i64;
+            // The packet's first frame given: its delay cut by the decoder;
+            // a Matroska's counted on (`Stream::clock`).
+            let first = match self.clock {
+                Some(clock) => {
+                    let first = self.next.unwrap_or_else(|| clock.frames(packet.pts.get()) + self.offset as i64);
+                    self.next = Some(first + (out.len() / channels) as i64);
+                    first
+                }
+                None => packet.pts.get() + packet.trim_start.get() as i64,
+            };
             let early = (self.from - first).max(0) as u64;
             if early > 0 {
                 let frames = (out.len() / channels) as u64;
@@ -345,6 +455,9 @@ pub(crate) mod tests {
         assert!(decodes(Path::new(r"D:\Music\a.opus")));
         assert!(decodes(Path::new(r"D:\Music\a.aif")));
         assert!(decodes(Path::new(r"D:\Music\a.AIFF")));
+        assert!(decodes(Path::new(r"D:\Music\a.mka")));
+        assert!(decodes(Path::new(r"D:\Music\a.webm")));
+        assert!(!decodes(Path::new(r"D:\Music\a.mkv")));
         assert!(!decodes(Path::new(r"D:\Music\a.mp3")));
         assert!(is_flac(Path::new("a.FLAC")));
         assert!(!is_flac(Path::new("a.ogg")));
@@ -378,6 +491,41 @@ pub(crate) mod tests {
         }
         sym.seek(72000).unwrap();
         assert_eq!(sym.next().unwrap(), None);
+    }
+
+    /// `chirp.opus`'s packets in a Matroska (ffmpeg's `-c copy`): the same
+    /// frames as from the Ogg, its pre-skip cut where the Ogg's is, though
+    /// the reader's times are milliseconds; every seek exact; its length
+    /// the segment's, 1508 ms (the end's padding, which the Ogg's last
+    /// granule cuts, kept to it).
+    #[test]
+    fn matroska_opus_as_its_ogg() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio");
+        let ogg = all(&mut Sym::open(&dir.join("chirp.opus")).unwrap());
+        let mut sym = Sym::open(&dir.join("chirp.mka")).unwrap();
+        assert_eq!((sym.rate, sym.channels, sym.frames), (48000, 2, Some(72384)));
+        let whole = all(&mut sym);
+        assert_eq!(whole.len(), 72384 * 2);
+        assert!(whole[..ogg.len()] == ogg[..]);
+        for frame in [0usize, 1, 700, 30_000, 50_000, 71_000] {
+            sym.seek(frame as u64).unwrap();
+            let given = all(&mut sym);
+            assert!(given[..] == whole[frame * 2..], "from {frame}");
+        }
+        sym.seek(72384).unwrap();
+        assert_eq!(sym.next().unwrap(), None);
+    }
+
+    #[test]
+    fn matroska_clock_ticks_to_frames() {
+        let clock = Clock { base: TimeBase::new(1.try_into().unwrap(), 1000.try_into().unwrap()), rate: 44100 };
+        assert_eq!(clock.frames(1000), 44100);
+        assert_eq!(clock.frames(1), 44);
+        assert_eq!(clock.frames(-6), -265);
+        assert_eq!(clock.ticks(44100), 1000);
+        assert_eq!(clock.ticks(44), 0);
+        assert_eq!(clock.ticks(45), 1);
+        assert_eq!(clock.ticks(-1), -1);
     }
 
     /// A 5.1 Opus (family 1) of a tone in each speaker, as WAVE orders
