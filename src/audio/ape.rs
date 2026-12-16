@@ -8,8 +8,12 @@
 //! half a second (measured: Insane 24-bit 96 kHz, 22 times as fast as it
 //! plays). The audio thread keeps the device 60 ms ahead, so the frames are
 //! decoded on a thread of their own ("ape"), about `AHEAD_S` ahead of what
-//! is taken, and given in blocks of `BLOCK` frames. Opening and seeking wait
-//! for the first block, which the "open" thread does, not the audio thread.
+//! is taken, and given in blocks of `BLOCK` frames. Opening decodes nothing
+//! (a seek often follows: the frame of the start would be decoded for
+//! nothing), the thread starts at the first `next` or at a seek, and a seek
+//! does not wait for it: the first `next` after it does, which the "open"
+//! thread does (`Decoder::prime`), not the audio thread, for a file played
+//! or preloaded and a seek it is asked.
 //!
 //! A seek decodes the frame that holds the place and drops what is before
 //! it: exact, so a CUE sheet's tracks in an APE image meet without a sample
@@ -73,6 +77,9 @@ pub struct Ape {
     pub frames: u64,
     path: PathBuf,
     format: Format,
+    /// The file as opened, until the thread starts: from its start at the
+    /// first `next`, or from the place of a seek.
+    unstarted: Option<Reader>,
     /// The thread decoding from the place sought; none at the end.
     worker: Option<Worker>,
 }
@@ -83,8 +90,6 @@ pub struct Ape {
 struct Worker {
     blocks: Receiver<Result<Vec<f32>, String>>,
     stop: Arc<AtomicBool>,
-    /// The first block, waited for when the thread was started.
-    first: Option<Vec<f32>>,
 }
 
 impl Drop for Worker {
@@ -122,32 +127,33 @@ impl Ape {
             last_frame: u64::from(info.final_frame_blocks),
             total_frames: info.total_frames,
         };
-        let mut ape = Ape {
+        Ok(Ape {
             rate: info.sample_rate,
             channels: info.channels,
             frames: info.total_samples,
             path: path.to_owned(),
             format,
+            unstarted: Some(reader),
             worker: None,
-        };
-        ape.start(Some(reader), 0)?;
-        Ok(ape)
+        })
     }
 
     /// The next frames given start at `frame`; at or past the end, nothing
-    /// more is given.
+    /// more is given. The thread decoding them is started, not waited for.
     pub fn seek(&mut self, frame: u64) -> Result<(), String> {
-        self.start(None, frame)
+        let reader = self.unstarted.take();
+        self.start(reader, frame)
     }
 
-    /// The next frames, interleaved; `None` at the end.
+    /// The next frames, interleaved; `None` at the end. Waits for the
+    /// thread: the frame of the place is decoded first.
     pub fn next(&mut self) -> Result<Option<Vec<f32>>, String> {
+        if let Some(reader) = self.unstarted.take() {
+            self.start(Some(reader), 0)?;
+        }
         let Some(worker) = &mut self.worker else {
             return Ok(None);
         };
-        if let Some(block) = worker.first.take() {
-            return Ok(Some(block));
-        }
         match worker.blocks.recv() {
             Ok(Ok(block)) => Ok(Some(block)),
             Ok(Err(e)) => {
@@ -162,7 +168,7 @@ impl Ape {
     }
 
     /// A thread decoding from `frame` (`reader` its file, or the file
-    /// opened again), and its first block waited for.
+    /// opened again); its blocks are waited for by `next`.
     fn start(&mut self, reader: Option<Reader>, frame: u64) -> Result<(), String> {
         self.worker = None;
         if frame >= self.frames {
@@ -182,13 +188,9 @@ impl Ape {
             .name("ape".into())
             .spawn(move || decode(reader, format, &path, index, skip, &tx, &stopped))
             .map_err(|e| format!("ape: {e}"))?;
-        let first = match blocks.recv() {
-            Ok(Ok(block)) => Some(block),
-            Ok(Err(e)) => return Err(e),
-            // Nothing decoded: a file cut short before the place.
-            Err(_) => return Ok(()),
-        };
-        self.worker = Some(Worker { blocks, stop, first });
+        // Nothing decoded (a file cut short before the place): `next`
+        // finds the thread gone, the end.
+        self.worker = Some(Worker { blocks, stop });
         Ok(())
     }
 }
@@ -361,6 +363,25 @@ mod tests {
         // On from a seek to the end, nothing lost between the frames.
         ape.seek(70_000).unwrap();
         assert_eq!(all(&mut ape)[..], whole[70_000..]);
+    }
+
+    /// Released and opened again (tags written while it plays), it goes on
+    /// at the frame it had given: by a seek, not by looking back for its
+    /// last samples (`Decoder::reacquire`).
+    #[test]
+    fn reacquired_where_it_was() {
+        use crate::audio::decoder::Decoder;
+        let path = testfile("chirp.ape");
+        let whole = all(&mut Ape::open(&path).unwrap());
+        let mut decoder = Decoder::open(&path).unwrap();
+        let mut given = 0;
+        while given < 80_000 {
+            given += decoder.next().unwrap().unwrap().len();
+        }
+        decoder.release();
+        decoder.reacquire(&path, given as u64).unwrap();
+        let block = decoder.next().unwrap().unwrap();
+        assert_eq!(block[..], whole[given..given + block.len()]);
     }
 
     /// Dropped mid-file, the decoding thread stops and lets the file go.

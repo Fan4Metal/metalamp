@@ -363,13 +363,19 @@ impl Decoder {
         if frames == 0 && tail.is_empty() {
             return Ok(());
         }
+        let time = i128::from(frames) * i128::from(SECOND) / i128::from(self.rate.max(1));
+        if matches!(self.own, Some(Own::Ape(_))) {
+            // Its seek is exact and a tag does not move its frames; looking
+            // back would decode one or two frames of up to half a second
+            // each on the audio thread, against its 500 ms written ahead.
+            return self.seek(time as i64);
+        }
         if self.find(frames, tail.make_contiguous())? {
             self.at = at;
             self.tail = tail;
             return Ok(());
         }
         log::debug!("audio: the place released not found again; by the time");
-        let time = i128::from(frames) * i128::from(SECOND) / i128::from(self.rate.max(1));
         self.seek(time as i64)
     }
 

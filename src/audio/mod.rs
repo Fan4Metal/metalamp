@@ -198,11 +198,14 @@ fn opener(asks: &Receiver<(u64, PathBuf, Ask)>, tx: &Sender<Cmd>) {
             });
         }
         if let Some((ticket, path, ask)) = queue.pop_front() {
+            // The first block read here too, not on the audio thread: a
+            // Monkey's Audio file decodes its first frame (up to half a
+            // second) only then.
             let decoder = Decoder::open(&path).and_then(|mut d| {
                 if let Ask::Seek(ms) = ask {
                     d.seek(ms as i64 * SECOND / 1000)?;
-                    d.prime()?;
                 }
+                d.prime()?;
                 Ok(d)
             });
             if tx
