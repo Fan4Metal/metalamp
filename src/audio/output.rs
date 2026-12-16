@@ -212,7 +212,12 @@ impl Wasapi {
 /// 32-bit float of `rate` and `channels`, as WAVEFORMATEXTENSIBLE: a plain
 /// WAVEFORMATEX of more than two channels is refused (E_INVALIDARG), as
 /// it says nothing of which speaker each one is. The usual layouts by
-/// count: mono, stereo, 3.0, quad, 5.0, 5.1, 6.1, 7.1.
+/// count: mono, stereo, 3.0, quad, 5.0, 5.1, 6.1, 7.1. Each the order
+/// the decoders give: FLAC's (its fixed layouts by count), Symphonia's
+/// Vorbis and Opus (`sym::opus_order`), a WAV's of the usual mask; a 6.1
+/// is FL FR FC LFE BC SL SR (0x70f, as FLAC and ffmpeg have it), not
+/// back corners and a back centre (0x13f, which sent the back centre to
+/// the back left and the sides to the back right and the back centre).
 pub(super) fn float_format(rate: u32, channels: u16) -> WAVEFORMATEXTENSIBLE {
     const WAVE_FORMAT_EXTENSIBLE: u16 = 0xfffe;
     const SUBTYPE_IEEE_FLOAT: windows::core::GUID =
@@ -224,7 +229,7 @@ pub(super) fn float_format(rate: u32, channels: u16) -> WAVEFORMATEXTENSIBLE {
         4 => 0x33,
         5 => 0x37,
         6 => 0x3f,
-        7 => 0x13f,
+        7 => 0x70f,
         8 => 0x63f,
         _ => 0,
     };
@@ -367,5 +372,24 @@ impl Drop for Wasapi {
         unsafe {
             let _ = self.client.Stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A speaker for each channel, and a 6.1 and a 7.1 as FLAC orders
+    /// them (as Symphonia's decoders give them).
+    #[test]
+    fn a_speaker_for_each_channel() {
+        for channels in 1..=8u16 {
+            let format = float_format(48000, channels);
+            assert_eq!({ format.dwChannelMask }.count_ones(), u32::from(channels), "{channels}");
+        }
+        // FL FR FC LFE BC SL SR.
+        assert_eq!({ float_format(48000, 7).dwChannelMask }, 0x1 | 0x2 | 0x4 | 0x8 | 0x100 | 0x200 | 0x400);
+        // FL FR FC LFE BL BR SL SR.
+        assert_eq!({ float_format(48000, 8).dwChannelMask }, 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x200 | 0x400);
     }
 }
