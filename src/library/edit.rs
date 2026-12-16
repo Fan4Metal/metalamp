@@ -247,6 +247,7 @@ pub fn writable(path: &Path) -> bool {
                 | FileType::Vorbis
                 | FileType::Opus
                 | FileType::Mp4
+                | FileType::Ape
         )
     )
 }
@@ -1068,9 +1069,48 @@ fn with_tag<R>(
                 |_| {},
             )
         }
+        // A Monkey's Audio file's APEv2 tag (its pictures binary items,
+        // which lofty gives as the tag's pictures); one without gets one
+        // seeded from its ID3v1.
+        Some(FileType::Ape) => {
+            let file = lofty::ape::ApeFile::read_from(&mut reader, options).map_err(err)?;
+            drop(reader);
+            let mut tag = file.ape().cloned().unwrap_or_else(|| {
+                file.id3v1()
+                    .cloned()
+                    .map(|v1| {
+                        let mut tag = Tag::from(v1);
+                        super::id3v1::read_in_code_page(&mut tag);
+                        lofty::ape::ApeTag::from(tag)
+                    })
+                    .unwrap_or_default()
+            });
+            // Its pictures given to the editor as the tag's (lofty leaves
+            // them binary items, which would stay as they were), and written
+            // back as it leaves them.
+            let pictures = super::tags::ape_pictures(&tag);
+            for picture in &pictures {
+                if let Some(key) = picture.pic_type().as_ape_key() {
+                    tag.remove(key);
+                }
+            }
+            let read = ape_numbers_read(&tag);
+            let kind = of(TagType::Ape);
+            let fix = |t: &mut lofty::ape::ApeTag| {
+                if let Some(changes) = changes {
+                    keep_ape_numbers(t, changes, &read);
+                }
+            };
+            let with_pictures = move |t: &mut Tag| {
+                for picture in pictures {
+                    t.push_picture(picture);
+                }
+                f(t, kind, Vec::new())
+            };
+            edit(tag, with_pictures, save, path, write, fix)
+        }
         _ => Err(tr!(
-            "tags of this format cannot be written",
-            "теги этого формата записать нельзя"
+            "tags of this format cannot be written",            "теги этого формата записать нельзя"
         )
         .to_owned()),
     }
@@ -1334,6 +1374,39 @@ fn keep_vorbis_numbers(tag: &mut lofty::ogg::tag::VorbisComments, changes: &Chan
                     tag.insert(total_key.to_owned(), total);
                 }
             }
+        }
+    }
+}
+
+/// An APE tag's track and disc items (`Track`, `Disc`) as the tag has them.
+fn ape_numbers_read(tag: &lofty::ape::ApeTag) -> Vec<(&'static str, String)> {
+    ["Track", "Disc"]
+        .into_iter()
+        .filter_map(|k| match tag.get(k)?.value() {
+            lofty::tag::ItemValue::Text(text) => Some((k, text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// lofty writes an APE tag's track and disc numbers from numbers (`3/12`),
+/// as ID3v2's: those changed are put back as typed (`03/12`), the others
+/// as they were read.
+fn keep_ape_numbers(tag: &mut lofty::ape::ApeTag, changes: &Changes, read: &[(&'static str, String)]) {
+    for (key, name) in [(Key::Track, "Track"), (Key::Disc, "Disc")] {
+        let text = match &changes.main[key as usize] {
+            None => match read.iter().find(|(k, _)| *k == name) {
+                Some((_, text)) if tag.get(name).is_some() => text.clone(),
+                _ => continue,
+            },
+            Some(value) => match number_text(key, value) {
+                Ok(Some((number, Some(total)))) => format!("{number}/{total}"),
+                Ok(Some((number, None))) => number,
+                _ => continue,
+            },
+        };
+        if let Ok(item) = lofty::ape::ApeItem::new(name.to_owned(), lofty::tag::ItemValue::Text(text)) {
+            tag.insert(item);
         }
     }
 }
@@ -1790,8 +1863,60 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// An Opus's comments are written, also in a file named `.ogg` (known
-    /// by its first packet), and it decodes as before.
+    /// A Monkey's Audio file's fields are written into an APEv2 tag at its
+    /// end, which the library reads, its cover with them, and it decodes
+    /// as before.
+    #[test]
+    fn ape_tags_written() {
+        let dir = std::env::temp_dir().join(format!("metalamp_ape_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("chirp.ape");
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.ape");
+        std::fs::copy(sample, &file).unwrap();
+        assert!(writable(&file));
+        let mut changes: Changes = Default::default();
+        changes.main[Key::Title as usize] = Some("Чирп".into());
+        changes.main[Key::Artist as usize] = Some("MetalAMP".into());
+        changes.main[Key::Track as usize] = Some("03/12".into());
+        changes.cover = Some(CoverChange::Set(std::sync::Arc::new(jpeg())));
+        write(&file, &changes, WriteTags::default()).unwrap();
+        let main = read(&file, Id3Version::default()).unwrap().main;
+        assert_eq!(main[Key::Title as usize], "Чирп");
+        assert_eq!(main[Key::Artist as usize], "MetalAMP");
+        assert_eq!(main[Key::Track as usize], "03/12");
+        let tagged = crate::library::tags::open(&file, ParseOptions::new()).unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!(tag.tag_type(), TagType::Ape);
+        assert_eq!(tag.title().as_deref(), Some("Чирп"));
+        assert_eq!(tag.pictures().len(), 1, "the cover is not written");
+        // A field changed again, the cover kept.
+        let mut changes: Changes = Default::default();
+        changes.main[Key::Genre as usize] = Some("Metal".into());
+        write(&file, &changes, WriteTags::default()).unwrap();
+        let tagged = crate::library::tags::open(&file, ParseOptions::new()).unwrap();
+        let tag = tagged.primary_tag().unwrap();
+        assert_eq!(tag.genre().as_deref(), Some("Metal"));
+        assert_eq!(tag.title().as_deref(), Some("Чирп"));
+        assert_eq!(tag.pictures().len(), 1, "the cover is lost");
+        // The cover removed (lofty would keep its binary item).
+        let changes = Changes {
+            cover: Some(CoverChange::Remove),
+            ..Default::default()
+        };
+        write(&file, &changes, WriteTags::default()).unwrap();
+        let tagged = crate::library::tags::open(&file, ParseOptions::new()).unwrap();
+        assert!(tagged.primary_tag().unwrap().pictures().is_empty(), "the cover is kept");
+        let mut ape = crate::audio::ape::Ape::open(&file).unwrap();
+        let mut frames = 0;
+        while let Some(block) = ape.next().unwrap() {
+            frames += block.len();
+        }
+        assert_eq!(frames, 160_000);
+        drop(ape);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An Opus's comments are written, also in a file named `.ogg` (known    /// by its first packet), and it decodes as before.
     #[test]
     fn opus_tags_written() {
         let dir = std::env::temp_dir().join(format!("metalamp_opus_{}", std::process::id()));
@@ -2586,6 +2711,7 @@ mod tests {
         assert!(writable(Path::new("a.aif")));
         assert!(writable(Path::new("a.oga")));
         assert!(writable(Path::new("a.m4b")));
+        assert!(writable(Path::new("a.APE")));
         assert!(writable(Path::new("a.opus")));
         assert!(!writable(Path::new("a.wma")));
         assert!(!writable(Path::new("a")));

@@ -106,7 +106,38 @@ pub fn open(path: &Path, options: ParseOptions) -> Result<TaggedFile, FileParseE
     if let Some(tag) = file.tag_mut(lofty::tag::TagType::Id3v1) {
         super::id3v1::read_in_code_page(tag);
     }
+    // A Monkey's Audio file's pictures, which lofty keeps out of the tag.
+    if file.file_type() == FileType::Ape
+        && let Some(tag) = file.tag_mut(lofty::tag::TagType::Ape)
+    {
+        let options = ParseOptions::new().read_properties(false);
+        let raw = File::open(path).ok().and_then(|f| {
+            lofty::ape::ApeFile::read_from(&mut BufReader::new(f), options).ok()
+        });
+        for picture in raw.as_ref().and_then(|f| f.ape()).map(ape_pictures).unwrap_or_default() {
+            tag.push_picture(picture);
+        }
+    }
     Ok(file)
+}
+
+/// An APE tag's pictures: its binary items of the picture keys (`Cover
+/// Art (Front)`), which lofty does not give as the tag's pictures when it
+/// makes a `Tag` of it (`SplitTag`), so neither the library nor the
+/// editor saw them.
+pub(super) fn ape_pictures(tag: &lofty::ape::ApeTag) -> Vec<lofty::picture::Picture> {
+    tag.into_iter()
+        .filter_map(|item| match item.value() {
+            lofty::tag::ItemValue::Binary(bytes)
+                if lofty::picture::APE_PICTURE_TYPES
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(item.key())) =>
+            {
+                lofty::picture::Picture::from_ape_bytes(item.key(), bytes).ok()
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// A FLAC in Ogg (`ogg_flac`): its tags and pictures lofty's of the
