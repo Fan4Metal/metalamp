@@ -2,10 +2,12 @@
 //! bar's cover opens it for the track heard, I, Alt+3 or the context menus
 //! of the tracks and the playlist for the track selected; Ctrl+E and "Edit
 //! tags…" open it editing the files selected. The cover, the title, the
-//! artist and the album on top with the audio properties as chips; the
-//! main fields in the usual order of taggers (the short ones two a line,
-//! in boxes as while editing), the tag's other fields under them (only
-//! those it has), the lyrics, the file's path and the rest; the text can be
+//! artist, the album (a link to all its tracks) with the year, the genre
+//! and the track's place, the rating and the plays, the audio properties
+//! as chips and Play, Add to playlist, Spectrum, Show in folder on top;
+//! under them the tag's fields as text, only those it has and the top does
+//! not say (the short ones two a line), the lyrics in a tab, the file's
+//! folder and name, encoder, ReplayGain and pictures; the text can be
 //! selected and copied. Several files are shown one at a time (‹ ›) or all
 //! at once: as an album (the album, its artist, length and chips on top,
 //! Play, Add to playlist, Show in folder, the track list from the library's
@@ -162,7 +164,7 @@ pub struct InfoView {
     cover_note: Option<(String, bool)>,
     /// The cover shown large over the window (a click on it).
     zoom: Option<Zoom>,
-    /// The track's spectrum in a window of its own (the "Spectrum" chip),
+    /// The track's spectrum in a window of its own (the "Spectrum" button),
     /// which stays open when this one closes.
     spectrum: super::track_spectrum::SpectrumWindow,
     /// Several files: their lines of the track list and what they come to,
@@ -173,9 +175,69 @@ pub struct InfoView {
     heard: Option<PathBuf>,
     /// The files to play from the one given ("Play", a track's play
     /// button): the app takes it after `show`.
-    pub play: Option<(Vec<PathBuf>, usize)>,
+    pub play: Option<Play>,
     /// The files to add to the playlist's end: the app takes it.
     pub enqueue: Option<Vec<PathBuf>>,
+    /// The file shown: its album in the library (`set_library`), for the
+    /// top's link to it and its place in it.
+    place: Option<Place>,
+    /// The file shown: its plays and rating (`set_stats`).
+    stat: Option<crate::stats::Stat>,
+    /// A rating given to the file shown: the app takes it after `show`.
+    pub rate: Option<(PathBuf, u8)>,
+    /// One file's body at its tallest since the window opened (or editing
+    /// started or stopped): the others are as tall, so going through the
+    /// files with fields of their own does not make the window jump.
+    kept_height: f32,
+}
+
+/// "Play" asked for: the playlist becomes `paths`, played from `start`;
+/// `in_playlist`: the track's own page asked, so a track the playlist
+/// holds is played there instead.
+pub struct Play {
+    pub paths: Vec<PathBuf>,
+    pub start: usize,
+    pub in_playlist: bool,
+}
+
+/// The file shown in the library's index: its album's tracks, which it
+/// is, and the discs.
+#[derive(Debug, PartialEq)]
+struct Place {
+    path: PathBuf,
+    generation: u64,
+    /// The album's tracks in its order.
+    paths: Vec<PathBuf>,
+    /// The file's place among them.
+    at: usize,
+    /// Its disc, and the album's tracks on that disc.
+    disc: u16,
+    on_disc: usize,
+    /// The album has more than one disc.
+    discs: bool,
+}
+
+impl Place {
+    fn of(library: &crate::library::Library, path: &Path) -> Option<Place> {
+        let id = library.track_at(path)?;
+        let album = library.albums.get(*library.album_of.get(id as usize)? as usize)?;
+        let at = album.tracks.iter().position(|&t| t == id)?;
+        let track = |t: crate::library::TrackId| &library.tracks[t as usize];
+        let disc = track(id).disc;
+        let mut discs: Vec<u16> = album.tracks.iter().map(|&t| track(t).disc).collect();
+        let on_disc = discs.iter().filter(|&&d| d == disc).count();
+        discs.sort_unstable();
+        discs.dedup();
+        Some(Place {
+            path: path.to_path_buf(),
+            generation: library.generation,
+            paths: album.tracks.iter().map(|&t| track(t).path.clone()).collect(),
+            at,
+            disc,
+            on_disc,
+            discs: discs.len() > 1,
+        })
+    }
 }
 
 /// A file's line in the track list of several files: its tags from the
@@ -392,10 +454,17 @@ enum Act {
     Spectrum,
     /// All the files played from the one given (the track list).
     Play(usize),
-    /// All the files added to the playlist's end.
+    /// The file shown played: where the playlist holds it, else as `Play`.
+    PlayTrack(usize),
+    /// The files added to the playlist's end: all of them, or the one
+    /// shown.
     Enqueue,
-    /// The first file shown in its folder.
+    /// The file shown (all of them: the first) shown in its folder.
     ShowFolder,
+    /// All the tracks of the file's album, at once (the top's link).
+    Album,
+    /// The file shown rated (0: no rating).
+    Rate(u8),
 }
 
 #[derive(Default, PartialEq)]
@@ -1103,6 +1172,7 @@ impl InfoView {
         let to = if all { None } else { Some(0) };
         self.paths = paths;
         self.album = None;
+        self.kept_height = 0.0;
         self.lrclib_found.clear();
         // Another file's details are not shown while these are read.
         self.shown = None;
@@ -1358,6 +1428,7 @@ impl InfoView {
             }
         }
         self.editing = true;
+        self.kept_height = 0.0;
     }
 
     fn stop_editing(&mut self) {
@@ -1366,6 +1437,7 @@ impl InfoView {
         }
         self.editing = false;
         self.then = None;
+        self.kept_height = 0.0;
         match self.at {
             Some(i) => {
                 // LRCLIB's lyrics put in the field are given up with it.
@@ -1419,7 +1491,7 @@ impl InfoView {
             }
             Act::Spectrum => {
                 if let Some((path, Ok(d))) = &self.shown {
-                    let top = Top::of(d);
+                    let top = Top::of(d, None, None);
                     let heading = match top.artist.as_str() {
                         "" => top.title,
                         artist => format!("{artist} – {}", top.title),
@@ -1428,11 +1500,49 @@ impl InfoView {
                     self.spectrum.open(ctx, path, heading, facts);
                 }
             }
-            Act::Play(i) => self.play = Some((self.paths.clone(), i)),
-            Act::Enqueue => self.enqueue = Some(self.paths.clone()),
+            Act::Play(i) => {
+                self.play = Some(Play {
+                    paths: self.paths.clone(),
+                    start: i,
+                    in_playlist: false,
+                });
+            }
+            Act::PlayTrack(i) => {
+                self.play = Some(Play {
+                    paths: self.paths.clone(),
+                    start: i,
+                    in_playlist: true,
+                });
+            }
+            Act::Enqueue => {
+                self.enqueue = Some(match self.at {
+                    Some(i) => self.paths[i..=i].to_vec(),
+                    None => self.paths.clone(),
+                });
+            }
             Act::ShowFolder => {
-                if let Some(path) = self.paths.first() {
+                if let Some(path) = self.paths.get(self.at.unwrap_or(0)) {
                     crate::win::show_in_folder(path);
+                }
+            }
+            Act::Album => {
+                let Some(place) = self.place.as_ref().filter(|_| !self.editing) else {
+                    return;
+                };
+                if place.paths == self.paths {
+                    self.go(ctx, None);
+                } else {
+                    let paths = place.paths.clone();
+                    self.open_all(ctx, paths);
+                }
+            }
+            Act::Rate(n) => {
+                if let Some(path) = self.at.and_then(|i| self.paths.get(i)) {
+                    self.rate = Some((path.clone(), n));
+                    // Shown at once, not when the app's numbers come back.
+                    if let Some(stat) = &mut self.stat {
+                        stat.rating = n;
+                    }
                 }
             }
         }
@@ -1849,6 +1959,30 @@ impl InfoView {
         {
             self.album = Some(AlbumRows::of(library, &self.paths));
         }
+        // One file: its album, made again for another file or library.
+        let one = self.at.and_then(|i| self.paths.get(i)).filter(|_| self.open);
+        match one {
+            Some(path) => {
+                let fresh = self
+                    .place
+                    .as_ref()
+                    .is_some_and(|p| p.path == *path && p.generation == library.generation);
+                if !fresh {
+                    self.place = Place::of(library, path);
+                }
+            }
+            None => self.place = None,
+        }
+    }
+
+    /// The plays and the rating of the file shown (each frame, before
+    /// `show`).
+    pub fn set_stats(&mut self, stats: &crate::stats::Stats) {
+        self.stat = self
+            .at
+            .and_then(|i| self.paths.get(i))
+            .filter(|_| self.open)
+            .map(|path| stats.get(path));
     }
 
     /// Draws the window while it is open; whether files were written (the
@@ -2012,7 +2146,17 @@ impl InfoView {
                 self.album.as_ref(),
                 !self.editing,
             ),
-            (Some(_), Some(Ok(d))) => Top::of(d),
+            (Some(_), Some(Ok(d))) => {
+                // The album's place of the file read (not of the next one
+                // asked for meanwhile).
+                let place = self.place.as_ref().filter(|p| p.path == d.path);
+                let mut top = Top::of(d, place, self.stat);
+                top.linked &= !self.editing;
+                if self.editing {
+                    top.actions = Actions::None;
+                }
+                top
+            }
             (Some(_), _) => Top::named(&wanted),
         };
         // All the files: their cover when they are of one folder.
@@ -2049,7 +2193,7 @@ impl InfoView {
             acts.push(Act::Cover(CoverAct::File(path)));
         }
         let menu = self.cover_menu(dropping);
-        hero(ui, &top, cover.as_ref(), &menu, &nav, acts);
+        let hero_height = hero(ui, &top, cover.as_ref(), &menu, &nav, acts);
 
         let errors = self.form.as_ref().is_some_and(|f| !f.errors.is_empty());
         let footer = match (self.editing, errors) {
@@ -2065,7 +2209,7 @@ impl InfoView {
         // the file was read. In a window of its own (`height` none) the
         // area takes the rest of it.
         let room = height.map_or(ui.available_height() - footer, |h| {
-            (h - 2.0 * 20.0 - COVER - 60.0 - footer).max(120.0)
+            (h - 2.0 * 20.0 - hero_height - 60.0 - footer).max(120.0)
         });
         let editing = self.editing;
         let genres = &self.genres;
@@ -2118,7 +2262,10 @@ impl InfoView {
                     .as_mut()
                     .filter(|f| editing && f.paths.first() == Some(&d.path));
                 let own = height.is_none();
-                tabbed(ui, d, form, editing, genres, room, own, saving, acts);
+                // Not editing, the body keeps its tallest height.
+                let kept = (!editing).then_some(&mut self.kept_height);
+                let room = BodyRoom { room, own, saving, kept };
+                tabbed(ui, d, form, editing, genres, room, acts);
             }
         }
         if editing {
@@ -2157,25 +2304,39 @@ fn scrolled(ui: &mut Ui, room: f32, add: impl FnOnce(&mut Ui)) -> f32 {
     shown.content_size.y.min(room)
 }
 
-/// One file's body: the tabs' row and the tab shown, in `room` (`own`: the
-/// rest of a window of its own); `editing`: also while its form is not
-/// there yet (`form` none).
-#[allow(clippy::too_many_arguments)]
+/// Where one file's body goes: `room` points (`own`: the rest of a window
+/// of its own); `saving`: the fields are written; `kept`: the body's
+/// tallest height so far, which it keeps (none: as tall as it is).
+struct BodyRoom<'a> {
+    room: f32,
+    own: bool,
+    saving: bool,
+    kept: Option<&'a mut f32>,
+}
+
+/// One file's body: the tabs' row and the tab shown, in `room`;
+/// `editing`: also while its form is not there yet (`form` none).
 fn tabbed(
     ui: &mut Ui,
     d: &Details,
     mut form: Option<&mut Form>,
     editing: bool,
     genres: &[String],
-    room: f32,
-    own: bool,
-    saving: bool,
+    room: BodyRoom,
     acts: &mut Vec<Act>,
 ) {
+    let BodyRoom {
+        room,
+        own,
+        saving,
+        mut kept,
+    } = room;
     match tab_row(ui, d, form.as_deref_mut(), editing, saving, acts) {
         Tab::Main => {
             scrolled(ui, room, |ui| {
-                ui.add_enabled_ui(!saving, |ui| body_one(ui, d, form, editing, genres));
+                ui.add_enabled_ui(!saving, |ui| {
+                    body_kept(ui, &mut kept, |ui| body_one(ui, d, form, editing, genres))
+                });
             });
         }
         Tab::Lyrics => {
@@ -2191,10 +2352,27 @@ fn tabbed(
                         .invisible(),
                 );
                 scrolled(&mut probe, room, |ui| {
-                    body_one(ui, d, form.as_deref_mut(), editing, genres)
+                    body_kept(ui, &mut kept, |ui| {
+                        body_one(ui, d, form.as_deref_mut(), editing, genres)
+                    })
                 })
             };
             ui.add_enabled_ui(!saving, |ui| lyrics_tab(ui, d, form, tall));
+        }
+    }
+}
+
+/// The body `add` lays out, made as tall as `kept` when shorter, else
+/// kept as the tallest.
+fn body_kept(ui: &mut Ui, kept: &mut Option<&mut f32>, add: impl FnOnce(&mut Ui)) {
+    let top = ui.cursor().top();
+    add(ui);
+    if let Some(kept) = kept {
+        let tall = ui.cursor().top() - top;
+        if tall < **kept {
+            ui.add_space(**kept - tall);
+        } else {
+            **kept = tall;
         }
     }
 }
@@ -2554,33 +2732,57 @@ fn lyrics_tab(ui: &mut Ui, d: &Details, form: Option<&mut Form>, tall: f32) {
 struct Top {
     title: String,
     artist: String,
+    /// The album; a link to all its tracks when `linked`.
     album: String,
+    linked: bool,
+    /// After the album: "2026 · Power Metal · track 1 of 11" (one file),
+    /// "year · genre · 11 tracks · 48:12" (all of them).
+    line: String,
     chips: Vec<String>,
-    /// The "Spectrum" chip after them (one file, read).
-    spectrum: bool,
-    /// Play, Add to playlist and Show in folder under them (all the files
-    /// at once, not editing).
-    actions: bool,
+    /// One file's plays and rating.
+    stat: Option<crate::stats::Stat>,
+    /// The buttons under the chips (none while editing).
+    actions: Actions,
+}
+
+/// The buttons under the hero's chips.
+#[derive(Clone, Copy, PartialEq)]
+enum Actions {
+    None,
+    /// Play, Add to playlist, Spectrum, Show in folder.
+    Track,
+    /// Play, Add to playlist, Show in folder.
+    Album,
 }
 
 impl Top {
-    fn of(d: &Details) -> Top {
+    /// One file read: its album a link when the library holds more of its
+    /// tracks (`place`), its place in it after the year and the genre.
+    fn of(d: &Details, place: Option<&Place>, stat: Option<crate::stats::Stat>) -> Top {
         let title = match value(d, &[ItemKey::TrackTitle]) {
             "" => stem(&d.path),
             t => t.to_owned(),
         };
-        let album = [
-            value(d, edit::Key::Album.items()),
+        let album = value(d, edit::Key::Album.items());
+        let at = position(
+            value(d, edit::Key::Track.items()),
+            value(d, edit::Key::Disc.items()),
+            place,
+        );
+        let line = [
             value(d, edit::Key::Year.items()),
             value(d, edit::Key::Genre.items()),
+            &at,
         ];
         Top {
             title,
-            artist: value(d, &[ItemKey::TrackArtist, ItemKey::AlbumArtist]).to_owned(),
-            album: joined(&album),
+            artist: hero_artist(d).to_owned(),
+            album: album.to_owned(),
+            linked: !album.is_empty() && place.is_some_and(|p| p.paths.len() > 1),
+            line: joined(&line),
             chips: chips(d),
-            spectrum: true,
-            actions: false,
+            stat,
+            actions: Actions::Track,
         }
     }
 
@@ -2590,9 +2792,11 @@ impl Top {
             title: stem(path),
             artist: String::new(),
             album: String::new(),
+            linked: false,
+            line: String::new(),
             chips: Vec::new(),
-            spectrum: false,
-            actions: false,
+            stat: None,
+            actions: Actions::None,
         }
     }
 
@@ -2634,11 +2838,64 @@ impl Top {
         Top {
             title,
             artist,
-            album: joined(&[&year, &genre, &count, &duration]),
+            album: String::new(),
+            linked: false,
+            line: joined(&[&year, &genre, &count, &duration]),
             chips: album.map(|a| a.chips.clone()).unwrap_or_default(),
-            spectrum: false,
-            actions,
+            stat: None,
+            actions: if actions { Actions::Album } else { Actions::None },
         }
+    }
+}
+
+/// The artist under the title: the track's, else the album's.
+fn hero_artist(d: &Details) -> &str {
+    value(d, &[ItemKey::TrackArtist, ItemKey::AlbumArtist])
+}
+
+/// A track or disc number as tags write it ("3", "03", "3/10"): the
+/// number (0: none) and the total.
+fn number_and_total(text: &str) -> (u32, Option<u32>) {
+    let mut parts = text.split('/');
+    let number = parts
+        .next()
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0);
+    let total = parts
+        .next()
+        .and_then(|n| n.trim().parse().ok())
+        .filter(|&t| t > 0);
+    (number, total)
+}
+
+/// The track's place for the hero: "track 3 of 10", the disc before it
+/// when the album has several ("disc 2, track 3 of 10"). The tag's
+/// numbers first, the total from the library when the tag lacks it; the
+/// place in the album's order when the tag has no number.
+fn position(track: &str, disc: &str, place: Option<&Place>) -> String {
+    let (number, total) = number_and_total(track);
+    let (disc, discs) = number_and_total(disc);
+    let (number, of, disc) = if number > 0 {
+        let of = total.or(place.map(|p| p.on_disc as u32));
+        let several = discs.is_some_and(|d| d > 1) || place.is_some_and(|p| p.discs);
+        let disc = if disc > 0 {
+            disc
+        } else {
+            place.map_or(0, |p| p.disc.into())
+        };
+        (number, of, (several && disc > 0).then_some(disc))
+    } else if let Some(p) = place {
+        (p.at as u32 + 1, Some(p.paths.len() as u32), None)
+    } else {
+        return String::new();
+    };
+    let track = match of.filter(|&of| of >= number && of > 1) {
+        Some(of) => tr!(format!("track {number} of {of}"), format!("трек {number} из {of}")),
+        None => tr!(format!("track {number}"), format!("трек {number}")),
+    };
+    match disc {
+        Some(d) => tr!(format!("disc {d}, {track}"), format!("диск {d}, {track}")),
+        None => track,
     }
 }
 
@@ -2666,8 +2923,9 @@ struct Nav {
 }
 
 /// The top of the window: the cover, the title, the artist, the album
-/// line and the chips; in the corner the cross and, for several files,
-/// "All" and the arrows.
+/// line (the album a link to its tracks), the rating and the plays, the
+/// chips and the buttons; in the corner the cross and, for several files,
+/// "All" and the arrows. Its height.
 fn hero(
     ui: &mut Ui,
     top: &Top,
@@ -2675,8 +2933,8 @@ fn hero(
     menu: &CoverMenu,
     nav: &Nav,
     acts: &mut Vec<Act>,
-) {
-    ui.horizontal_top(|ui| {
+) -> f32 {
+    let shown = ui.horizontal_top(|ui| {
         cover_button(ui, cover, menu, acts);
         ui.add_space(8.0);
         ui.vertical(|ui| {
@@ -2710,31 +2968,40 @@ fn hero(
                         .truncate(),
                 );
             }
-            if !top.album.is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&top.album)
-                            .size(13.5)
+            album_line(ui, top, acts);
+            if let Some(stat) = top.stat {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    if let Some(n) = rating_stars(ui, stat.rating) {
+                        acts.push(Act::Rate(n));
+                    }
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(plays_line(stat))
+                            .size(12.5)
                             .color(palette::text_weak()),
-                    )
-                    .truncate(),
-                );
+                    );
+                });
             }
             if !top.chips.is_empty() {
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     for text in &top.chips {
                         chip(ui, text);
                     }
-                    if top.spectrum && spectrum_chip(ui) {
-                        acts.push(Act::Spectrum);
-                    }
                 });
             }
-            if top.actions {
-                ui.add_space(12.0);
-                album_actions(ui, acts);
+            match top.actions {
+                Actions::None => {}
+                Actions::Album => {
+                    ui.add_space(10.0);
+                    album_actions(ui, acts);
+                }
+                Actions::Track => {
+                    ui.add_space(10.0);
+                    track_actions(ui, nav, acts);
+                }
             }
             if let Some((text, error)) = &menu.note {
                 ui.add_space(8.0);
@@ -2746,6 +3013,202 @@ fn hero(
                 ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colour)).wrap());
             }
         });
+    });
+    shown.response.rect.height()
+}
+
+/// The album (a link to all its tracks when `top.linked`), then the rest
+/// of the line in the weak colour.
+fn album_line(ui: &mut Ui, top: &Top, acts: &mut Vec<Act>) {
+    if top.album.is_empty() && top.line.is_empty() {
+        return;
+    }
+    const SIZE: f32 = 13.5;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if !top.album.is_empty() {
+            let colour = if top.linked {
+                palette::text()
+            } else {
+                palette::text_weak()
+            };
+            let label = egui::Label::new(RichText::new(&top.album).size(SIZE).color(colour)).truncate();
+            if top.linked {
+                let resp = ui.add(label.sense(egui::Sense::click()));
+                if resp.hovered() {
+                    let r = resp.rect;
+                    ui.painter().hline(
+                        r.left()..=r.right(),
+                        r.bottom() - 1.0,
+                        egui::Stroke::new(1.0, palette::text()),
+                    );
+                }
+                if resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr!(
+                        "All the album's tracks at once",
+                        "Все треки альбома сразу"
+                    ))
+                    .clicked()
+                {
+                    acts.push(Act::Album);
+                }
+            } else {
+                ui.add(label);
+            }
+        }
+        if !top.line.is_empty() {
+            let line = if top.album.is_empty() {
+                top.line.clone()
+            } else {
+                format!("  ·  {}", top.line)
+            };
+            ui.add(
+                egui::Label::new(RichText::new(line).size(SIZE).color(palette::text_weak()))
+                    .truncate(),
+            );
+        }
+    });
+}
+
+/// The width of a star of the rating, in points.
+const STAR: f32 = 18.0;
+
+/// Five stars, as many filled as `rating` (under the pointer, as many as
+/// a click gives); the rating clicked: the star clicked, or none (0) when
+/// it is the rating already.
+fn rating_stars(ui: &mut Ui, rating: u8) -> Option<u8> {
+    use crate::ui::icons::{self, Icon};
+    let (rect, resp) = ui.allocate_exact_size(vec2(5.0 * STAR, STAR), egui::Sense::click());
+    let under = resp
+        .hover_pos()
+        .map(|p| (((p.x - rect.left()) / STAR).floor() as i32 + 1).clamp(1, 5) as u8);
+    let shown = under.unwrap_or(rating);
+    let painter = ui.painter();
+    for i in 1..=5u8 {
+        let centre = egui::pos2(rect.left() + (f32::from(i) - 0.5) * STAR, rect.center().y);
+        let (icon, colour) = if i <= shown {
+            let colour = if under.is_some() {
+                palette::accent()
+            } else {
+                palette::text()
+            };
+            (Icon::StarFilled, colour)
+        } else {
+            (Icon::Star, palette::text_weak())
+        };
+        icons::paint(painter, icon, centre, 14.0, colour, palette::panel_bg());
+    }
+    let tip = match rating {
+        0 => tr!("No rating: a click on a star gives one", "Без оценки: щелчок по звезде ставит её"),
+        _ => tr!(
+            "A click on a star rates the track, on the same star again takes the rating away",
+            "Щелчок по звезде ставит оценку, повторный по той же — снимает"
+        ),
+    };
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    let clicked = under.filter(|_| resp.clicked())?;
+    Some(if clicked == rating { 0 } else { clicked })
+}
+
+/// "12 plays · last played yesterday", or "never played".
+fn plays_line(stat: crate::stats::Stat) -> String {
+    if stat.plays == 0 {
+        return tr!("Never played", "Ещё не прослушан").to_owned();
+    }
+    let plays = crate::i18n::count(
+        u64::from(stat.plays),
+        ["play", "plays"],
+        ["прослушивание", "прослушивания", "прослушиваний"],
+    );
+    if stat.last == 0 {
+        return plays;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let when = when(stat.last, now);
+    tr!(
+        format!("{plays}  ·  last played {when}"),
+        format!("{plays}  ·  последний раз {when}")
+    )
+}
+
+/// A day gone by, said as near ones are: today, yesterday, 5 days ago,
+/// a date past a month.
+fn when(then: u64, now: u64) -> String {
+    let day = crate::win::local_date;
+    if day(then) == day(now) || then > now {
+        return tr!("today", "сегодня").to_owned();
+    }
+    if day(then) == day(now.saturating_sub(86_400)) {
+        return tr!("yesterday", "вчера").to_owned();
+    }
+    let days = (now - then).div_ceil(86_400).max(2);
+    if days <= 30 {
+        crate::i18n::count(days, ["day ago", "days ago"], ["день назад", "дня назад", "дней назад"])
+    } else {
+        format::date(then)
+    }
+}
+
+/// The buttons under one file's chips: Play, Add to playlist, Spectrum,
+/// Show in folder.
+fn track_actions(ui: &mut Ui, nav: &Nav, acts: &mut Vec<Act>) {
+    use crate::ui::icons::Icon;
+    let at = nav.at.unwrap_or(0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let tip = if nav.count > 1 {
+            tr!(
+                "Play the track: where the playlist holds it, else the playlist becomes these files, played from this one",
+                "Воспроизвести трек: из плейлиста, если он там есть, иначе плейлист заменят эти файлы, начиная с этого"
+            )
+        } else {
+            tr!(
+                "Play the track: where the playlist holds it, else the playlist becomes this track",
+                "Воспроизвести трек: из плейлиста, если он там есть, иначе плейлист заменит этот трек"
+            )
+        };
+        if icon_text_button(ui, Icon::Play, tr!("Play", "Воспроизвести"), tip).clicked() {
+            acts.push(Act::PlayTrack(at));
+        }
+        if icon_text_button(
+            ui,
+            Icon::Plus,
+            tr!("Add to playlist", "В плейлист"),
+            tr!(
+                "Add the track to the playlist's end",
+                "Добавить трек в конец плейлиста"
+            ),
+        )
+        .clicked()
+        {
+            acts.push(Act::Enqueue);
+        }
+        let tip = crate::keymap::with_key(
+            tr!(
+                "The spectrum of the whole track in a window of its own",
+                "Спектр всего трека в отдельном окне"
+            ),
+            Cmd::Spectrum,
+        );
+        if icon_text_button(ui, Icon::Chart, tr!("Spectrum", "Спектр"), &tip).clicked() {
+            acts.push(Act::Spectrum);
+        }
+        if icon_text_button(
+            ui,
+            Icon::Folder,
+            tr!("Show in folder", "Показать в папке"),
+            tr!(
+                "Open the file's folder in Explorer, the file selected",
+                "Открыть папку файла в Проводнике, выделив файл"
+            ),
+        )
+        .clicked()
+        {
+            acts.push(Act::ShowFolder);
+        }
     });
 }
 
@@ -2823,6 +3286,10 @@ fn body_one(
     editing: bool,
     genres: &[String],
 ) {
+    if !editing {
+        body_read(ui, d);
+        return;
+    }
     // Under the tabs' row.
     ui.add_space(8.0);
     ui.spacing_mut().item_spacing.y = 6.0;
@@ -2865,7 +3332,7 @@ fn body_one(
     let file = file_lines(d);
     let names = main_names()
         .chain(more.iter().map(|o| field_name(o.key())))
-        .chain(file.iter().map(|(n, _)| n.clone()));
+        .chain(file.iter().map(|l| l.name.clone()));
     let width = names_width(ui, names);
     let pad = EDIT_PAD;
 
@@ -2916,7 +3383,8 @@ fn body_one(
         }
     }
 
-    // The lyrics are a tab of their own (`Tab::Lyrics`).
+    // The lyrics are a tab of their own (`Tab::Lyrics`). Show in folder
+    // here: the hero's buttons are gone while editing.
     ui.add_space(14.0);
     section(ui, tr!("File", "Файл"), |ui| {
         if ui
@@ -2926,8 +3394,117 @@ fn body_one(
             crate::win::show_in_folder(&d.path);
         }
     });
-    for (n, text) in &file {
-        line(ui, width, n, 0.0, |ui| shown_value(ui, text, true));
+    file_section(ui, width, &file);
+}
+
+/// One file's tags as text, not editing: only those it has and the hero
+/// does not say (`read_tags`), the short ones two a line; then the file.
+fn body_read(ui: &mut Ui, d: &Details) {
+    ui.add_space(8.0);
+    ui.spacing_mut().item_spacing.y = 6.0;
+    let tags = read_tags(d);
+    let file = file_lines(d);
+    let names = tags
+        .iter()
+        .map(|(n, _)| n.clone())
+        .chain(file.iter().map(|l| l.name.clone()));
+    let width = names_width(ui, names);
+    if tags.is_empty() {
+        let none = if d.tags.is_empty() {
+            tr!("The file has no tags", "Тегов в файле нет")
+        } else {
+            tr!("The tag holds nothing more", "Других полей в теге нет")
+        };
+        ui.label(RichText::new(none).color(palette::text_weak()));
+    } else {
+        tag_grid(ui, width, &tags);
+    }
+    ui.add_space(14.0);
+    section(ui, tr!("File", "Файл"), |_| {});
+    file_section(ui, width, &file);
+}
+
+/// The tag's fields shown as text under the hero: those it has, but not
+/// the title, the artist, the album, the year and the genre the hero says,
+/// nor the track and disc numbers it says (one it cannot read, as "A1",
+/// is shown), nor the lyrics (a tab) and ReplayGain (the file's lines);
+/// the album artist only when another than the hero's artist.
+fn read_tags(d: &Details) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut add = |key: edit::Key, text: &str| {
+        if !text.trim().is_empty() {
+            out.push((main_name(key), text.to_owned()));
+        }
+    };
+    let album_artist = value(d, edit::Key::AlbumArtist.items());
+    if album_artist.trim().to_lowercase() != hero_artist(d).trim().to_lowercase() {
+        add(edit::Key::AlbumArtist, album_artist);
+    }
+    add(edit::Key::Composer, value(d, edit::Key::Composer.items()));
+    for key in [edit::Key::Track, edit::Key::Disc] {
+        let text = value(d, key.items());
+        if number_and_total(text).0 == 0 {
+            add(key, text);
+        }
+    }
+    add(edit::Key::Comment, value(d, edit::Key::Comment.items()));
+    out.extend(
+        d.fields
+            .iter()
+            .filter(|(k, v)| edit::is_other(*k) && !is_gain(*k) && !v.trim().is_empty())
+            .map(|(k, v)| (field_name(*k), v.clone())),
+    );
+    out
+}
+
+/// ReplayGain's fields, which the file's lines say.
+fn is_gain(key: ItemKey) -> bool {
+    matches!(
+        key,
+        ItemKey::ReplayGainTrackGain
+            | ItemKey::ReplayGainTrackPeak
+            | ItemKey::ReplayGainAlbumGain
+            | ItemKey::ReplayGainAlbumPeak
+    )
+}
+
+/// The room between the two columns of `tag_grid`, in points.
+const COLUMN_GAP: f32 = 24.0;
+
+/// Names and values, `width` the names' column: two consecutive values
+/// short enough for half the width side by side, the others the whole
+/// width (wrapped).
+fn tag_grid(ui: &mut Ui, width: f32, entries: &[(String, String)]) {
+    let half = ((ui.available_width() - COLUMN_GAP) / 2.0).floor();
+    let room = half - width - 12.0;
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let short: Vec<bool> = entries
+        .iter()
+        .map(|(_, v)| {
+            !v.contains('\n')
+                && ui
+                    .painter()
+                    .layout_no_wrap(v.clone(), font.clone(), palette::text())
+                    .size()
+                    .x
+                    <= room
+        })
+        .collect();
+    let mut i = 0;
+    while i < entries.len() {
+        if short[i] && short.get(i + 1) == Some(&true) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+                for (n, v) in &entries[i..i + 2] {
+                    cell(ui, half, |ui| line(ui, width, n, 0.0, |ui| shown_value(ui, v, false)));
+                }
+            });
+            i += 2;
+        } else {
+            let (n, v) = &entries[i];
+            line(ui, width, n, 0.0, |ui| shown_value(ui, v, true));
+            i += 1;
+        }
     }
 }
 
@@ -4110,56 +4687,175 @@ fn footer_row(
     });
 }
 
-/// The lines of the section "File": the path, an MP3's encoder from its
-/// LAME tag (LAME's or FFmpeg's: the encoder with its settings, the delay
-/// and the padding on one line; the encoder's name alone without a tag),
-/// the pictures.
-fn file_lines(d: &Details) -> Vec<(String, String)> {
-    let mut out = vec![(tr!("Path", "Путь").to_owned(), d.path.display().to_string())];
-    if d.gapless.is_some() || d.encoder.is_some() {
+/// The lines of the section "File": the folder and the name (a click
+/// copies them), an MP3's encoder from its LAME tag (LAME's or FFmpeg's,
+/// with its settings; its name alone without a tag), its delay and
+/// padding, ReplayGain's gains and peaks, the pictures.
+fn file_lines(d: &Details) -> Vec<FileLine> {
+    let shown = |name: &str, value: String| FileLine {
+        name: name.to_owned(),
+        value,
+        copy: false,
+    };
+    let copied = |name: &str, value: String| FileLine {
+        name: name.to_owned(),
+        value,
+        copy: true,
+    };
+    let real = crate::library::cue::real_file(&d.path);
+    let mut out = Vec::new();
+    if let Some(folder) = real.parent() {
+        out.push(copied(tr!("Folder", "Папка"), folder.display().to_string()));
+    }
+    let name = d
+        .path
+        .file_name()
+        .map_or_else(|| d.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    out.push(copied(tr!("Name", "Имя"), name));
+    if let Some(e) = &d.encoder {
         // Not "Кодировщик": the tag's "Encoded by" (TENC) is named so.
-        out.push((
-            tr!("Encoder", "Кодек").to_owned(),
-            encoder_line(d.encoder.as_ref(), d.gapless),
-        ));
+        out.push(shown(tr!("Encoder", "Кодек"), encoder_name(e)));
+    }
+    if let Some(gap) = d.gapless {
+        out.push(shown(tr!("Gapless", "Без пауз"), gap_line(gap)));
+    }
+    if let Some(gain) = gain_line(d) {
+        out.push(shown("ReplayGain", gain));
     }
     for p in &d.pictures {
-        let mut text = p.format.clone();
+        let mut parts = vec![p.format.clone()];
         if let Some((w, h)) = p.pixels {
-            text += &format!(" {w}×{h}");
+            parts.push(format!("{w}×{h}"));
         }
-        text += &format!(", {}", format::size(p.bytes as u64));
-        out.push((picture_name(p.kind), text));
+        parts.push(format::size(p.bytes as u64));
+        out.push(FileLine {
+            name: picture_name(p.kind),
+            value: parts.join("  ·  "),
+            copy: false,
+        });
     }
     out
 }
 
-/// The encoder's line: `LAME3.99r (-m j -V 4 -q 3 -lowpass 20.5), delay
-/// 576, padding 924 samples`; FFmpeg's as `FFmpeg (Lavc60.3)`; the
-/// encoder or the delay and padding left out when the tag lacks them.
-fn encoder_line(
-    encoder: Option<&crate::audio::mp3gap::Encoder>,
-    gapless: Option<(u32, u32)>,
-) -> String {
-    let name = encoder.map(|e| {
-        if e.name.starts_with("Lav") {
-            format!("FFmpeg ({})", e.name)
-        } else if e.settings.is_empty() {
-            e.name.clone()
-        } else {
-            format!("{} ({})", e.name, e.settings)
+/// A line of the section "File": `copy`, a click copies the value.
+struct FileLine {
+    name: String,
+    value: String,
+    copy: bool,
+}
+
+/// The encoder the tag names, with its settings: `LAME 3.99r  ·  -m j -V
+/// 4 -q 3 -lowpass 20.5`; FFmpeg's as `FFmpeg (Lavc60.3)`.
+fn encoder_name(e: &crate::audio::mp3gap::Encoder) -> String {
+    let name = if e.name.starts_with("Lav") {
+        format!("FFmpeg ({})", e.name)
+    } else if let Some(version) = e.name.strip_prefix("LAME")
+        && version.starts_with(|c: char| c.is_ascii_digit())
+    {
+        format!("LAME {version}")
+    } else {
+        e.name.clone()
+    };
+    if e.settings.is_empty() {
+        name
+    } else {
+        format!("{name}  ·  {}", e.settings)
+    }
+}
+
+/// An MP3's encoder delay and padding: `delay 576  ·  padding 924
+/// samples`.
+fn gap_line((delay, padding): (u32, u32)) -> String {
+    tr!(
+        format!("delay {delay}  ·  padding {padding} samples"),
+        format!("задержка {delay}  ·  добивка {padding} сэмплов")
+    )
+}
+
+/// ReplayGain's gains and peaks the tag holds: `track -8.40 dB, peak
+/// 0.988  ·  album -8.10 dB`; none without a gain.
+fn gain_line(d: &Details) -> Option<String> {
+    let part = |gain: ItemKey, peak: ItemKey, en: &str, ru: &str| {
+        let gain = value(d, &[gain]).trim();
+        if gain.is_empty() {
+            return None;
         }
-    });
-    let gap = gapless.map(|(delay, padding)| {
-        tr!(
-            format!("delay {delay}, padding {padding} samples"),
-            format!("задержка {delay}, добивка {padding} сэмплов")
-        )
-    });
-    match (name, gap) {
-        (Some(name), Some(gap)) => format!("{name}, {gap}"),
-        (Some(one), None) | (None, Some(one)) => one,
-        (None, None) => String::new(),
+        let number = gain
+            .trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace())
+            .trim()
+            .parse::<f32>()
+            .ok();
+        let gain = match number {
+            Some(db) => {
+                let text = format!("{db:+.2}");
+                tr!(format!("{text} dB"), format!("{} дБ", text.replace('.', ",")))
+            }
+            None => gain.to_owned(),
+        };
+        let peak = value(d, &[peak]).trim();
+        let peak = match peak.parse::<f32>() {
+            Ok(p) => {
+                let text = format!("{p:.3}");
+                tr!(format!(", peak {text}"), format!(", пик {}", text.replace('.', ",")))
+            }
+            Err(_) if peak.is_empty() => String::new(),
+            Err(_) => tr!(format!(", peak {peak}"), format!(", пик {peak}")),
+        };
+        Some(format!("{} {gain}{peak}", tr!(en, ru)))
+    };
+    let parts: Vec<String> = [
+        part(
+            ItemKey::ReplayGainTrackGain,
+            ItemKey::ReplayGainTrackPeak,
+            "track",
+            "трек",
+        ),
+        part(
+            ItemKey::ReplayGainAlbumGain,
+            ItemKey::ReplayGainAlbumPeak,
+            "album",
+            "альбом",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!parts.is_empty()).then(|| parts.join("  ·  "))
+}
+
+/// The section "File": `width` the names' column.
+fn file_section(ui: &mut Ui, width: f32, lines: &[FileLine]) {
+    for l in lines {
+        line(ui, width, &l.name, 0.0, |ui| {
+            if l.copy {
+                copied_value(ui, &l.value);
+            } else {
+                shown_value(ui, &l.value, true);
+            }
+        });
+    }
+}
+
+/// A value a click copies; its tip says so, and that it was copied.
+fn copied_value(ui: &mut Ui, text: &str) {
+    let id = egui::Id::new("info_copied");
+    let now = ui.input(|i| i.time);
+    let hovered_before = ui.ctx().data(|d| d.get_temp::<(String, f64)>(id));
+    let copied = hovered_before.is_some_and(|(t, at)| t == text && now - at < 2.0);
+    let resp = ui.add(
+        egui::Label::new(RichText::new(text).color(palette::text()))
+            .wrap()
+            .sense(egui::Sense::click()),
+    );
+    let tip = if copied {
+        tr!("Copied", "Скопировано")
+    } else {
+        tr!("A click copies it", "Щелчок копирует")
+    };
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+    if resp.clicked() {
+        ui.ctx().copy_text(text.to_owned());
+        ui.ctx().data_mut(|d| d.insert_temp(id, (text.to_owned(), now)));
     }
 }
 
@@ -4644,43 +5340,6 @@ fn chip(ui: &mut Ui, text: &str) {
         .galley(rect.min + vec2(9.0, 4.0), galley, palette::text());
 }
 
-/// The chip that opens the spectrum: a chip in the accent, lit under the
-/// pointer; whether it was clicked.
-fn spectrum_chip(ui: &mut Ui) -> bool {
-    let text = tr!("Spectrum", "Спектр");
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        egui::FontId::proportional(12.0),
-        palette::accent(),
-    );
-    let size = galley.size() + vec2(18.0, 8.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let fill = if response.hovered() {
-        palette::hover()
-    } else {
-        palette::card_bg()
-    };
-    ui.painter().rect_filled(rect, size.y / 2.0, fill);
-    ui.painter().rect_stroke(
-        rect,
-        size.y / 2.0,
-        egui::Stroke::new(1.0, palette::accent().gamma_multiply(0.6)),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter()
-        .galley(rect.min + vec2(9.0, 4.0), galley, palette::accent());
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(crate::keymap::with_key(
-            tr!(
-                "The spectrum of the whole track in a window of its own",
-                "Спектр всего трека в отдельном окне"
-            ),
-            Cmd::Spectrum,
-        ))
-        .clicked()
-}
-
 /// The chips of the hero: the format, the length, the bit rate, the
 /// sample rate and depth, the channels, the size.
 fn chips(d: &Details) -> Vec<String> {
@@ -4921,24 +5580,95 @@ mod tests {
             name: "LAME3.99r".into(),
             settings: "-m j -V 4 -q 3 -lowpass 20.5".into(),
         };
-        assert_eq!(
-            encoder_line(Some(&lame), Some((576, 924))),
-            "LAME3.99r (-m j -V 4 -q 3 -lowpass 20.5), delay 576, padding 924 samples"
-        );
+        assert_eq!(encoder_name(&lame), "LAME 3.99r  ·  -m j -V 4 -q 3 -lowpass 20.5");
         let ffmpeg = Encoder {
             name: "Lavc60.3".into(),
             settings: String::new(),
         };
-        assert_eq!(
-            encoder_line(Some(&ffmpeg), Some((576, 576))),
-            "FFmpeg (Lavc60.3), delay 576, padding 576 samples"
-        );
+        assert_eq!(encoder_name(&ffmpeg), "FFmpeg (Lavc60.3)");
         let old = Encoder {
             name: "LAME3.85".into(),
             settings: String::new(),
         };
-        assert_eq!(encoder_line(Some(&old), None), "LAME3.85");
-        assert_eq!(encoder_line(None, Some((576, 0))), "delay 576, padding 0 samples");
+        assert_eq!(encoder_name(&old), "LAME 3.85");
+        let other = Encoder {
+            name: "LAMEX".into(),
+            settings: String::new(),
+        };
+        assert_eq!(encoder_name(&other), "LAMEX");
+        assert_eq!(gap_line((576, 0)), "delay 576  ·  padding 0 samples");
+    }
+
+    #[test]
+    fn the_tracks_place_in_the_hero() {
+        let place = |at: usize, of: usize, disc: u16, on_disc: usize, discs: bool| Place {
+            path: PathBuf::new(),
+            generation: 0,
+            paths: vec![PathBuf::new(); of],
+            at,
+            disc,
+            on_disc,
+            discs,
+        };
+        assert_eq!(position("3/10", "", None), "track 3 of 10");
+        assert_eq!(position("03", "", None), "track 3");
+        assert_eq!(position("", "", None), "");
+        // The total from the library when the tag lacks it.
+        assert_eq!(position("3", "", Some(&place(2, 11, 1, 11, false))), "track 3 of 11");
+        // No number: the place in the album's order.
+        assert_eq!(position("", "", Some(&place(4, 11, 0, 11, false))), "track 5 of 11");
+        // Several discs: the disc before it, the total of its disc.
+        assert_eq!(
+            position("3", "2/2", Some(&place(14, 24, 2, 12, true))),
+            "disc 2, track 3 of 12"
+        );
+        assert_eq!(position("3", "", Some(&place(14, 24, 2, 12, true))), "disc 2, track 3 of 12");
+        // One disc: not said; a total smaller than the number left out.
+        assert_eq!(position("3/10", "1/1", None), "track 3 of 10");
+        assert_eq!(position("12/10", "", None), "track 12");
+    }
+
+    #[test]
+    fn the_tags_under_the_hero_leave_out_what_it_says() {
+        let mut d = details_with("");
+        d.fields = vec![
+            (ItemKey::TrackNumber, "1/11".into()),
+            (ItemKey::DiscNumber, "A".into()),
+            (ItemKey::TrackTitle, "Song".into()),
+            (ItemKey::TrackArtist, "Band".into()),
+            (ItemKey::AlbumTitle, "Dreams".into()),
+            (ItemKey::Year, "2026".into()),
+            (ItemKey::Genre, "Power Metal".into()),
+            (ItemKey::AlbumArtist, "band".into()),
+            (ItemKey::Composer, "Someone".into()),
+            (ItemKey::Comment, String::new()),
+            (ItemKey::ReplayGainTrackGain, "-8.4 dB".into()),
+            (ItemKey::ReplayGainTrackPeak, "0.98765".into()),
+            (ItemKey::Publisher, "Label".into()),
+            (ItemKey::UnsyncLyrics, "La la".into()),
+        ];
+        let names: Vec<String> = read_tags(&d).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(
+            names,
+            [
+                main_name(edit::Key::Composer),
+                main_name(edit::Key::Disc),
+                field_name(ItemKey::Publisher)
+            ]
+        );
+        // Another album artist is said.
+        d.fields[7].1 = "Various Artists".into();
+        assert_eq!(read_tags(&d)[0].1, "Various Artists");
+        assert_eq!(gain_line(&d).as_deref(), Some("track -8.40 dB, peak 0.988"));
+    }
+
+    #[test]
+    fn days_gone_by() {
+        let now = 1_800_000_000;
+        assert_eq!(when(now - 60, now), "today");
+        assert_eq!(when(now + 60, now), "today");
+        assert_eq!(when(now - 5 * 86_400, now), "5 days ago");
+        assert_eq!(when(now - 40 * 86_400, now), format::date(now - 40 * 86_400));
     }
 
     /// What LRCLIB answers for a folder's files (`METALAMP_MUSIC`), with
@@ -5385,7 +6115,13 @@ mod tests {
                     ui.set_width(WIDTH);
                     let room = 1000.0;
                     let form = form.as_deref_mut();
-                    tabbed(ui, d, form, editing, &[], room, false, false, &mut Vec::new());
+                    let room = BodyRoom {
+                        room,
+                        own: false,
+                        saving: false,
+                        kept: None,
+                    };
+                    tabbed(ui, d, form, editing, &[], room, &mut Vec::new());
                 });
                 height = shown.response.rect.height();
             });
@@ -5444,7 +6180,8 @@ mod tests {
             let d = details_with(lyrics);
             let main = modal_height(&d, Tab::Main);
             let text = modal_height(&d, Tab::Lyrics);
-            assert!(main > 300.0 && main < 900.0, "{main}");
+            // The tags as text, only those the hero does not say: short.
+            assert!(main > 120.0 && main < 900.0, "{main}");
             assert!((main - text).abs() < 1.0, "{main} against {text}");
         }
     }

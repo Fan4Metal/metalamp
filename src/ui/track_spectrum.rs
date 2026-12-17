@@ -1,5 +1,5 @@
 //! The spectrum of a whole track in a window of its own, as Spek draws it
-//! (the "Spectrum" chip of the file info window): time across, the
+//! (the "Spectrum" button of the file info window): time across, the
 //! frequency up from 0 Hz to half the rate in a straight line, the level
 //! in SoX's colours from black at −120 dB through blue, purple, red and
 //! yellow to white at 0 dB, with the scales of the three around it. Worked

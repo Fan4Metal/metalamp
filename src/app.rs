@@ -3060,6 +3060,7 @@ impl eframe::App for App {
             ape: self.settings.ape,
         };
         self.file_info.set_library(&self.library);
+        self.file_info.set_stats(&self.stats);
         self.file_info.set_heard(self.player.playing_path().map(|path| {
             (
                 path.as_path(),
@@ -3074,9 +3075,19 @@ impl eframe::App for App {
             self.playlist_view.loose.forget();
             self.lyrics.again();
         }
-        // The album's tracks played or added from the track list.
-        if let Some((paths, start)) = self.file_info.play.take() {
-            self.player.play_paths(paths, start);
+        // The album's tracks played or added from the track list; a
+        // track's own Play plays it where the playlist holds it.
+        if let Some(play) = self.file_info.play.take() {
+            let held = play.paths.get(play.start).filter(|_| play.in_playlist).and_then(|path| {
+                self.player.queue.entries().iter().position(|e| e.path == *path)
+            });
+            match held {
+                Some(i) => self.player.play_index(i),
+                None => self.player.play_paths(play.paths, play.start),
+            }
+        }
+        if let Some((path, n)) = self.file_info.rate.take() {
+            self.stats.rate(std::slice::from_ref(&path), n);
         }
         if let Some(paths) = self.file_info.enqueue.take() {
             self.player.enqueue(paths);
