@@ -119,7 +119,7 @@ pub fn read(path: &Path) -> Result<Details, String> {
         .as_deref()
         .and_then(crate::covers::decode)
         .or_else(|| {
-            let found = crate::covers::in_folder(path.parent()?)?;
+            let found = crate::covers::folder_picture(path.parent()?)?;
             crate::covers::decode(&std::fs::read(found).ok()?)
         })
         .map(|picture| {

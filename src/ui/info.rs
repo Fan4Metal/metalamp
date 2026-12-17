@@ -5135,7 +5135,7 @@ const MAX_PICTURE: u64 = 64 << 20;
 enum CoverSource {
     /// The picture as it is (the tag's, or a new one's as written).
     Bytes(Arc<Vec<u8>>),
-    /// The picture of this folder (`covers::in_folder`).
+    /// The picture of this folder (`covers::folder_picture`).
     Folder(PathBuf),
 }
 
@@ -5146,7 +5146,7 @@ impl CoverSource {
         let bytes = match self {
             CoverSource::Bytes(b) => b,
             CoverSource::Folder(folder) => {
-                let path = crate::covers::in_folder(&folder)?;
+                let path = crate::covers::folder_picture(&folder)?;
                 if std::fs::metadata(&path).ok()?.len() > MAX_PICTURE {
                     return None;
                 }
@@ -5281,7 +5281,7 @@ fn cover_items(ui: &mut Ui, menu: &CoverMenu, acts: &mut Vec<Act>) {
         {
             act = Some(CoverAct::Choose);
         }
-        if let Some(found) = menu.folder.as_deref().and_then(crate::covers::in_folder) {
+        if let Some(found) = menu.folder.as_deref().and_then(crate::covers::folder_picture) {
             let name = found
                 .file_name()
                 .unwrap_or_default()

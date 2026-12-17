@@ -341,9 +341,11 @@ fn cover(job: &Job, dir: Option<&Path>) -> Option<egui::ColorImage> {
     let none = dir.map(|d| d.join(format!("{:016x}.none", job.key)));
     // A picture put into the folder (or one replaced) since the thumbnail
     // or the "none" was made: the folder is newer, and looked at again.
-    let folder_time = std::fs::metadata(&job.folder)
-        .and_then(|m| m.modified())
-        .ok();
+    // A disc's folder ("CD1"): its album's folder above it too, where
+    // the picture may be.
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let above = disc_parent(&job.folder);
+    let folder_time = modified(&job.folder).max(above.and_then(modified));
     let current = |p: &Path| {
         std::fs::metadata(p)
             .and_then(|m| m.modified())
@@ -356,7 +358,10 @@ fn cover(job: &Job, dir: Option<&Path>) -> Option<egui::ColorImage> {
     {
         return Some(color_image(&picture));
     }
-    if none.as_ref().is_some_and(|p| current(p)) {
+    // A disc's "none" made before the album's folder was looked at (or
+    // since a picture came there) is not believed.
+    let picture_above = || above.and_then(in_folder).is_some();
+    if none.as_ref().is_some_and(|p| current(p)) && !picture_above() {
         return None;
     }
     let picture = from_sources(job.tagged.as_deref(), &job.folder, job.priority);
@@ -409,7 +414,7 @@ fn from_sources(
     priority: CoverPriority,
 ) -> Option<image::DynamicImage> {
     let tag_picture = || decode(&tagged.and_then(embedded)?);
-    let folder_picture = || decode(&std::fs::read(in_folder(folder)?).ok()?);
+    let folder_picture = || decode(&std::fs::read(folder_picture(folder)?).ok()?);
     match priority {
         CoverPriority::Tags => tag_picture().or_else(folder_picture),
         CoverPriority::Folder => folder_picture().or_else(tag_picture),
@@ -589,6 +594,37 @@ pub(crate) fn in_folder(folder: &Path) -> Option<PathBuf> {
             .find(|(stem, _)| stem == name)
             .map(|(_, p)| p.clone())
     })
+}
+
+/// The picture taken as the cover of `folder`'s tracks: one named so in
+/// it, else, for a disc's folder (`CD1`, `Disc 2`), in its album's folder
+/// above it, where rippers and shops put the one picture of all the
+/// discs.
+pub(crate) fn folder_picture(folder: &Path) -> Option<PathBuf> {
+    in_folder(folder).or_else(|| in_folder(disc_parent(folder)?))
+}
+
+/// The album's folder above `folder` when `folder` is one of its discs'.
+fn disc_parent(folder: &Path) -> Option<&Path> {
+    let name = folder.file_name()?.to_string_lossy();
+    if is_disc_folder(&name) { folder.parent() } else { None }
+}
+
+/// A disc's folder by its name: `CD1`, `CD 2`, `cd-03`, `Disc 1`, `Disk2`,
+/// `Диск 1`, a title after the number (`CD1 - Live`, `Disc 2 (Bonus)`);
+/// not `CDs`, `Discography` or `CD1985`-like numbers past 99.
+fn is_disc_folder(name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    let Some(rest) = ["cd", "disc", "disk", "диск"]
+        .iter()
+        .find_map(|p| name.strip_prefix(p))
+    else {
+        return false;
+    };
+    let rest = rest.trim_start_matches([' ', '-', '_', '.', '#']);
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let after = rest[digits..].chars().next();
+    (1..=2).contains(&digits) && after.is_none_or(|c| !c.is_alphanumeric())
 }
 
 /// The front cover in the tag of `path` (else its first picture).
@@ -824,6 +860,37 @@ mod tests {
         assert_eq!(in_folder(&dir), None);
         std::fs::write(dir.join("Folder.JPG"), b"x").unwrap();
         assert_eq!(in_folder(&dir), Some(dir.join("Folder.JPG")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn disc_folders_by_name() {
+        for name in [
+            "CD1", "CD 2", "cd-03", "Disc 1", "Disk2", "DISC_1", "Диск 1", "CD1 - Live",
+            "Disc 2 (Bonus)", "CD.1",
+        ] {
+            assert!(is_disc_folder(name), "{name}");
+        }
+        for name in ["CDs", "Discography", "CD", "Disc", "CD1985", "CD1a", "Album", "1 CD"] {
+            assert!(!is_disc_folder(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_discs_picture_from_the_albums_folder_above() {
+        let dir = std::env::temp_dir().join(format!("metalamp_discs_{}", std::process::id()));
+        let cd1 = dir.join("CD1");
+        let other = dir.join("Extras");
+        std::fs::create_dir_all(&cd1).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(folder_picture(&cd1), None);
+        std::fs::write(dir.join("folder.jpg"), b"x").unwrap();
+        assert_eq!(folder_picture(&cd1), Some(dir.join("folder.jpg")));
+        // Not for a folder that is not a disc's.
+        assert_eq!(folder_picture(&other), None);
+        // The disc's own picture first.
+        std::fs::write(cd1.join("cover.png"), b"x").unwrap();
+        assert_eq!(folder_picture(&cd1), Some(cd1.join("cover.png")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
