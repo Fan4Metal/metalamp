@@ -1126,6 +1126,18 @@ impl Form {
     }
 }
 
+/// The files are one album: the library's index gives them one album and
+/// artist (`AlbumRows::common`), or their tags read do.
+fn one_album(album: Option<&AlbumRows>, form: Option<&Form>) -> bool {
+    let indexed = album.is_some_and(|a| !a.common[0].is_empty() && !a.common[1].is_empty());
+    let tagged = form.filter(|f| f.state != State::Reading).is_some_and(|f| {
+        let artist = !f.common(edit::Key::Artist).is_empty()
+            || !f.common(edit::Key::AlbumArtist).is_empty();
+        !f.common(edit::Key::Album).is_empty() && artist
+    });
+    indexed || tagged
+}
+
 impl InfoView {
     /// The window, writing with the player's `releaser`.
     pub fn new(releaser: Releaser) -> InfoView {
@@ -2160,9 +2172,12 @@ impl InfoView {
             }
             (Some(_), _) => Top::named(&wanted),
         };
-        // All the files: their cover when they are of one folder.
+        // All the files: their cover when they are of one folder or one
+        // album (an album of two discs in "CD1" and "CD2" showed none),
+        // not the first file's for a mixed selection.
         let one_folder = self.paths.windows(2).all(|w| w[0].parent() == w[1].parent());
-        let cover = cover.filter(|_| self.at.is_some() || one_folder);
+        let one_album = one_album(self.album.as_ref(), self.form.as_ref());
+        let cover = cover.filter(|_| self.at.is_some() || one_folder || one_album);
         // A new cover waiting for Save is shown in its place (a removed
         // one as none).
         let new = self
@@ -5663,9 +5678,13 @@ mod tests {
         assert_eq!(album.chips[0], "MP3 / FLAC");
         assert!(album.chips[1].starts_with("192–320 "), "{:?}", album.chips);
 
+        assert!(!one_album(Some(&album), None));
+
         let album = AlbumRows::of(&library, &paths[..2]);
         assert_eq!(album.duration_ms, Some(150_500));
         assert_eq!(album.common, ["Dreams", "Band", "2026", "Power Metal"].map(String::from));
+        // One album: its cover shown whatever folders its discs are in.
+        assert!(one_album(Some(&album), None));
         // The format, the bit rate, the sample rate, the channels, the size.
         assert_eq!(album.chips.len(), 5, "{:?}", album.chips);
         assert_eq!(album.generation, library.generation);
