@@ -3445,9 +3445,9 @@ struct Cell {
 
 /// The main fields in rows that go together, in quarters of the width:
 /// the title (a half) with the track and the disc (a quarter each); the
-/// artist and the album artist (halves); the album (three quarters) with
-/// the year; the genre and the composer (halves); the comment (the
-/// whole). A genre is often long and the numbers short: a quarter for
+/// artist and the album artist, the album and the year, the genre and
+/// the composer (halves: the right ones start where the track does, a
+/// year in the last quarter stood apart); the comment (the whole). A genre is often long and the numbers short: a quarter for
 /// the genre cut "Melodic Heavy/Symphonic Metal" while the numbers' cells
 /// stood half empty. A long value takes more lines, not cut, so a row may
 /// be taller. The numbers as "1 / 11".
@@ -3477,8 +3477,8 @@ fn main_cells(d: &Details) -> Vec<Cell> {
         cell(Key::Disc, 1),
         cell(Key::Artist, 2),
         cell(Key::AlbumArtist, 2),
-        cell(Key::Album, 3),
-        cell(Key::Year, 1),
+        cell(Key::Album, 2),
+        cell(Key::Year, 2),
         cell(Key::Genre, 2),
         cell(Key::Composer, 2),
         cell(Key::Comment, 4),
