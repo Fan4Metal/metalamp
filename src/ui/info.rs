@@ -5,8 +5,8 @@
 //! artist, the album (a link to all its tracks) with the year, the genre
 //! and the track's place, the rating and the plays, the audio properties
 //! as chips and Play, Add to playlist, Spectrum, Show in folder on top;
-//! under them the tag's fields as text, only those it has and the top does
-//! not say (the short ones two a line), the lyrics in a tab, the file's
+//! under them the tag's main fields (all of them) and its others in panels
+//! of cells, a name over each value, the lyrics in a tab, the file's
 //! folder and name, encoder, ReplayGain and pictures; the text can be
 //! selected and copied. Several files are shown one at a time (‹ ›) or all
 //! at once: as an album (the album, its artist, length and chips on top,
@@ -2138,6 +2138,7 @@ impl InfoView {
             count: self.paths.len(),
             enabled: !saving && !self.stuck(),
             held: self.held(),
+            album: self.album.as_ref().is_some_and(|a| !a.common[0].is_empty()),
         };
         let top = match (self.at, shown) {
             (None, _) => Top::all(
@@ -2920,12 +2921,15 @@ struct Nav {
     /// Why another file cannot be gone to now (`InfoView::held`), the
     /// disabled buttons' tip.
     held: Option<&'static str>,
+    /// The files are one album (the library's index says): the way back
+    /// to all of them is named so.
+    album: bool,
 }
 
 /// The top of the window: the cover, the title, the artist, the album
 /// line (the album a link to its tracks), the rating and the plays, the
 /// chips and the buttons; in the corner the cross and, for several files,
-/// "All" and the arrows. Its height.
+/// "« Album" and the arrows. Its height.
 fn hero(
     ui: &mut Ui,
     top: &Top,
@@ -3212,8 +3216,9 @@ fn track_actions(ui: &mut Ui, nav: &Nav, acts: &mut Vec<Act>) {
     });
 }
 
-/// "All N", the previous file, "3 / 12", the next one (laid out from the
-/// right).
+/// "« Album" (or "« All N" when the files are not one album; not while
+/// all of them are shown), the previous file, "3 / 12", the next one
+/// (laid out from the right).
 fn nav_buttons(ui: &mut Ui, nav: &Nav, acts: &mut Vec<Act>) {
     use crate::ui::icons::Icon;
     let n = nav.count;
@@ -3250,19 +3255,24 @@ fn nav_buttons(ui: &mut Ui, nav: &Nav, acts: &mut Vec<Act>) {
     {
         acts.push(Act::Go(previous));
     }
-    ui.add_space(4.0);
-    let all = nav.at.is_none();
-    if held(
-        ui.add(egui::Button::new(tr!(format!("All {n}"), format!("Все {n}"))).selected(all))
-            .on_hover_text(tr!(
-                "The main fields of all the files at once",
-                "Основные поля всех файлов сразу"
-            )),
-    )
-    .clicked()
-        && !all
-    {
-        acts.push(Act::Go(None));
+    // Back to all of them, from one; shown as all of them, the arrow to
+    // the first file is enough.
+    if nav.at.is_some() {
+        ui.add_space(4.0);
+        let (text, tip) = if nav.album {
+            (
+                tr!("« Album".to_owned(), "« Альбом".to_owned()),
+                tr!("All the album's tracks at once", "Все треки альбома сразу"),
+            )
+        } else {
+            (
+                tr!(format!("« All {n}"), format!("« Все {n}")),
+                tr!("All the files at once", "Все файлы сразу"),
+            )
+        };
+        if held(ui.button(text).on_hover_text(tip)).clicked() {
+            acts.push(Act::Go(None));
+        }
     }
 }
 
@@ -3397,64 +3407,123 @@ fn body_one(
     file_section(ui, width, &file);
 }
 
-/// One file's tags as text, not editing: only those it has and the hero
-/// does not say (`read_tags`), the short ones two a line; then the file.
+/// One file's tags, not editing, in panels of cells, each a name over
+/// its value: the main fields, all of them (an empty one a dash), the
+/// short ones side by side (`main_cells`); the tag's other fields it has
+/// (`other_cells`); then the file's lines.
 fn body_read(ui: &mut Ui, d: &Details) {
-    ui.add_space(8.0);
-    ui.spacing_mut().item_spacing.y = 6.0;
-    let tags = read_tags(d);
-    let file = file_lines(d);
-    let names = tags
-        .iter()
-        .map(|(n, _)| n.clone())
-        .chain(file.iter().map(|l| l.name.clone()));
-    let width = names_width(ui, names);
-    if tags.is_empty() {
-        let none = if d.tags.is_empty() {
-            tr!("The file has no tags", "Тегов в файле нет")
-        } else {
-            tr!("The tag holds nothing more", "Других полей в теге нет")
-        };
-        ui.label(RichText::new(none).color(palette::text_weak()));
+    ui.add_space(10.0);
+    if d.tags.is_empty() {
+        ui.label(RichText::new(tr!("The file has no tags", "Тегов в файле нет")).color(palette::text_weak()));
     } else {
-        tag_grid(ui, width, &tags);
+        panel(ui, |ui| cells_grid(ui, &main_cells(d)));
+        let others = other_cells(ui, d);
+        if !others.is_empty() {
+            ui.add_space(14.0);
+            heading(ui, tr!("Additional", "Дополнительно"));
+            panel(ui, |ui| cells_grid(ui, &others));
+        }
     }
+    let file = file_lines(d);
+    let width = names_width(ui, file.iter().map(|l| l.name.clone()));
     ui.add_space(14.0);
-    section(ui, tr!("File", "Файл"), |_| {});
-    file_section(ui, width, &file);
+    heading(ui, tr!("File", "Файл"));
+    panel(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        file_section(ui, width, &file);
+    });
 }
 
-/// The tag's fields shown as text under the hero: those it has, but not
-/// the title, the artist, the album, the year and the genre the hero says,
-/// nor the track and disc numbers it says (one it cannot read, as "A1",
-/// is shown), nor the lyrics (a tab) and ReplayGain (the file's lines);
-/// the album artist only when another than the hero's artist.
-fn read_tags(d: &Details) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut add = |key: edit::Key, text: &str| {
-        if !text.trim().is_empty() {
-            out.push((main_name(key), text.to_owned()));
+/// A field of `cells_grid`: its name over its value, `span` quarters of
+/// the width wide; `wrap`: a long value takes more lines, else it is cut.
+struct Cell {
+    name: String,
+    value: String,
+    span: usize,
+    wrap: bool,
+}
+
+/// The main fields in the order taggers show them: the title the whole
+/// width; the artist and the album artist, the album and the composer
+/// half of it; the year, the genre, the track and the disc a quarter; the
+/// comment the whole width, wrapped. The numbers as "1 / 11".
+fn main_cells(d: &Details) -> Vec<Cell> {
+    use edit::Key;
+    let cell = |key: Key, span: usize| {
+        let text = value(d, key.items());
+        let value = if key == Key::Track || key == Key::Disc {
+            match number_and_total(text) {
+                (0, _) => text.to_owned(),
+                (n, Some(total)) => format!("{n} / {total}"),
+                (n, None) => n.to_string(),
+            }
+        } else {
+            text.to_owned()
+        };
+        Cell {
+            name: main_name(key),
+            value,
+            span,
+            wrap: key == Key::Comment,
         }
     };
-    let album_artist = value(d, edit::Key::AlbumArtist.items());
-    if album_artist.trim().to_lowercase() != hero_artist(d).trim().to_lowercase() {
-        add(edit::Key::AlbumArtist, album_artist);
-    }
-    add(edit::Key::Composer, value(d, edit::Key::Composer.items()));
-    for key in [edit::Key::Track, edit::Key::Disc] {
-        let text = value(d, key.items());
-        if number_and_total(text).0 == 0 {
-            add(key, text);
-        }
-    }
-    add(edit::Key::Comment, value(d, edit::Key::Comment.items()));
-    out.extend(
-        d.fields
-            .iter()
-            .filter(|(k, v)| edit::is_other(*k) && !is_gain(*k) && !v.trim().is_empty())
-            .map(|(k, v)| (field_name(*k), v.clone())),
-    );
-    out
+    vec![
+        cell(Key::Title, 4),
+        cell(Key::Artist, 2),
+        cell(Key::AlbumArtist, 2),
+        cell(Key::Album, 2),
+        cell(Key::Composer, 2),
+        cell(Key::Year, 1),
+        cell(Key::Genre, 1),
+        cell(Key::Track, 1),
+        cell(Key::Disc, 1),
+        cell(Key::Comment, 4),
+    ]
+}
+
+/// The tag's other fields it has (not the lyrics, a tab, nor ReplayGain,
+/// the file's lines), each as wide as its name and value need: a quarter,
+/// a half or the whole width, wrapped.
+fn other_cells(ui: &Ui, d: &Details) -> Vec<Cell> {
+    let unit = grid_unit(ui.available_width() - 2.0 * PANEL_PAD);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let small = egui::FontId::proportional(NAME_SIZE);
+    let wide = |text: &str, font: &egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), palette::text())
+            .size()
+            .x
+    };
+    other_tags(d)
+        .map(|(k, v)| {
+            let name = field_name(k);
+            let need = wide(v, &font).max(wide(&name, &small));
+            let span = if v.contains('\n') {
+                4
+            } else if need <= unit {
+                1
+            } else if need <= 2.0 * unit + GRID_GAP {
+                2
+            } else {
+                4
+            };
+            Cell {
+                name,
+                value: v.to_owned(),
+                span,
+                wrap: span == 4,
+            }
+        })
+        .collect()
+}
+
+/// The tag's other fields it has, but not the lyrics (a tab) nor
+/// ReplayGain (the file's lines).
+fn other_tags(d: &Details) -> impl Iterator<Item = (ItemKey, &str)> {
+    d.fields
+        .iter()
+        .filter(|(k, v)| edit::is_other(*k) && !is_gain(*k) && !v.trim().is_empty())
+        .map(|(k, v)| (*k, v.as_str()))
 }
 
 /// ReplayGain's fields, which the file's lines say.
@@ -3468,44 +3537,93 @@ fn is_gain(key: ItemKey) -> bool {
     )
 }
 
-/// The room between the two columns of `tag_grid`, in points.
-const COLUMN_GAP: f32 = 24.0;
+/// The room between the cells of `cells_grid`, across and down, in
+/// points.
+const GRID_GAP: f32 = 16.0;
+/// A cell's name, in points.
+const NAME_SIZE: f32 = 12.0;
+/// A panel's margin inside, in points.
+const PANEL_PAD: f32 = 14.0;
 
-/// Names and values, `width` the names' column: two consecutive values
-/// short enough for half the width side by side, the others the whole
-/// width (wrapped).
-fn tag_grid(ui: &mut Ui, width: f32, entries: &[(String, String)]) {
-    let half = ((ui.available_width() - COLUMN_GAP) / 2.0).floor();
-    let room = half - width - 12.0;
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let short: Vec<bool> = entries
-        .iter()
-        .map(|(_, v)| {
-            !v.contains('\n')
-                && ui
-                    .painter()
-                    .layout_no_wrap(v.clone(), font.clone(), palette::text())
-                    .size()
-                    .x
-                    <= room
-        })
-        .collect();
-    let mut i = 0;
-    while i < entries.len() {
-        if short[i] && short.get(i + 1) == Some(&true) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = COLUMN_GAP;
-                for (n, v) in &entries[i..i + 2] {
-                    cell(ui, half, |ui| line(ui, width, n, 0.0, |ui| shown_value(ui, v, false)));
-                }
-            });
-            i += 2;
-        } else {
-            let (n, v) = &entries[i];
-            line(ui, width, n, 0.0, |ui| shown_value(ui, v, true));
-            i += 1;
+/// A quarter of `width`, less the gaps: the narrowest cell's width.
+fn grid_unit(width: f32) -> f32 {
+    ((width - 3.0 * GRID_GAP) / 4.0).floor()
+}
+
+/// The cells in rows of four quarters, in their order: a cell that does
+/// not fit in the row's room starts the next row.
+fn cells_grid(ui: &mut Ui, cells: &[Cell]) {
+    let unit = grid_unit(ui.available_width());
+    let mut rows: Vec<Vec<&Cell>> = Vec::new();
+    let mut used = 4;
+    for c in cells {
+        let span = c.span.clamp(1, 4);
+        if used + span > 4 {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        used += span;
+        if let Some(row) = rows.last_mut() {
+            row.push(c);
         }
     }
+    ui.spacing_mut().item_spacing.y = GRID_GAP - 4.0;
+    for row in rows {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GRID_GAP;
+            for c in row {
+                let span = c.span.clamp(1, 4) as f32;
+                let width = unit * span + GRID_GAP * (span - 1.0);
+                field_cell(ui, width, c);
+            }
+        });
+    }
+}
+
+/// A cell: its name, small and weak, over its value (a dash when empty).
+fn field_cell(ui: &mut Ui, width: f32, c: &Cell) {
+    let layout = egui::Layout::top_down(egui::Align::Min);
+    ui.allocate_ui_with_layout(vec2(width, 0.0), layout, |ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.add(
+            egui::Label::new(
+                RichText::new(&c.name)
+                    .size(NAME_SIZE)
+                    .color(palette::text_weak()),
+            )
+            .truncate(),
+        );
+        if c.value.trim().is_empty() {
+            // The line colour of `shown_value`'s dash is the panel's.
+            ui.label(RichText::new("—").color(palette::text_weak().gamma_multiply(0.6)));
+        } else {
+            shown_value(ui, &c.value, c.wrap);
+        }
+    });
+}
+
+/// A rounded panel a shade lighter than the window, the whole width.
+fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(palette::card_bg())
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(PANEL_PAD as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+/// A panel's heading: small capitals in the weak colour.
+fn heading(ui: &mut Ui, title: &str) {
+    ui.label(
+        RichText::new(title.to_uppercase())
+            .size(11.0)
+            .strong()
+            .color(palette::text_weak()),
+    );
+    ui.add_space(4.0);
 }
 
 /// A field of the section "Additional": in a text field (its place in
@@ -5629,36 +5747,33 @@ mod tests {
     }
 
     #[test]
-    fn the_tags_under_the_hero_leave_out_what_it_says() {
+    fn the_tags_in_cells() {
         let mut d = details_with("");
         d.fields = vec![
-            (ItemKey::TrackNumber, "1/11".into()),
+            (ItemKey::TrackNumber, "01/11".into()),
             (ItemKey::DiscNumber, "A".into()),
             (ItemKey::TrackTitle, "Song".into()),
-            (ItemKey::TrackArtist, "Band".into()),
-            (ItemKey::AlbumTitle, "Dreams".into()),
-            (ItemKey::Year, "2026".into()),
             (ItemKey::Genre, "Power Metal".into()),
-            (ItemKey::AlbumArtist, "band".into()),
-            (ItemKey::Composer, "Someone".into()),
-            (ItemKey::Comment, String::new()),
             (ItemKey::ReplayGainTrackGain, "-8.4 dB".into()),
             (ItemKey::ReplayGainTrackPeak, "0.98765".into()),
             (ItemKey::Publisher, "Label".into()),
             (ItemKey::UnsyncLyrics, "La la".into()),
         ];
-        let names: Vec<String> = read_tags(&d).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(
-            names,
-            [
-                main_name(edit::Key::Composer),
-                main_name(edit::Key::Disc),
-                field_name(ItemKey::Publisher)
-            ]
-        );
-        // Another album artist is said.
-        d.fields[7].1 = "Various Artists".into();
-        assert_eq!(read_tags(&d)[0].1, "Various Artists");
+        // Every main field, an empty one too; the numbers as "1 / 11",
+        // one that is not a number as written; the rows full.
+        let cells = main_cells(&d);
+        assert_eq!(cells.len(), 10);
+        let shown = |key: edit::Key| {
+            let name = main_name(key);
+            cells.iter().find(|c| c.name == name).map(|c| c.value.clone())
+        };
+        assert_eq!(shown(edit::Key::Track).as_deref(), Some("1 / 11"));
+        assert_eq!(shown(edit::Key::Disc).as_deref(), Some("A"));
+        assert_eq!(shown(edit::Key::Composer).as_deref(), Some(""));
+        assert_eq!(cells.iter().map(|c| c.span).sum::<usize>() % 4, 0);
+        // The other fields: not the lyrics nor ReplayGain.
+        let others: Vec<ItemKey> = other_tags(&d).map(|(k, _)| k).collect();
+        assert_eq!(others, [ItemKey::Publisher]);
         assert_eq!(gain_line(&d).as_deref(), Some("track -8.40 dB, peak 0.988"));
     }
 

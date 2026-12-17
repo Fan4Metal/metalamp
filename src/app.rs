@@ -2667,6 +2667,14 @@ impl eframe::App for App {
             let paths = std::env::split_paths(&paths).collect();
             self.file_info.open_all(&ctx, paths);
         }
+        // `METALAMP_INFO_FILES=<file>[;<file>…]`: the file info on them one
+        // at a time, the first shown, at start (GUI checks).
+        if let Some(paths) = std::env::var_os("METALAMP_INFO_FILES")
+            && ctx.cumulative_frame_nr() == 1
+        {
+            let paths = std::env::split_paths(&paths).collect();
+            self.file_info.open(&ctx, paths, false);
+        }
         // `METALAMP_PREPARE=<folder>`: the preparation of its album at
         // start (GUI checks).
         if let Some(folder) = std::env::var_os("METALAMP_PREPARE")
