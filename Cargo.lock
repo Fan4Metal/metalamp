@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "metalamp"
-version = "0.9.0"
+version = "0.9.1-dev"
 dependencies = [
  "ape-decoder",
  "directories",
