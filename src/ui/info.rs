@@ -3443,10 +3443,14 @@ struct Cell {
     wrap: bool,
 }
 
-/// The main fields in the order taggers show them: the title the whole
-/// width; the artist and the album artist, the album and the composer
-/// half of it; the year, the genre, the track and the disc a quarter; the
-/// comment the whole width, wrapped. The numbers as "1 / 11".
+/// The main fields in rows that go together, in quarters of the width:
+/// the title (a half) with the track and the disc (a quarter each); the
+/// artist and the album artist (halves); the album (three quarters) with
+/// the year; the genre and the composer (halves); the comment (the
+/// whole). A genre is often long and the numbers short: a quarter for
+/// the genre cut "Melodic Heavy/Symphonic Metal" while the numbers' cells
+/// stood half empty. A long value takes more lines, not cut, so a row may
+/// be taller. The numbers as "1 / 11".
 fn main_cells(d: &Details) -> Vec<Cell> {
     use edit::Key;
     let cell = |key: Key, span: usize| {
@@ -3464,19 +3468,19 @@ fn main_cells(d: &Details) -> Vec<Cell> {
             name: main_name(key),
             value,
             span,
-            wrap: key == Key::Comment,
+            wrap: true,
         }
     };
     vec![
-        cell(Key::Title, 4),
-        cell(Key::Artist, 2),
-        cell(Key::AlbumArtist, 2),
-        cell(Key::Album, 2),
-        cell(Key::Composer, 2),
-        cell(Key::Year, 1),
-        cell(Key::Genre, 1),
+        cell(Key::Title, 2),
         cell(Key::Track, 1),
         cell(Key::Disc, 1),
+        cell(Key::Artist, 2),
+        cell(Key::AlbumArtist, 2),
+        cell(Key::Album, 3),
+        cell(Key::Year, 1),
+        cell(Key::Genre, 2),
+        cell(Key::Composer, 2),
         cell(Key::Comment, 4),
     ]
 }
@@ -5770,7 +5774,14 @@ mod tests {
         assert_eq!(shown(edit::Key::Track).as_deref(), Some("1 / 11"));
         assert_eq!(shown(edit::Key::Disc).as_deref(), Some("A"));
         assert_eq!(shown(edit::Key::Composer).as_deref(), Some(""));
-        assert_eq!(cells.iter().map(|c| c.span).sum::<usize>() % 4, 0);
+        // Every row full: the spans add up to four at each row's end.
+        let mut used = 0;
+        for c in &cells {
+            used += c.span;
+            assert!(used <= 4, "{} past a row's end", c.name);
+            used %= 4;
+        }
+        assert_eq!(used, 0);
         // The other fields: not the lyrics nor ReplayGain.
         let others: Vec<ItemKey> = other_tags(&d).map(|(k, _)| k).collect();
         assert_eq!(others, [ItemKey::Publisher]);
