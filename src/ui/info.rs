@@ -183,7 +183,11 @@ pub struct InfoView {
     place: Option<Place>,
     /// The file shown: its plays and rating (`set_stats`).
     stat: Option<crate::stats::Stat>,
-    /// A rating given to the file shown: the app takes it after `show`.
+    /// All the files at once: each one's plays and rating, in `paths`'
+    /// order (`set_stats`; empty while one file is shown).
+    stats: Vec<crate::stats::Stat>,
+    /// A rating given to the file shown, or to a track of the list: the
+    /// app takes it after `show`.
     pub rate: Option<(PathBuf, u8)>,
     /// One file's body at its tallest since the window opened (or editing
     /// started or stopped): the others are as tall, so going through the
@@ -465,6 +469,8 @@ enum Act {
     Album,
     /// The file shown rated (0: no rating).
     Rate(u8),
+    /// A file of the track list rated (0: no rating).
+    RateTrack(usize, u8),
 }
 
 #[derive(Default, PartialEq)]
@@ -1557,6 +1563,14 @@ impl InfoView {
                     }
                 }
             }
+            Act::RateTrack(i, n) => {
+                if let Some(path) = self.paths.get(i) {
+                    self.rate = Some((path.clone(), n));
+                    if let Some(stat) = self.stats.get_mut(i) {
+                        stat.rating = n;
+                    }
+                }
+            }
         }
     }
 
@@ -1987,14 +2001,18 @@ impl InfoView {
         }
     }
 
-    /// The plays and the rating of the file shown (each frame, before
-    /// `show`).
+    /// The plays and the rating of the file shown, or of each file when
+    /// all of them are (each frame, before `show`).
     pub fn set_stats(&mut self, stats: &crate::stats::Stats) {
         self.stat = self
             .at
             .and_then(|i| self.paths.get(i))
             .filter(|_| self.open)
             .map(|path| stats.get(path));
+        self.stats.clear();
+        if self.open && self.at.is_none() {
+            self.stats.extend(self.paths.iter().map(|path| stats.get(path)));
+        }
     }
 
     /// Draws the window while it is open; whether files were written (the
@@ -2153,12 +2171,16 @@ impl InfoView {
             album: self.album.as_ref().is_some_and(|a| !a.common[0].is_empty()),
         };
         let top = match (self.at, shown) {
-            (None, _) => Top::all(
-                self.paths.len(),
-                self.form.as_ref(),
-                self.album.as_ref(),
-                !self.editing,
-            ),
+            (None, _) => {
+                let mut top = Top::all(
+                    self.paths.len(),
+                    self.form.as_ref(),
+                    self.album.as_ref(),
+                    !self.editing,
+                );
+                top.line = joined(&[&top.line, &album_stats(&self.stats)]);
+                top
+            }
             (Some(_), Some(Ok(d))) => {
                 // The album's place of the file read (not of the next one
                 // asked for meanwhile).
@@ -2251,6 +2273,7 @@ impl InfoView {
                         paths: &self.paths,
                         album: self.album.as_ref(),
                         heard: self.heard.as_deref(),
+                        stats: &self.stats,
                     };
                     scrolled(ui, room, |ui| {
                         ui.add_enabled_ui(!saving, |ui| body_album(ui, form, &list, acts));
@@ -3099,9 +3122,7 @@ const STAR: f32 = 18.0;
 fn rating_stars(ui: &mut Ui, rating: u8) -> Option<u8> {
     use crate::ui::icons::{self, Icon};
     let (rect, resp) = ui.allocate_exact_size(vec2(5.0 * STAR, STAR), egui::Sense::click());
-    let under = resp
-        .hover_pos()
-        .map(|p| (((p.x - rect.left()) / STAR).floor() as i32 + 1).clamp(1, 5) as u8);
+    let under = resp.hover_pos().map(|p| star_at(p.x, rect.left(), STAR));
     let shown = under.unwrap_or(rating);
     let painter = ui.painter();
     for i in 1..=5u8 {
@@ -3118,16 +3139,22 @@ fn rating_stars(ui: &mut Ui, rating: u8) -> Option<u8> {
         };
         icons::paint(painter, icon, centre, 14.0, colour, palette::panel_bg());
     }
-    let tip = match rating {
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(rating_tip(rating));
+    let clicked = under.filter(|_| resp.clicked())?;
+    Some(if clicked == rating { 0 } else { clicked })
+}
+
+/// The tip of a rating's stars.
+fn rating_tip(rating: u8) -> &'static str {
+    match rating {
         0 => tr!("No rating: a click on a star gives one", "Без оценки: щелчок по звезде ставит её"),
         _ => tr!(
             "A click on a star rates the track, on the same star again takes the rating away",
             "Щелчок по звезде ставит оценку, повторный по той же — снимает"
         ),
-    };
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
-    let clicked = under.filter(|_| resp.clicked())?;
-    Some(if clicked == rating { 0 } else { clicked })
+    }
 }
 
 /// "12 plays · last played yesterday", or "never played".
@@ -3751,6 +3778,8 @@ struct TrackList<'a> {
     paths: &'a [PathBuf],
     album: Option<&'a AlbumRows>,
     heard: Option<&'a Path>,
+    /// Each file's plays and rating, in `paths`' order.
+    stats: &'a [crate::stats::Stat],
 }
 
 /// All the files at once, not editing, as an album: the track list, then
@@ -3803,6 +3832,17 @@ fn track_list(ui: &mut Ui, list: &TrackList, acts: &mut Vec<Act>) {
                 .x
         })
         .fold(14.0, f32::max);
+    let length_width = rows
+        .iter()
+        .filter(|r| r.duration_ms > 0)
+        .map(|r| {
+            ui.painter()
+                .layout_no_wrap(format::time(u64::from(r.duration_ms)), font.clone(), palette::text_weak())
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let most_plays = list.stats.iter().map(|s| s.plays).max().unwrap_or(0);
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut disc = None;
     for (i, row) in rows.iter().enumerate() {
@@ -3831,6 +3871,9 @@ fn track_list(ui: &mut Ui, list: &TrackList, acts: &mut Vec<Act>) {
             heard: list.heard == Some(path.as_path()),
             artist: album.various,
             path,
+            stat: list.stats.get(i).copied(),
+            most_plays,
+            length_width,
         };
         track_row(ui, &line, acts);
     }
@@ -3846,6 +3889,53 @@ struct TrackLine<'a> {
     /// The artist after the title (a compilation).
     artist: bool,
     path: &'a Path,
+    /// Its plays and rating (none: not known yet).
+    stat: Option<crate::stats::Stat>,
+    /// The plays of the track played most of the list: the popularity bar
+    /// is the share of it (none for 0).
+    most_plays: u32,
+    /// The widest length of the list: the columns before it line up.
+    length_width: f32,
+}
+
+/// The width of the popularity bar, and of a star of a track's rating.
+const POPULARITY: f32 = 40.0;
+const SMALL_STAR: f32 = 14.0;
+
+/// How much of the popularity bar a track's plays fill: their share of
+/// the most played track's, a sliver at least for one play.
+fn popularity(plays: u32, most: u32) -> f32 {
+    if plays == 0 || most == 0 {
+        return 0.0;
+    }
+    (plays as f32 / most as f32).clamp(0.1, 1.0)
+}
+
+/// The star under the pointer at `x` of five stars from `left`, each
+/// `width` wide (1 to 5).
+fn star_at(x: f32, left: f32, width: f32) -> u8 {
+    (((x - left) / width).floor() as i32 + 1).clamp(1, 5) as u8
+}
+
+/// What the album's tracks were heard and rated, for the top's line:
+/// "86 plays  ·  ★ 4.2" (the mean of the tracks rated), "" for none.
+fn album_stats(stats: &[crate::stats::Stat]) -> String {
+    let plays: u64 = stats.iter().map(|s| u64::from(s.plays)).sum();
+    let rated: Vec<u8> = stats.iter().map(|s| s.rating).filter(|&r| r > 0).collect();
+    let plays = if plays == 0 {
+        String::new()
+    } else {
+        crate::i18n::count(plays, ["play", "plays"], ["прослушивание", "прослушивания", "прослушиваний"])
+    };
+    let rating = if rated.is_empty() {
+        String::new()
+    } else {
+        let mean = rated.iter().map(|&r| f32::from(r)).sum::<f32>() / rated.len() as f32;
+        let text = format!("{mean:.1}");
+        let text = text.strip_suffix(".0").unwrap_or(&text);
+        tr!(format!("★ {text}"), format!("★ {}", text.replace('.', ",")))
+    };
+    joined(&[&plays, &rating])
 }
 
 fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
@@ -3859,7 +3949,26 @@ fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
         ui.id().with(("album_track_play", line.at)),
         egui::Sense::click(),
     );
-    let hovered = resp.hovered() || play.hovered();
+    // From the right: the length, the rating (a place kept even with
+    // none, so that it can be given), the popularity bar when any of the
+    // list was played.
+    let length_left = rect.right() - 8.0 - line.length_width;
+    let stars_rect = egui::Rect::from_min_max(
+        egui::pos2(length_left - 16.0 - 5.0 * SMALL_STAR, rect.top()),
+        egui::pos2(length_left - 16.0, rect.bottom()),
+    );
+    let stars = ui.interact(
+        stars_rect,
+        ui.id().with(("album_track_stars", line.at)),
+        egui::Sense::click(),
+    );
+    let bar_right = stars_rect.left() - 14.0;
+    let columns_left = if line.most_plays > 0 {
+        bar_right - POPULARITY
+    } else {
+        stars_rect.left()
+    };
+    let hovered = resp.hovered() || play.hovered() || stars.hovered();
     let painter = ui.painter();
     if hovered {
         painter.rect_filled(rect, 6.0, palette::hover());
@@ -3899,12 +4008,50 @@ fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
         egui::FontId::proportional(13.0),
         palette::text_weak(),
     );
-    let length_width = length.size().x;
     painter.galley(
-        egui::pos2(rect.right() - 8.0 - length_width, mid - length.size().y / 2.0),
+        egui::pos2(rect.right() - 8.0 - length.size().x, mid - length.size().y / 2.0),
         length,
         palette::text_weak(),
     );
+    let stat = line.stat.unwrap_or_default();
+    if line.most_plays > 0 {
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(bar_right - POPULARITY, mid - 2.0),
+            egui::pos2(bar_right, mid + 2.0),
+        );
+        painter.rect_filled(bar, 2.0, palette::text_weak().gamma_multiply(0.25));
+        let share = popularity(stat.plays, line.most_plays);
+        if share > 0.0 {
+            let mut filled = bar;
+            filled.set_width(POPULARITY * share);
+            let colour = if line.heard {
+                palette::playing()
+            } else {
+                palette::text_weak()
+            };
+            painter.rect_filled(filled, 2.0, colour);
+        }
+    }
+    // The rating's stars; under the pointer, the empty ones too, and as
+    // many filled as a click gives.
+    let under = stars
+        .hover_pos()
+        .map(|p| star_at(p.x, stars_rect.left(), SMALL_STAR));
+    let shown = under.unwrap_or(stat.rating);
+    for i in 1..=5u8 {
+        let centre = egui::pos2(stars_rect.left() + (f32::from(i) - 0.5) * SMALL_STAR, mid);
+        if i <= shown {
+            let colour = if under.is_some() {
+                palette::accent()
+            } else {
+                palette::text_weak()
+            };
+            icons::paint(painter, Icon::StarFilled, centre, 11.0, colour, fill);
+        } else if hovered {
+            let colour = palette::text_weak().gamma_multiply(0.6);
+            icons::paint(painter, Icon::Star, centre, 11.0, colour, fill);
+        }
+    }
     let colour = if line.heard {
         palette::playing()
     } else if hovered {
@@ -3927,7 +4074,7 @@ fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
         );
     }
     job.wrap = egui::text::TextWrapping {
-        max_width: (rect.right() - 8.0 - length_width - 16.0 - title_left).max(20.0),
+        max_width: (columns_left - 16.0 - title_left).max(20.0),
         max_rows: 1,
         break_anywhere: true,
         overflow_character: Some('…'),
@@ -3939,8 +4086,9 @@ fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
         galley,
         colour,
     );
+    let plays = line.stat.map(plays_line).map(|p| format!("{p}\n")).unwrap_or_default();
     let tip = format!(
-        "{}\n{}\n\n{}",
+        "{}\n{plays}{}\n\n{}",
         line.row.title,
         line.path.display(),
         tr!("A click shows the file's details", "Щелчок — сведения о файле")
@@ -3954,8 +4102,13 @@ fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
             "Play the tracks from this one",
             "Воспроизвести треки начиная с этого"
         ));
+    let stars = stars
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(rating_tip(stat.rating));
     if play.clicked() {
         acts.push(Act::Play(line.at));
+    } else if let Some(n) = under.filter(|_| stars.clicked()) {
+        acts.push(Act::RateTrack(line.at, if n == stat.rating { 0 } else { n }));
     } else if resp.clicked() {
         acts.push(Act::Go(Some(line.at)));
     }
@@ -5814,6 +5967,30 @@ mod tests {
         assert_eq!(when(now + 60, now), "today");
         assert_eq!(when(now - 5 * 86_400, now), "5 days ago");
         assert_eq!(when(now - 40 * 86_400, now), format::date(now - 40 * 86_400));
+    }
+
+    #[test]
+    fn the_track_lists_plays_and_ratings() {
+        use crate::stats::Stat;
+        // The bar: the share of the most played, a sliver at least.
+        assert_eq!(popularity(0, 10), 0.0);
+        assert_eq!(popularity(3, 0), 0.0);
+        assert_eq!(popularity(10, 10), 1.0);
+        assert_eq!(popularity(5, 10), 0.5);
+        assert_eq!(popularity(1, 100), 0.1);
+        // The star under the pointer, the edges included.
+        assert_eq!(star_at(100.0, 100.0, 14.0), 1);
+        assert_eq!(star_at(129.0, 100.0, 14.0), 3);
+        assert_eq!(star_at(99.0, 100.0, 14.0), 1);
+        assert_eq!(star_at(200.0, 100.0, 14.0), 5);
+        // The top's line: the plays of all, the mean of those rated.
+        let stat = |plays, rating| Stat { plays, last: 0, rating };
+        assert_eq!(album_stats(&[]), "");
+        assert_eq!(album_stats(&[stat(0, 0), stat(0, 0)]), "");
+        assert_eq!(album_stats(&[stat(1, 0)]), "1 play");
+        assert_eq!(album_stats(&[stat(80, 5), stat(6, 4), stat(0, 0)]), "86 plays  ·  ★ 4.5");
+        assert_eq!(album_stats(&[stat(0, 4), stat(0, 4)]), "★ 4");
+        assert_eq!(album_stats(&[stat(0, 5), stat(0, 4), stat(0, 4)]), "★ 4.3");
     }
 
     /// What LRCLIB answers for a folder's files (`METALAMP_MUSIC`), with
