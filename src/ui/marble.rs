@@ -630,7 +630,7 @@ fn noise(x: f32, y: f32) -> f32 {
 
 /// `octaves` of noise, each twice as fine as the last, turned, and half
 /// its weight; about -1 to 1.
-fn fbm(mut x: f32, mut y: f32, octaves: usize) -> f32 {
+pub(super) fn fbm(mut x: f32, mut y: f32, octaves: usize) -> f32 {
     let (mut sum, mut weight, mut total) = (0.0, 1.0, 0.0);
     for _ in 0..octaves {
         sum += weight * noise(x, y);

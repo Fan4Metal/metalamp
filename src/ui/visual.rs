@@ -278,6 +278,12 @@ pub(crate) mod tests {
                     Some(rect.size()),
                 );
             }
+            // METALAMP_ACT=<n>: the star gate's act, from 0.
+            if let Some(act) = std::env::var("METALAMP_ACT").ok().and_then(|n| n.parse().ok())
+                && let Some(gate) = v.scene_as::<crate::ui::star_gate::StarGate>()
+            {
+                gate.play(act, None);
+            }
             let (mut feed, mut paint, mut tess) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
             let (mut vertices, frames) = (0, 100);
             for _ in 0..frames {
@@ -687,6 +693,13 @@ pub(crate) mod tests {
             v.last = Instant::now() - Duration::from_millis(20);
             let d = &side[end as usize - FETCH..end as usize];
             v.feed(visual, Some((s, Heard { rate, end })), Some(d), Some(size));
+            // METALAMP_ACT=<n>: the star gate's act, from 0.
+            if frame == 200
+                && let Some(act) = std::env::var("METALAMP_ACT").ok().and_then(|n| n.parse().ok())
+                && let Some(gate) = v.scene_as::<crate::ui::star_gate::StarGate>()
+            {
+                gate.play(act, None);
+            }
             if frame >= 250 && (frame - 250) % every == 0 {
                 frames.push(renderer.frame(rect, palette::list_bg(), |p| v.paint(p, rect)));
             }
@@ -724,6 +737,7 @@ pub(crate) mod tests {
             (2, None),
             (3, None),
             (4, None),
+            (5, None),
             (0, Some(0.3)),
             (1, Some(0.55)),
             (0, Some(0.75)),

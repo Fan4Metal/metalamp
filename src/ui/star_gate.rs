@@ -5,7 +5,8 @@
 //! apart from it over two walls in perspective, faster and longer the
 //! nearer they are: the sound's last seconds seen as a corridor. A beat
 //! sends a bright front out and turns the colours after it. The acts
-//! (`ACTS`): walls to the left and right, planes above and below, and an
+//! (`ACTS`): walls to the left and right, planes above and below, a flight
+//! over mountains the sound raises on the horizon, in false colours, and an
 //! eye, its iris the sound flying out of the pupil, that blinks and
 //! changes its colours. Between them the black monolith (1 : 4 : 9) comes
 //! up out of the middle and swallows the view, and the next act opens on a
@@ -19,6 +20,7 @@ use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Ve
 use rayon::prelude::*;
 
 use super::draw::level_at;
+use super::marble::fbm;
 use super::scene::{Beat, Scene, Sound};
 use crate::palette::{self, VisualPalette};
 use crate::settings::Visual;
@@ -32,7 +34,19 @@ const FLIGHT_S: f32 = 1.7;
 /// The longest dash of light, in lines: as many are kept past the edge, so
 /// a dash is lit to its end by what was heard at its start.
 const LONGEST: f32 = 40.0;
-const LINES: usize = (RATE * FLIGHT_S + LONGEST) as usize + 8;
+/// The lines kept: the land's flight is the longest.
+const LINES: usize = (RATE * LAND_S + LONGEST) as usize + 8;
+/// The land: what is heard rises on the horizon and comes to the viewer
+/// in `LAND_S`, from depth 1 to `LAND_NEAR`; the horizon is this far down
+/// from the middle, the eye this high over the sea.
+const LAND_S: f32 = 5.0;
+const LAND_NEAR: f32 = 0.05;
+const HORIZON: f32 = -0.12;
+const EYE_HEIGHT: f32 = 0.056;
+/// The steps a column of the land is looked through in, near to far, and
+/// the depth they begin at (a little of the land passed is kept).
+const LAND_STEPS: usize = 230;
+const LAND_FROM: f32 = 0.022;
 /// The perspective: how near the slit's depth is halved (a share of the
 /// way to the edge), for the walls and the planes, and how much what is
 /// on them spreads on its way.
@@ -84,6 +98,8 @@ enum View {
     Walls,
     /// Planes above and below a level one.
     Planes,
+    /// A flight over mountains in false colours.
+    Land,
     Eye,
 }
 
@@ -96,9 +112,10 @@ enum Cut {
     Lozenges,
 }
 
-const ACTS: [(View, Cut); 5] = [
+const ACTS: [(View, Cut); 6] = [
     (View::Walls, Cut::Dashes),
     (View::Planes, Cut::Dashes),
+    (View::Land, Cut::Dashes),
     (View::Eye, Cut::Dashes),
     (View::Walls, Cut::Lozenges),
     (View::Planes, Cut::Lozenges),
@@ -330,16 +347,33 @@ impl StarGate {
         let aspect = w as f32 / h as f32;
         let inks = Inks::new(colours, ground);
         let frame = Frame::of(self, aspect, points, h as f32);
+        let land = match frame.view {
+            View::Land => frame.land(size),
+            _ => Vec::new(),
+        };
         let mut image = ColorImage::filled(size, ground);
         image.pixels.par_chunks_mut(w).enumerate().for_each(|(j, row)| {
             let y = (j as f32 + 0.5) / h as f32 * 2.0 - 1.0;
             for (i, pixel) in row.iter_mut().enumerate() {
                 let x = ((i as f32 + 0.5) / w as f32 * 2.0 - 1.0) * aspect;
-                *pixel = frame.pixel(vec2(x, y), &inks);
+                // The land is laid down by columns.
+                let ground = land.get(i * h + j).copied().flatten();
+                *pixel = frame.pixel(vec2(x, y), ground, &inks);
             }
         });
         image
     }
+}
+
+/// The land seen at a pixel.
+#[derive(Clone, Copy, Debug)]
+struct Ground {
+    depth: f32,
+    /// Its height over the sea (0: the sea), and how it rises to the right.
+    height: f32,
+    slope: f32,
+    /// Right under a crest with something far behind it, 0-1.
+    crest: f32,
 }
 
 /// A frame of the scene as its pixels read it. Places are in half heights
@@ -374,6 +408,8 @@ impl<'a> Frame<'a> {
         let (view, cut) = ACTS[gate.act % ACTS.len()];
         let lean = match view {
             View::Walls => 0.16 * (0.4 * gate.acted).sin(),
+            // The flight's bank.
+            View::Land => 0.035 * (0.5 * gate.acted).sin(),
             _ => 0.0,
         };
         let blink = (gate.blink / BLINK_S).min(1.0);
@@ -425,7 +461,7 @@ impl<'a> Frame<'a> {
         )
     }
 
-    fn pixel(&self, p: Vec2, inks: &Inks) -> Color32 {
+    fn pixel(&self, p: Vec2, ground: Option<Ground>, inks: &Inks) -> Color32 {
         let mut light = match self.view {
             View::Walls => {
                 let q = vec2(
@@ -440,6 +476,7 @@ impl<'a> Frame<'a> {
                 let side = f32::from(u8::from(p.y > 0.0));
                 self.wall(p.y.abs(), p.x + 0.5 * side / self.columns, 1)
             }
+            View::Land => self.landscape(p, ground),
             View::Eye => self.eye(p),
         };
         light.bright *= self.presence;
@@ -449,6 +486,160 @@ impl<'a> Frame<'a> {
             c = self.monolith(p, half, t, c, inks);
         }
         c
+    }
+
+    /// How many lines ago the land at `depth` left the horizon.
+    fn land_age(depth: f32) -> f32 {
+        RATE * LAND_S * (1.0 - (depth - LAND_NEAR) / (1.0 - LAND_NEAR))
+    }
+
+    /// The land's height at `x` across and `depth`: a valley between
+    /// mountains, winding, higher where its band was louder.
+    fn height(&self, x: f32, depth: f32) -> f32 {
+        let age = Self::land_age(depth);
+        let line = (self.flown - f64::from(age)) as f32;
+        // The viewer keeps to the valley's middle.
+        let wind = |line: f32| 0.05 * (line / 130.0).sin() + 0.03 * (line / 57.0).sin();
+        // Off to the sides a step goes far across: no detail finer than
+        // it, else the crests are saws.
+        let fine = 1.0 - smooth((x.abs() / depth - 0.6) / 2.4);
+        let x = x + wind(line) - wind(self.flown as f32 - RATE * LAND_S);
+        let side = smooth((x.abs() - 0.03) / 0.16);
+        // Going under as it is passed, else the nearest slope hides all.
+        let near = smooth((depth - 0.5 * LAND_FROM) / 0.09);
+        let along = (x.abs() * 1.6).min(1.0);
+        // The level about then: a line alone is a spike.
+        let level = [-7.0, 0.0, 7.0].iter().map(|d| self.line((age + d).max(0.0), along).0).sum::<f32>() / 3.0;
+        // As far across as along: a line is this much of the depth.
+        let run = line * (1.0 - LAND_NEAR) / (RATE * LAND_S);
+        let coarse = fbm(x * 13.0, run * 13.0, 2);
+        let noise = if fine > 0.0 {
+            coarse + (fbm(x * 13.0, run * 13.0, 4) - coarse) * fine
+        } else {
+            coarse
+        };
+        let rough = 0.5 + 0.9 * noise;
+        (rough.max(0.0) * (0.018 + side * (0.035 + 0.12 * level)) * near - 0.008).max(0.0)
+    }
+
+    /// The land each pixel of a picture of `size` sees (`None`: the sky),
+    /// column by column: each looked through from near to far, what is
+    /// behind showing only over what is before it.
+    fn land(&self, size: [usize; 2]) -> Vec<Option<Ground>> {
+        let [w, h] = size;
+        let row = |y: f32| (y + 1.0) * 0.5 * h as f32;
+        let mut seen = vec![None; w * h];
+        seen.par_chunks_mut(h).enumerate().for_each(|(i, column)| {
+            let across = ((i as f32 + 0.5) / w as f32 * 2.0 - 1.0) * self.aspect;
+            let tilt = across * self.lean.y;
+            // The rows from `top` down are laid.
+            let mut top = h;
+            let look = |k: usize| {
+                let depth = LAND_FROM.powf(1.0 - k as f32 / LAND_STEPS as f32);
+                let x = across * depth;
+                let height = self.height(x, depth);
+                let slope = (self.height(x + 0.004, depth) - height) / 0.004;
+                let at = row(HORIZON + tilt + (EYE_HEIGHT - height) / depth);
+                (at, Ground { depth, height, slope, crest: 0.0 })
+            };
+            let mut before = look(0);
+            for k in 1..=LAND_STEPS {
+                let now = look(k);
+                let to = now.0.clamp(0.0, h as f32) as usize;
+                if to < top {
+                    // The land between the two steps, evenly.
+                    let gap = (before.0 - now.0).max(1e-3);
+                    for (j, pixel) in column.iter_mut().enumerate().take(top).skip(to) {
+                        let t = ((before.0 - j as f32) / gap).clamp(0.0, 1.0);
+                        let mix = |a: f32, b: f32| a + (b - a) * t;
+                        *pixel = Some(Ground {
+                            depth: mix(before.1.depth, now.1.depth),
+                            height: mix(before.1.height, now.1.height),
+                            slope: mix(before.1.slope, now.1.slope),
+                            crest: 0.0,
+                        });
+                    }
+                    top = to;
+                }
+                before = now;
+                if top == 0 {
+                    break;
+                }
+            }
+            // The crests: a pixel with the sky or land far off over it.
+            for j in 1..h {
+                let over = column[j - 1].map_or(1.6, |g: Ground| g.depth);
+                if let Some(g) = &mut column[j] {
+                    g.crest = smooth((over / g.depth - 1.12) / 0.5);
+                }
+            }
+        });
+        seen
+    }
+
+    /// The land in false colours, banded by its height as a film turned
+    /// negative in part, the sea in another colour, the sky in a third.
+    fn landscape(&self, p: Vec2, ground: Option<Ground>) -> Light {
+        let horizon = HORIZON + p.x * self.lean.y;
+        let off = (p.y - horizon).abs();
+        let open = smooth((self.open * 1.3 - off) / 0.25);
+        let glow = (-off / (0.14 + 0.2 * self.bass)).exp() * (0.45 + 0.55 * self.bass + 0.4 * self.kick);
+        let Some(g) = ground else {
+            // The sky: bands closer together towards the horizon.
+            let up = (off + 0.05).ln() * 2.6 - 0.15 * (p.x * 1.3 + 0.002 * self.flown as f32).sin();
+            let band = up.floor();
+            let within = up - band;
+            return Light {
+                level: 0.55 + 0.45 * glow.min(1.0),
+                place: self.hue + 0.45 + 0.09 * band,
+                bright: ((0.16 + 0.2 * within) * (0.7 + 0.5 * self.bass) + 0.75 * glow) * open,
+                hot: 0.75 * glow * glow,
+                black: 0.0,
+            };
+        };
+        let age = Self::land_age(g.depth);
+        let along = (p.x * g.depth).abs().min(0.62) * 1.6;
+        let (level, hue, front) = self.line(age, along);
+        // Far off, it goes into the horizon's glow.
+        let far = smooth((g.depth - 0.25) / 0.75);
+        let sweep = 0.6 * front * front;
+        if g.height <= 0.0 {
+            // The sea: glints lying across it.
+            let line = self.flown - f64::from(age);
+            let down = line / 1.8;
+            let wave = down.floor();
+            let across = f64::from(p.x * g.depth) * 110.0 + f64::from(hash(wave as i64, 3));
+            let cell = across.floor();
+            let round = |x: f64| (1.0 - (2.0 * x as f32 - 1.0).powi(2)).max(0.0);
+            let shape = round(down - wave) * round(across - cell);
+            let glint = hash(wave as i64, cell as i64);
+            let lit = smooth((glint - 0.72 + 0.35 * level) / 0.15) * shape * (1.0 - far);
+            return Light {
+                level: 0.5 + 0.5 * level,
+                place: hue + 0.55,
+                bright: (0.22 + 0.3 * level + 0.8 * lit + sweep + 0.6 * far * glow) * open,
+                hot: 0.4 * lit + 0.6 * sweep + 0.4 * far * glow,
+                black: 0.0,
+            };
+        }
+        let bands = g.height * 52.0;
+        let band = bands.floor();
+        let within = bands - band;
+        // Bright, dark and bright again within a band, as solarised.
+        let turned = (2.0 * within - 1.0).abs();
+        let sun = (0.65 + 0.35 * (g.slope * 1.6)).clamp(0.2, 1.25);
+        let tone = hash(band as i64, 6);
+        Light {
+            level: 0.45 + 0.55 * level.max(turned * 0.6),
+            place: hue + 0.11 * band.min(9.0) + 0.06 * tone,
+            bright: ((0.2 + 0.75 * turned) * sun * (0.55 + 0.6 * level) * (1.0 - 0.45 * far)
+                + 0.7 * g.crest * (1.0 - 0.5 * far)
+                + sweep
+                + 0.45 * far * glow)
+                * open,
+            hot: 0.55 * g.crest + 0.6 * sweep + 0.3 * far * glow,
+            black: 0.0,
+        }
     }
 
     /// The light on a wall `a` of the way from the slit to the edge, `b`
@@ -879,6 +1070,33 @@ mod tests {
             g.feed(Some(&LOUD), true, 0.02);
         }
         assert!(g.slab.is_some());
+    }
+
+    #[test]
+    fn the_land_rises_with_the_sound_and_comes_nearer() {
+        let highest = |g: &StarGate| {
+            let frame = Frame::of(g, 6.4, 118.0, 118.0);
+            let heights = (0..60).map(|k| frame.height(k as f32 * 0.01 - 0.3, 0.5));
+            heights.fold(0.0, f32::max)
+        };
+        // Loud long enough to reach the land halfway here, and silence.
+        let loud = played(LAND_S);
+        let mut quiet = StarGate::new();
+        for _ in 0..(LAND_S * 50.0) as usize {
+            quiet.feed(Some(&[0.0; BANDS]), true, 0.02);
+        }
+        assert!(highest(&loud) > 1.5 * highest(&quiet), "{} {}", highest(&loud), highest(&quiet));
+        // The sky over the horizon, land at the bottom, the nearer the lower.
+        let mut g = loud;
+        g.play(2, None);
+        let (w, h) = (160, 60);
+        let land = Frame::of(&g, 6.4, 118.0, h as f32).land([w, h]);
+        assert!((0..w).any(|i| land[i * h].is_none()));
+        for column in land.chunks(h) {
+            assert!(column[h - 1].is_some());
+            let depths: Vec<f32> = column.iter().flatten().map(|g| g.depth).collect();
+            assert!(depths.windows(2).all(|d| d[1] <= d[0] + 1e-4));
+        }
     }
 
     #[test]
