@@ -649,10 +649,13 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffffff],
             by_level: false,
         },
-        // A vibrating plate, from copper at the ends to gold in the centre.
+        // Sand from copper at the ends to gold in the centre, on a plate
+        // that glows violet and teal where it swings (the lowest levels).
         Visual::Sand => Scheme {
             rows: &[
-                (0.0, &[0x692416, 0x754508, 0x692416]),
+                (0.0, &[0x4a1a6e, 0x2a2a8c, 0x4a1a6e]),
+                (0.24, &[0x7a1a52, 0x0a6a78, 0x7a1a52]),
+                (0.45, &[0x9a4424, 0xa5701c, 0x9a4424]),
                 (1.0, &[0xff854e, 0xffdc84, 0xff854e]),
             ],
             peak: &[0xffecd4, 0xfff9df, 0xffecd4],

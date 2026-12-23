@@ -223,10 +223,39 @@ pub(crate) mod tests {
             let (figure, since_kick) = v.scene_as::<Sand>().unwrap().figure();
             if figure != last {
                 let t = end as f32 / rate as f32;
-                println!("{t:6.2} s  {:2}  kick {since_kick:.2} s before", notes::NAMES[figure]);
+                let loud = v.scene_as::<Sand>().unwrap().loud();
+                println!("{t:6.2} s  {:2}  kick {since_kick:.2} s before, loudness {loud:.2}", notes::NAMES[figure]);
                 last = figure;
             }
         }
+    }
+
+    /// Sound sand's twelve figures fed a steady tone, drawn by hand into a
+    /// PNG sheet: `METALAMP_FRAMES=<file.png> cargo test sand_sheet --
+    /// --ignored` (`METALAMP_ACT=<0..2>`: how fine they are, 1 by default).
+    #[test]
+    #[ignore]
+    fn sand_sheet() {
+        let out = std::env::var("METALAMP_FRAMES").expect("METALAMP_FRAMES=<file.png>");
+        let fine = std::env::var("METALAMP_ACT").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
+        let size = Vec2::new(760.0, 118.0);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
+        let mut renderer = crate::ui::raster::Renderer::new(1.3);
+        let mut frames = Vec::new();
+        for figure in 0..12 {
+            let mut v = Visualizer::new();
+            for frame in 0..60 {
+                let end = FETCH + 960 * frame;
+                let s = sine(220.0, 48_000, FETCH, end - FETCH);
+                v.last = Instant::now() - std::time::Duration::from_millis(20);
+                v.feed(Visual::Sand, Some((&s, Heard { rate: 48_000, end: end as u64 })), None, Some(size));
+                if frame == 5 {
+                    v.scene_as::<Sand>().unwrap().show(figure, fine);
+                }
+            }
+            frames.push(renderer.frame(rect, palette::list_bg(), |p| v.paint(p, rect)));
+        }
+        crate::ui::raster::save(&out, &frames, renderer.pixels(size));
     }
 
     fn sine(f: f32, rate: u32, n: usize, offset: usize) -> Vec<f32> {
