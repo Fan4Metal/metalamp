@@ -241,6 +241,7 @@ pub fn scene_for(visual: Visual) -> Box<dyn Scene> {
     use crate::ui::*;
     match visual {
         Visual::Aurora => Box::new(aurora::Aurora::new()),
+        Visual::Battle => Box::new(battle::Battle::new()),
         Visual::Chroma => Box::new(chroma::Chroma::default()),
         Visual::Cloth => Box::new(cloth::Cloth::new()),
         Visual::Fire => Box::new(fire::Fire::new()),

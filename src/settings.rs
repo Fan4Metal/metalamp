@@ -874,6 +874,9 @@ visuals! {
     /// A flight through the stars, streaking as it speeds up with the
     /// music, a jump on the strong beats.
     Hyperspace,
+    /// A dogfight from a cockpit: bolts out of the depth as notes start,
+    /// a fighter blown up on the beats, the shield struck by strong ones.
+    Battle,
     /// Bolts from a core in the middle, striking on the beats (the radial
     /// spectrum's place, which it takes in older settings).
     #[serde(alias = "radial")]
@@ -938,6 +941,7 @@ impl Visual {
             Visual::Spectrogram => tr!("Spectrogram", "Спектрограмма"),
             Visual::Synthwave => tr!("Synthwave", "Синтвейв"),
             Visual::Hyperspace => tr!("Hyperspace", "Гиперпространство"),
+            Visual::Battle => tr!("Space battle", "Звёздный бой"),
             Visual::Lightning => tr!("Lightning", "Молнии"),
             Visual::Vortex => tr!("Vortex", "Вихрь"),
             Visual::Fire => tr!("Fire", "Огонь"),

@@ -543,6 +543,16 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xe4f0ff, 0xf0fcff, 0xf0e8ff],
             by_level: false,
         },
+        // Space battle: the bolts' colours, red for the bass, orange, green,
+        // blue, violet for the treble.
+        Visual::Battle => Scheme {
+            rows: &[
+                (0.0, &[0x5a0808, 0x5a2a06, 0x0a4a14, 0x0a285a, 0x380a5a]),
+                (1.0, &[0xff2a2a, 0xff9a2a, 0x3dff4a, 0x2f8cff, 0xc04dff]),
+            ],
+            peak: &[0xffe4e0, 0xfff0dc, 0xe4ffe4, 0xe0eeff, 0xf4e4ff],
+            by_level: false,
+        },
         // An electric arc: cyan at the ends, violet at the core.
         Visual::Lightning => Scheme {
             rows: &[
