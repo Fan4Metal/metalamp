@@ -278,6 +278,12 @@ pub(crate) mod tests {
                     Some(rect.size()),
                 );
             }
+            // METALAMP_ACT=1: the hyperspace's tunnel.
+            if std::env::var("METALAMP_ACT").is_ok_and(|n| n == "1")
+                && let Some(h) = v.scene_as::<crate::ui::hyperspace::Hyperspace>()
+            {
+                h.jump();
+            }
             // METALAMP_ACT=<n>: the star gate's act, from 0.
             if let Some(act) = std::env::var("METALAMP_ACT").ok().and_then(|n| n.parse().ok())
                 && let Some(gate) = v.scene_as::<crate::ui::star_gate::StarGate>()

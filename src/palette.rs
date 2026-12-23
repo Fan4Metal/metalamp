@@ -533,14 +533,15 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xfff2c8],
             by_level: false,
         },
-        // Hyperspace: azure at the bottom (the bass), ice to the sides,
-        // lilac at the top (the treble), the heads white-blue.
+        // Hyperspace: blue at the bottom (the bass), cyan to the sides,
+        // violet and rose at the top (the treble), the heads white (paler
+        // before, azure, ice and lilac, and near to grey).
         Visual::Hyperspace => Scheme {
             rows: &[
-                (0.0, &[0x0a2050, 0x0e3450, 0x2a1858]),
-                (1.0, &[0x4a9cff, 0x9ae6ff, 0xb89cff]),
+                (0.0, &[0x081a58, 0x083a5c, 0x26145e, 0x4a1048]),
+                (1.0, &[0x3a7dff, 0x4fdcff, 0x9a7cff, 0xff7ad2]),
             ],
-            peak: &[0xe4f0ff, 0xf0fcff, 0xf0e8ff],
+            peak: &[0xe4f0ff, 0xf0fcff, 0xf0e8ff, 0xffeaf8],
             by_level: false,
         },
         // Space battle: the bolts' colours, red for the bass, orange, green,
