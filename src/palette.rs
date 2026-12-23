@@ -674,8 +674,8 @@ fn scheme(visual: Visual) -> Scheme {
         // white treble.
         Visual::Waveform => Scheme {
             rows: &[
-                (0.0, &[0x10265e, 0x5a3008, 0x3c4a56]),
-                (1.0, &[0x3d7bff, 0xffa53a, 0xeef7ff]),
+                (0.0, &[0x141c6e, 0x5e1230, 0x1c5a66]),
+                (1.0, &[0x3a5cff, 0xff5a5f, 0x9af4ff]),
             ],
             peak: &[0xdce8ff, 0xfff0d6, 0xffffff],
             by_level: false,

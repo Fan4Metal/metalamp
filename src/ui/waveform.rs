@@ -1,23 +1,25 @@
-//! The waveform (`Visual::Waveform`) as DJ software draws a track (the
-//! user found the plain one dull): the sound rolling in from the right in
-//! columns of `COLUMN_S`, mirrored about the middle line, in three layers
-//! of their own colours, the bass at the back, the middle and the treble
-//! in front, each as high as its band's peak in the column (the bands
-//! split by two-pole filters as the samples come), over a faint outline of
-//! the whole sound's peak. The column a beat is heard in (the analysis's
-//! beat, `Pulse::struck`: the flux's kick) lights up, the light fading
-//! over the columns after it; the oldest columns fade
-//! out on the left, and the newest moves in smoothly as its frames come.
-//! Scaled to the loudest column in sight (at most `GAIN` times), so a
-//! quiet track fills the display too. Paused, it stands; stopped, silence
-//! rolls in until it is empty.
+//! The waveform (`Visual::Waveform`): the sound rolling in from the right
+//! in columns of `COLUMN_S` as a body of light turned about the middle
+//! line, in three layers of their own colours, the bass outside, the
+//! middle and the treble within, each as wide as its band's peak in the
+//! column (the bands split by two-pole filters as the samples come), in a
+//! faint haze of the whole sound's peak. Threads of light wind along each
+//! layer, those in front bright and those behind dim, so the body is seen
+//! to turn, faster the louder. A beat (the analysis's, `Pulse::struck`)
+//! lights its column up and leaves a ring about the body, which widens as
+//! it rolls away; the body narrows into the distance on the left and
+//! fades. Scaled to the loudest column in sight (at most `GAIN` times), so
+//! a quiet track fills the display too. Paused, it stands; stopped,
+//! silence rolls in until it is empty.
 
 use std::collections::VecDeque;
 
-use egui::{Color32, Mesh, Painter, Rect, Stroke, pos2};
+use std::f32::consts::TAU;
+
+use egui::{Color32, Mesh, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 
 use crate::palette;
-use super::draw::columns;
+use super::draw::{columns, ellipse, glow, ribbon, smoothed};
 use super::scene::{Scene, Sound};
 use crate::settings::Visual;
 
@@ -39,8 +41,25 @@ const FILL: f32 = 0.92;
 const GAIN: f32 = 3.0;
 const BAND_FILL: [f32; 3] = [0.92, 0.7, 0.45];
 const BAND_GAIN: f32 = 8.0;
-/// The share of the width on the left over which the oldest columns fade.
-const FADE: f32 = 0.22;
+/// The scale follows the loudest in sight in about this long.
+const GAIN_S: f32 = 0.5;
+/// The share of the width on the left over which the oldest columns fade,
+/// and how wide the body is at the left end, narrowing over `FAR` of the
+/// display.
+const FADE: f32 = 0.2;
+const NARROW: f32 = 0.45;
+const FAR: f32 = 0.75;
+/// Each layer's threads, how far they wind in a column (radians, the
+/// middle's the other way) and how fast they turn beside the body.
+const THREADS: [usize; 3] = [7, 6, 4];
+const WIND: [f32; 3] = [0.07, -0.1, 0.14];
+const TURN: [f32; 3] = [1.0, -1.35, 1.9];
+/// The body's turn, in radians a second, in silence and more at full
+/// level.
+const SPIN: f32 = 0.5;
+const SPIN_LOUD: f32 = 1.6;
+/// A beat's ring widens for this many columns and is gone.
+const RING_COLUMNS: f32 = 55.0;
 /// A kick's light fades by `KICK_FADE` a column and mixes the colours
 /// this far to the peaks'.
 const KICK_FADE: f32 = 0.7;
@@ -54,6 +73,13 @@ pub struct Column {
     pub rms: f32,
     pub bands: [f32; 3],
     pub kick: f32,
+}
+
+impl Column {
+    /// The whole sound's peak (0), the bands' (1 to 3).
+    fn layer(&self, k: usize) -> f32 {
+        if k == 0 { self.peak } else { self.bands[k - 1] }
+    }
 }
 
 #[derive(Default)]
@@ -70,6 +96,13 @@ pub struct Waveform {
     /// The share of the next column gathered (or of silence owed).
     part: f32,
     idle: f32,
+    /// The columns ever closed: a thread's place on the body goes by them,
+    /// so it rolls with the sound.
+    closed: u32,
+    /// How far the body has turned, and the scales of the whole and of the
+    /// bands (0: not known yet).
+    turn: f32,
+    gains: [f32; 4],
 }
 
 impl Waveform {
@@ -120,6 +153,7 @@ impl Waveform {
                     }
                 }
                 self.part = self.frames as f32 / per as f32;
+                self.settle(new.len() as f32 / rate as f32);
                 if let Some((strength, before)) = beat {
                     self.strike(strength, (before * rate as f32) as usize, per);
                 }
@@ -139,6 +173,7 @@ impl Waveform {
                 while self.idle >= 1.0 {
                     self.idle -= 1.0;
                     self.columns.push_back(Column::default());
+                    self.closed = self.closed.wrapping_add(1);
                 }
                 self.part = self.idle;
             }
@@ -173,7 +208,25 @@ impl Waveform {
             *b = b.min(1.0);
         }
         self.columns.push_back(c);
+        self.closed = self.closed.wrapping_add(1);
         self.frames = 0;
+    }
+
+    /// Turns the body and moves the scales on by `dt` seconds heard.
+    fn settle(&mut self, dt: f32) {
+        let loud = self.columns.back().map_or(0.0, |c| (c.rms * 3.0).min(1.0));
+        self.turn = (self.turn + (SPIN + SPIN_LOUD * loud) * dt).rem_euclid(TAU * 20.0);
+        for (k, gain) in self.gains.iter_mut().enumerate() {
+            let most = self.columns.iter().map(|c| c.layer(k)).fold(0.0, f32::max);
+            let (fill, highest) = if k == 0 { (FILL, GAIN) } else { (BAND_FILL[k - 1], BAND_GAIN) };
+            let wanted = if most > 0.0 { (fill / most).min(highest) } else { 1.0 };
+            // Down at once: nothing is cut off at the display's edge.
+            *gain = if *gain == 0.0 || wanted < *gain {
+                wanted
+            } else {
+                *gain + (wanted - *gain) * (1.0 - (-dt / GAIN_S).exp())
+            };
+        }
     }
 
     pub fn active(&self) -> bool {
@@ -184,106 +237,163 @@ impl Waveform {
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let cy = rect.center().y;
         let half = rect.height() / 2.0 - 1.0;
-        painter.hline(rect.x_range(), cy, Stroke::new(1.0, palette::line()));
         let n = self.columns.len();
-        if n == 0 {
+        if n == 0 || half < 1.0 {
+            painter.hline(rect.x_range(), cy, Stroke::new(1.0, palette::line()));
             return;
         }
         let colours = palette::visual_for(Visual::Waveform);
-        let most = self.columns.iter().map(|c| c.peak).fold(0.0, f32::max);
-        let gain = if most > 0.0 {
-            (FILL / most).min(GAIN)
-        } else {
-            1.0
-        };
-        let gains: [f32; 3] = std::array::from_fn(|b| {
-            let most = self.columns.iter().map(|c| c.bands[b]).fold(0.0, f32::max);
-            if most > 0.0 {
-                (BAND_FILL[b] / most).min(BAND_GAIN)
-            } else {
-                1.0
-            }
-        });
+        let dark = colours.is_dark();
         let shift = self.part * PITCH;
         let x_of = |i: usize| rect.right() - shift - PITCH * (n - 1 - i) as f32;
-        let fade = |x: f32| ((x - rect.left()) / (rect.width() * FADE)).clamp(0.0, 1.0);
+        // The columns in sight.
+        let from = (0..n).find(|&i| x_of(i) >= rect.left() - PITCH).unwrap_or(n - 1);
+        let xs: Vec<f32> = (from..n).map(x_of).collect();
+        let across = |x: f32| (x - rect.left()) / rect.width();
+        let fade: Vec<f32> = xs.iter().map(|&x| (across(x) / FADE).clamp(0.0, 1.0)).collect();
+        let near: Vec<f32> = xs
+            .iter()
+            .map(|&x| {
+                let t = (across(x) / FAR).clamp(0.0, 1.0);
+                NARROW + (1.0 - NARROW) * t * (2.0 - t)
+            })
+            .collect();
         // A kick's light, fading over the columns after it.
         let mut light = 0.0f32;
         let lights: Vec<f32> = self
             .columns
-            .iter()
+            .range(from..)
             .map(|c| {
                 light = (light * KICK_FADE).max(c.kick);
                 light
             })
             .collect();
-        // The layers from the back: the whole sound's outline, the bass,
-        // the middle, the treble.
+        let mut mesh = Mesh::default();
+        // From the back: the whole sound's haze, the bass, the middle, the
+        // treble.
         for layer in 0..4 {
-            let place = [0.5, 0.0, 0.5, 1.0][layer];
-            let mut mesh = Mesh::default();
-            let mut first = true;
-            for (i, c) in self.columns.iter().enumerate() {
-                let x = x_of(i);
-                if x < rect.left() - PITCH {
-                    continue;
-                }
-                let level = match layer {
-                    0 => c.peak * gain,
-                    k => c.bands[k - 1] * gains[k - 1],
-                };
-                let level = level.min(1.0);
-                let h = (level * half).max(0.5);
-                let (mut edge, mut middle) = if layer == 0 {
-                    // A faint haze of the bass's colour.
-                    let c = colours.at(0.5, 0.0).gamma_multiply(0.3);
-                    (c, c)
-                } else if colours.by_level() {
-                    let c = colours.at(level, place);
-                    (c, c.lerp_to_gamma(colours.peak(place), 0.25))
-                } else {
-                    (colours.at(0.45, place), colours.at(1.0, place))
-                };
-                if layer > 0 && lights[i] > 0.0 {
-                    let to = colours.peak(place);
-                    edge = edge.lerp_to_gamma(to, lights[i] * KICK_LIGHT * 0.6);
-                    middle = middle.lerp_to_gamma(to, lights[i] * KICK_LIGHT);
-                }
-                let alpha = fade(x);
-                let (edge, middle) = (edge.gamma_multiply(alpha), middle.gamma_multiply(alpha));
-                let base = mesh.vertices.len() as u32;
-                mesh.colored_vertex(pos2(x, cy - h), edge);
-                mesh.colored_vertex(pos2(x, cy), middle);
-                mesh.colored_vertex(pos2(x, cy + h), edge);
-                if !first {
-                    let p = base - 3;
-                    mesh.add_triangle(p, p + 1, base);
-                    mesh.add_triangle(p + 1, base + 1, base);
-                    mesh.add_triangle(p + 1, p + 2, base + 1);
-                    mesh.add_triangle(p + 2, base + 2, base + 1);
-                }
-                first = false;
+            let place = [0.0, 0.0, 0.5, 1.0][layer];
+            // Each column's level, rounded off by its neighbours but for
+            // the attacks, and its half height.
+            let raw: Vec<f32> = self
+                .columns
+                .range(from..)
+                .map(|c| (c.layer(layer) * self.gains[layer]).min(1.0))
+                .collect();
+            let levels: Vec<f32> =
+                smoothed(&raw).iter().zip(&raw).map(|(s, r)| s.max(0.72 * r)).collect();
+            let high: Vec<f32> =
+                levels.iter().zip(&near).map(|(l, near)| (l * half * near).max(0.4)).collect();
+            let colour = |k: usize| {
+                let c = colours.at(if colours.by_level() { levels[k] } else { 0.95 }, place);
+                c.lerp_to_gamma(colours.peak(place), lights[k] * KICK_LIGHT)
+            };
+            // The body: clear along the middle, denser towards its rim.
+            let (rim, core) = if layer == 0 { (0.16, 0.02) } else { (0.28, 0.03) };
+            let base = mesh.vertices.len() as u32;
+            for (k, &x) in xs.iter().enumerate() {
+                let c = colour(k);
+                let more = 1.0 + 1.2 * lights[k];
+                let edge = glow(c, rim * fade[k] * more, dark);
+                mesh.colored_vertex(pos2(x, cy - high[k]), edge);
+                mesh.colored_vertex(pos2(x, cy), glow(c, core * fade[k] * more, dark));
+                mesh.colored_vertex(pos2(x, cy + high[k]), edge);
             }
-            painter.add(mesh);
+            for k in 0..xs.len() as u32 - 1 {
+                let (a, b) = (base + 3 * k, base + 3 * k + 3);
+                for v in 0..2 {
+                    mesh.add_triangle(a + v, a + v + 1, b + v + 1);
+                    mesh.add_triangle(a + v, b + v + 1, b + v);
+                }
+            }
+            if layer == 0 {
+                continue;
+            }
+            // Lines crowded into a narrow body would burn it white.
+            let threads = THREADS[layer - 1];
+            let thin = (half / 40.0).clamp(0.6, 1.0);
+            let room: Vec<f32> =
+                high.iter().map(|h| (h / (1.6 * threads as f32)).clamp(0.12, 1.0)).collect();
+            // The rim: a line of light about its outline.
+            for side in [-1.0, 1.0] {
+                let line: Vec<Pos2> =
+                    xs.iter().zip(&high).map(|(&x, h)| pos2(x, cy + side * h)).collect();
+                ribbon(
+                    &mut mesh,
+                    &line,
+                    |_| 1.3 * thin,
+                    |k, _| glow(colour(k), 0.75 * thin * room[k].sqrt() * fade[k], dark),
+                    true,
+                );
+            }
+            // The threads wound about it.
+            let b = layer - 1;
+            let first = self.closed.wrapping_sub((n - from) as u32);
+            for j in 0..threads {
+                let start = TAU * j as f32 / threads as f32 + self.turn * TURN[b];
+                let angle = |k: usize| {
+                    // Within a turn: the count has no end.
+                    let wound = (f64::from(first.wrapping_add(k as u32)) * f64::from(WIND[b]))
+                        .rem_euclid(std::f64::consts::TAU);
+                    start + wound as f32
+                };
+                let (line, front): (Vec<Pos2>, Vec<f32>) = xs
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &x)| {
+                        let (sin, cos) = angle(k).sin_cos();
+                        (pos2(x, cy + high[k] * sin), 0.5 + 0.5 * cos)
+                    })
+                    .unzip();
+                ribbon(
+                    &mut mesh,
+                    &line,
+                    |k| (0.7 + 0.7 * front[k]) * thin,
+                    |k, _| {
+                        let c = colour(k).lerp_to_gamma(colours.peak(place), 0.35 * front[k]);
+                        glow(c, (0.1 + 0.6 * front[k] * front[k]) * room[k] * fade[k], dark)
+                    },
+                    true,
+                );
+            }
         }
-        // The newest column's edge: a soft light where the sound comes in.
+        // The beats' rings about the body, widening as they roll away.
+        for (k, c) in self.columns.range(from..).enumerate().filter(|(_, c)| c.kick > 0.0) {
+            let age = (xs.len() - 1 - k) as f32 + self.part;
+            let left = 1.0 - age / RING_COLUMNS;
+            if left <= 0.0 {
+                continue;
+            }
+            let wide = (c.peak * self.gains[0]).clamp(0.35, 1.0) * half * near[k];
+            let radii = vec2(3.0 + 0.5 * half * (1.0 - left), wide * (1.2 - 0.3 * left));
+            let ink = colours.peak(0.0).lerp_to_gamma(colours.at(1.0, 0.0), 1.0 - left);
+            let at = pos2(xs[k], cy);
+            hoop(&mut mesh, at, radii, 2.4, glow(ink, 1.3 * c.kick * left, dark));
+            let halo = glow(colours.at(1.0, 0.0), 0.45 * c.kick * left.powi(4), dark);
+            ellipse(&mut mesh, at, vec2(half * 0.55, half), halo);
+        }
+        // Where the sound comes in: a light as wide as it is loud.
         if let Some(c) = self.columns.back() {
-            let x = x_of(n - 1);
-            let h = ((c.peak * gain).min(1.0) * half).max(2.0);
-            let colour = colours.peak(0.5);
-            let mut mesh = Mesh::default();
-            let glow = Rect::from_min_max(pos2(x - 10.0, cy - h), pos2(x, cy + h));
-            let i = mesh.vertices.len() as u32;
-            mesh.colored_vertex(glow.left_top(), Color32::TRANSPARENT);
-            mesh.colored_vertex(glow.right_top(), colour.gamma_multiply(0.35));
-            mesh.colored_vertex(glow.right_bottom(), colour.gamma_multiply(0.35));
-            mesh.colored_vertex(glow.left_bottom(), Color32::TRANSPARENT);
-            mesh.add_triangle(i, i + 1, i + 2);
-            mesh.add_triangle(i, i + 2, i + 3);
-            painter.add(mesh);
-            painter.vline(x, glow.y_range(), Stroke::new(1.0, colour.gamma_multiply(0.8)));
+            let level = (c.peak * self.gains[0]).min(1.0);
+            let at = pos2(rect.right(), cy);
+            let ink = colours.at(1.0, 0.0).lerp_to_gamma(colours.peak(0.0), 0.5);
+            ellipse(&mut mesh, at, vec2(half * 0.4, level * half).max(Vec2::splat(1.0)), glow(ink, 0.7 * level, dark));
         }
+        painter.add(mesh);
     }
+}
+
+/// A hoop seen aslant: an ellipse's outline, `half` its light's width
+/// either side, the near side of it brighter than the far.
+fn hoop(mesh: &mut Mesh, centre: Pos2, radii: Vec2, half: f32, colour: Color32) {
+    const SIDES: usize = 36;
+    let points: Vec<Pos2> = (0..=SIDES)
+        .map(|i| centre + Vec2::angled(TAU * i as f32 / SIDES as f32) * radii)
+        .collect();
+    let ink = |_: usize, p: Pos2| {
+        colour.gamma_multiply(if p.x < centre.x { 1.0 } else { 0.45 })
+    };
+    ribbon(mesh, &points, |_| half, ink, true);
 }
 
 impl Scene for Waveform {
