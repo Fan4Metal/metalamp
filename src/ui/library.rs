@@ -2358,11 +2358,7 @@ fn tracks_pane(
         &mut |row, col| {
             let t = &library.tracks[view.tracks[row] as usize];
             match col {
-                0 => match (t.disc, t.track) {
-                    (_, 0) => String::new(),
-                    (d, n) if d > 1 => format!("{d}-{n:02}"),
-                    (_, n) => n.to_string(),
-                },
+                0 => library.track_number(view.tracks[row]),
                 1 => t.title.clone(),
                 2 => format::time(u64::from(t.duration_ms)),
                 3 => shown_name(&t.album, unknown_album()),

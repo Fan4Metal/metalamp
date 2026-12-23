@@ -78,7 +78,7 @@ On the first start the window offers to add a music folder: `Ctrl+Shift+O`, or *
 <details>
 <summary>How albums are grouped and sorted</summary>
 
-Albums are grouped by album artist (else artist) and album title, whatever the years of their tracks. When no track of a folder's album has an album artist, the artist does not split it: a compilation (at least three tracks by at least three artists, none with more than half of them) is filed under **Various Artists**, and an artist's album with guests ("A", "A feat. B", "A & C") under that artist; an album's year is the earliest of them. Editions of one album in folders of their own with different years (a Greatest Hits of 1990 and of 2005) are separate albums; the discs of one album in folders of their own stay one. Artists are sorted by name with numbers in their order, each artist's albums by year.
+Albums are grouped by album artist (else artist) and album title, whatever the years of their tracks. When no track of a folder's album has an album artist, the artist does not split it: a compilation (at least three tracks by at least three artists, none with more than half of them) is filed under **Various Artists**, and an artist's album with guests ("A", "A feat. B", "A & C") under that artist; an album's year is the earliest of them. Editions of one album in folders of their own with different years (a Greatest Hits of 1990 and of 2005) are separate albums; the discs of one album in folders of their own stay one. In an album of several discs the track table numbers the tracks with the disc (`1-09`, `2-01`). Artists are sorted by name with numbers in their order, each artist's albums by year.
 
 </details>
 

@@ -595,6 +595,31 @@ fn disc_in_name(name: &str) -> Option<u16> {
     digits.parse().ok().filter(|&n| n > 0)
 }
 
+impl Library {
+    /// The track's number as the tracks' table shows it: "9"; in an album
+    /// of several discs with the disc's, on all of them alike ("1-09",
+    /// "2-01": without the first disc's they read "9", then "2-01"); a disc
+    /// not said is the first. Empty without a number.
+    pub fn track_number(&self, id: TrackId) -> String {
+        let track = &self.tracks[id as usize];
+        if track.track == 0 {
+            return String::new();
+        }
+        let disc = |t: TrackId| self.tracks[t as usize].disc.max(1);
+        // In the album's order, by disc first: the ends tell.
+        let of = &self.albums[self.album_of[id as usize] as usize].tracks;
+        let several = match (of.first(), of.last()) {
+            (Some(&first), Some(&last)) => disc(first) != disc(last),
+            _ => false,
+        };
+        if several {
+            format!("{}-{:02}", disc(id), track.track)
+        } else {
+            track.track.to_string()
+        }
+    }
+}
+
 /// The order of tracks within an album: disc, track number, then the file
 /// name as Explorer sorts it.
 fn album_order(a: &Track, b: &Track) -> Ordering {
@@ -767,6 +792,33 @@ mod tests {
             })
             .collect();
         assert_eq!(albums, [(1996, 3), (1999, 1)]);
+    }
+
+    #[test]
+    fn the_disc_is_said_on_every_track_or_none() {
+        let at = |album: &str, disc: u16, n: u16| Track {
+            disc,
+            ..track(&format!("{album}/{disc}-{n}.mp3"), "Band", "", album, 2020, n)
+        };
+        let lib = Library::new(vec![
+            // Two discs, the first one's not tagged on a track.
+            at("Two", 1, 9),
+            at("Two", 0, 1),
+            at("Two", 2, 1),
+            at("Two", 2, 0),
+            // One disc, tagged on some tracks; the second of a set alone.
+            at("One", 0, 1),
+            at("One", 1, 2),
+            at("Alone", 2, 3),
+        ]);
+        let shown = |path: &str| lib.track_number(lib.by_path[Path::new(path)]);
+        assert_eq!(shown("Two/1-9.mp3"), "1-09");
+        assert_eq!(shown("Two/0-1.mp3"), "1-01");
+        assert_eq!(shown("Two/2-1.mp3"), "2-01");
+        assert_eq!(shown("Two/2-0.mp3"), "");
+        assert_eq!(shown("One/0-1.mp3"), "1");
+        assert_eq!(shown("One/1-2.mp3"), "2");
+        assert_eq!(shown("Alone/2-3.mp3"), "3");
     }
 
     #[test]
