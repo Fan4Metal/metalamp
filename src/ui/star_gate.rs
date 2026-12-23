@@ -376,6 +376,41 @@ struct Ground {
     crest: f32,
 }
 
+/// The land at a depth, all across.
+struct Stretch {
+    depth: f32,
+    levels: [f32; BANDS],
+    wind: f32,
+    run: f32,
+    near: f32,
+}
+
+impl Stretch {
+    /// The land's height at `x` across: a valley between mountains,
+    /// winding, higher where its band was louder.
+    fn height(&self, x: f32) -> f32 {
+        // Off to the sides a step goes far across: no detail finer than
+        // it, else the crests are saws.
+        let fine = 1.0 - smooth((x.abs() / self.depth - 0.6) / 2.4);
+        let x = x + self.wind;
+        let side = smooth((x.abs() - 0.03) / 0.16);
+        let level = level_at(&self.levels, (x.abs() * 1.6).min(1.0));
+        let coarse = fbm(x * 13.0, self.run * 13.0, 2);
+        let noise = if fine > 0.0 {
+            coarse + (fbm(x * 13.0, self.run * 13.0, 4) - coarse) * fine
+        } else {
+            coarse
+        };
+        let rough = (0.5 + 0.9 * noise).max(0.0);
+        (rough * (0.018 + side * (0.035 + 0.12 * level)) * self.near - 0.008).max(0.0)
+    }
+
+    /// How the land rises to the right there, its `height` known.
+    fn slope(&self, x: f32, height: f32) -> f32 {
+        (self.height(x + 0.004) - height) / 0.004
+    }
+}
+
 /// A frame of the scene as its pixels read it. Places are in half heights
 /// of the display from its middle.
 struct Frame<'a> {
@@ -493,33 +528,26 @@ impl<'a> Frame<'a> {
         RATE * LAND_S * (1.0 - (depth - LAND_NEAR) / (1.0 - LAND_NEAR))
     }
 
-    /// The land's height at `x` across and `depth`: a valley between
-    /// mountains, winding, higher where its band was louder.
-    fn height(&self, x: f32, depth: f32) -> f32 {
+    /// What all the land at `depth` shares.
+    fn stretch(&self, depth: f32) -> Stretch {
         let age = Self::land_age(depth);
         let line = (self.flown - f64::from(age)) as f32;
         // The viewer keeps to the valley's middle.
         let wind = |line: f32| 0.05 * (line / 130.0).sin() + 0.03 * (line / 57.0).sin();
-        // Off to the sides a step goes far across: no detail finer than
-        // it, else the crests are saws.
-        let fine = 1.0 - smooth((x.abs() / depth - 0.6) / 2.4);
-        let x = x + wind(line) - wind(self.flown as f32 - RATE * LAND_S);
-        let side = smooth((x.abs() - 0.03) / 0.16);
-        // Going under as it is passed, else the nearest slope hides all.
-        let near = smooth((depth - 0.5 * LAND_FROM) / 0.09);
-        let along = (x.abs() * 1.6).min(1.0);
-        // The level about then: a line alone is a spike.
-        let level = [-7.0, 0.0, 7.0].iter().map(|d| self.line((age + d).max(0.0), along).0).sum::<f32>() / 3.0;
-        // As far across as along: a line is this much of the depth.
-        let run = line * (1.0 - LAND_NEAR) / (RATE * LAND_S);
-        let coarse = fbm(x * 13.0, run * 13.0, 2);
-        let noise = if fine > 0.0 {
-            coarse + (fbm(x * 13.0, run * 13.0, 4) - coarse) * fine
-        } else {
-            coarse
-        };
-        let rough = 0.5 + 0.9 * noise;
-        (rough.max(0.0) * (0.018 + side * (0.035 + 0.12 * level)) * near - 0.008).max(0.0)
+        Stretch {
+            depth,
+            // The levels about then: a line alone is a spike.
+            levels: std::array::from_fn(|k| {
+                let along = k as f32 / (BANDS - 1) as f32;
+                let near = [-7.0, 0.0, 7.0].map(|d| self.line((age + d).max(0.0), along).0);
+                near.iter().sum::<f32>() / 3.0
+            }),
+            wind: wind(line) - wind(self.flown as f32 - RATE * LAND_S),
+            // As far across as along: a line is this much of the depth.
+            run: line * (1.0 - LAND_NEAR) / (RATE * LAND_S),
+            // Going under as it is passed, else the nearest slope hides all.
+            near: smooth((depth - 0.5 * LAND_FROM) / 0.09),
+        }
     }
 
     /// The land each pixel of a picture of `size` sees (`None`: the sky),
@@ -528,40 +556,43 @@ impl<'a> Frame<'a> {
     fn land(&self, size: [usize; 2]) -> Vec<Option<Ground>> {
         let [w, h] = size;
         let row = |y: f32| (y + 1.0) * 0.5 * h as f32;
+        let steps: Vec<Stretch> = (0..=LAND_STEPS)
+            .map(|k| self.stretch(LAND_FROM.powf(1.0 - k as f32 / LAND_STEPS as f32)))
+            .collect();
         let mut seen = vec![None; w * h];
         seen.par_chunks_mut(h).enumerate().for_each(|(i, column)| {
             let across = ((i as f32 + 0.5) / w as f32 * 2.0 - 1.0) * self.aspect;
             let tilt = across * self.lean.y;
             // The rows from `top` down are laid.
             let mut top = h;
-            let look = |k: usize| {
-                let depth = LAND_FROM.powf(1.0 - k as f32 / LAND_STEPS as f32);
-                let x = across * depth;
-                let height = self.height(x, depth);
-                let slope = (self.height(x + 0.004, depth) - height) / 0.004;
-                let at = row(HORIZON + tilt + (EYE_HEIGHT - height) / depth);
-                (at, Ground { depth, height, slope, crest: 0.0 })
-            };
-            let mut before = look(0);
-            for k in 1..=LAND_STEPS {
-                let now = look(k);
-                let to = now.0.clamp(0.0, h as f32) as usize;
+            // The step before: its row, depth and height, and its slope once
+            // it is asked for (most steps are out of sight).
+            let mut before: Option<(f32, f32, f32, Option<f32>)> = None;
+            for step in &steps {
+                let x = across * step.depth;
+                let height = step.height(x);
+                let at = row(HORIZON + tilt + (EYE_HEIGHT - height) / step.depth);
+                let mut now = (at, step.depth, height, None);
+                let to = at.clamp(0.0, h as f32) as usize;
                 if to < top {
+                    let slope = step.slope(x, height);
+                    now.3 = Some(slope);
                     // The land between the two steps, evenly.
-                    let gap = (before.0 - now.0).max(1e-3);
+                    let was = before.unwrap_or(now);
+                    let gap = (was.0 - at).max(1e-3);
                     for (j, pixel) in column.iter_mut().enumerate().take(top).skip(to) {
-                        let t = ((before.0 - j as f32) / gap).clamp(0.0, 1.0);
+                        let t = ((was.0 - j as f32) / gap).clamp(0.0, 1.0);
                         let mix = |a: f32, b: f32| a + (b - a) * t;
                         *pixel = Some(Ground {
-                            depth: mix(before.1.depth, now.1.depth),
-                            height: mix(before.1.height, now.1.height),
-                            slope: mix(before.1.slope, now.1.slope),
+                            depth: mix(was.1, step.depth),
+                            height: mix(was.2, height),
+                            slope: mix(was.3.unwrap_or(slope), slope),
                             crest: 0.0,
                         });
                     }
                     top = to;
                 }
-                before = now;
+                before = Some(now);
                 if top == 0 {
                     break;
                 }
@@ -1076,7 +1107,8 @@ mod tests {
     fn the_land_rises_with_the_sound_and_comes_nearer() {
         let highest = |g: &StarGate| {
             let frame = Frame::of(g, 6.4, 118.0, 118.0);
-            let heights = (0..60).map(|k| frame.height(k as f32 * 0.01 - 0.3, 0.5));
+            let there = frame.stretch(0.5);
+            let heights = (0..60).map(|k| there.height(k as f32 * 0.01 - 0.3));
             heights.fold(0.0, f32::max)
         };
         // Loud long enough to reach the land halfway here, and silence.
