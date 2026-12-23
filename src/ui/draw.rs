@@ -1,6 +1,7 @@
 //! What the scenes share in drawing: a small random generator (xorshift,
-//! no dependency), levels between bands (`level_at`) and the soft lights
-//! the scenes paint with (`glow`, `ribbon`, `ellipse`, `ring`).
+//! no dependency), levels between bands (`level_at`) and the lights
+//! and shapes the scenes paint with (`glow`, `ribbon`, `ellipse`, `ring`,
+//! `blob`, `quad`).
 
 use egui::{Color32, Mesh, Pos2, Vec2, vec2};
 use std::f32::consts::TAU;
@@ -194,6 +195,35 @@ pub fn ring(mesh: &mut Mesh, centre: Pos2, radius: f32, half: f32, colour: Color
             mesh.add_triangle(a + k, b + k + 1, b + k);
         }
     }
+}
+
+/// A solid ellipse turned by `angle`, its edge a little soft.
+pub fn blob(mesh: &mut Mesh, centre: Pos2, radii: Vec2, angle: f32, colour: Color32) {
+    // Enough of them for the edge to look round.
+    let sides = (radii.max_elem() * 1.2).clamp(18.0, 72.0) as u32;
+    let (along, across) = (Vec2::angled(angle), Vec2::angled(angle).rot90());
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(centre, colour);
+    for i in 0..sides {
+        let (sin, cos) = (TAU * i as f32 / sides as f32).sin_cos();
+        let edge = |r: Vec2| centre + along * (cos * r.x) + across * (sin * r.y);
+        mesh.colored_vertex(edge(radii), colour);
+        mesh.colored_vertex(edge(radii + Vec2::splat(0.7)), Color32::TRANSPARENT);
+        let (a, b) = (base + 1 + 2 * i, base + 1 + 2 * ((i + 1) % sides));
+        mesh.add_triangle(base, a, b);
+        mesh.add_triangle(a, a + 1, b + 1);
+        mesh.add_triangle(a, b + 1, b);
+    }
+}
+
+/// Four corners in turn, each its own colour, blended between.
+pub fn quad(mesh: &mut Mesh, corners: [Pos2; 4], colours: [Color32; 4]) {
+    let base = mesh.vertices.len() as u32;
+    for (p, c) in corners.into_iter().zip(colours) {
+        mesh.colored_vertex(p, c);
+    }
+    mesh.add_triangle(base, base + 1, base + 2);
+    mesh.add_triangle(base, base + 2, base + 3);
 }
 
 #[cfg(test)]

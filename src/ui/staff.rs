@@ -1,5 +1,5 @@
 //! The notes heard (`audio::analysis::notes`) written on a stave of light
-//! (`Visual::Chroma`): each note picked out of the sound (`pick`) starts at
+//! (`Visual::Chroma`): each note picked out of the sound (`listener`) starts at
 //! the right with a flash, its head on its own line or space, and flies
 //! left along the stave, a trail behind it for as long as it sounds. A
 //! treble and a bass stave, or the treble one alone in a low display (the
@@ -13,36 +13,16 @@ use std::f32::consts::TAU;
 
 use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 
-use super::draw::{ellipse, glow, ribbon, ring};
+use super::draw::{blob, ellipse, glow, ribbon, ring};
+use super::listener::{HIGHEST, LOWEST, Listener, Note};
 use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, notes};
 use crate::palette::{self, VisualPalette};
 use crate::settings::Visual;
 
-/// The notes written, MIDI: C2 to C7.
-const LOWEST: u8 = 36;
-const HIGHEST: u8 = 96;
-/// A note is heard from this level, from this far under the loudest and
-/// from this far over the mean of the keys up to `ABOUT` semitones either
-/// side (a drum lights them all alike); at most this many at once, on the
-/// treble stave alone fewer.
-const FROM: f32 = 0.38;
-const UNDER: f32 = 0.22;
-const OVER: f32 = 0.13;
-const ABOUT: u8 = 5;
+/// At most this many notes at once, on the treble stave alone fewer.
 const MOST: usize = 5;
 const MOST_LOW: usize = 2;
-/// The overtones of a note, in semitones over it: one no louder than
-/// `OVERTONE` over its note is not a note of its own.
-const OVERTONES: [u8; 7] = [12, 19, 24, 28, 31, 34, 36];
-const OVERTONE: f32 = 0.04;
-/// A note starts once heard this long and ends once not heard this long;
-/// it is struck anew when this much louder than it had fallen to, this
-/// long after its start.
-const START_S: f32 = 0.055;
-const END_S: f32 = 0.11;
-const AGAIN: f32 = 0.09;
-const AGAIN_S: f32 = 0.16;
 /// The notes' flight: this share of the width a second, within these
 /// points; faster once stopped.
 const SPEED: f32 = 0.125;
@@ -71,59 +51,12 @@ fn step_of(m: u8) -> (i32, bool) {
     (i32::from(m / 12) * 7 + STEPS[class], notes::is_black(class))
 }
 
-/// The notes heard in the keys' levels (from `notes::LOWEST`): those
-/// standing out of their neighbours, not far under the loudest, without the
-/// overtones of a lower one, `most` at most. The loudest first.
-fn pick(keys: &[f32], most: usize) -> Vec<(u8, f32)> {
-    let level = |m: u8| {
-        m.checked_sub(notes::LOWEST)
-            .and_then(|k| keys.get(usize::from(k)))
-            .copied()
-            .unwrap_or(0.0)
-    };
-    let mut heard: Vec<(u8, f32)> = (LOWEST..=HIGHEST)
-        .map(|m| (m, level(m)))
-        .filter(|&(m, l)| l > FROM && l >= level(m - 1) && l > level(m + 1))
-        .filter(|&(m, l)| {
-            let about: f32 = (1..=ABOUT).map(|d| level(m - d) + level(m + d)).sum();
-            l > about / f32::from(2 * ABOUT) + OVER
-        })
-        .collect();
-    heard.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let Some(&(_, loudest)) = heard.first() else { return heard };
-    let all = heard.clone();
-    heard.retain(|&(m, l)| {
-        l > loudest - UNDER
-            && !all.iter().any(|&(low, under)| {
-                m > low && OVERTONES.contains(&(m - low)) && l < under + OVERTONE
-            })
-    });
-    heard.truncate(most);
-    heard
-}
-
-#[derive(Clone, Debug)]
-struct Note {
-    midi: u8,
-    /// When it started and ended (`None`: it sounds), and was last heard,
-    /// by the scene's clock.
-    born: f64,
-    ended: Option<f64>,
-    seen: f64,
-    level: f32,
-    /// The least loud it has been since it started.
-    low: f32,
-}
-
 #[derive(Default)]
 pub struct Staff {
     pub beat: Beat,
-    /// Oldest first.
-    notes: VecDeque<Note>,
-    /// How long each MIDI note not started yet has been heard.
-    coming: Vec<f32>,
-    /// The seconds heard, and flown once stopped.
-    clock: f64,
+    /// The notes, their times by its clock: the seconds heard, and flown
+    /// once stopped.
+    heard: Listener,
     sway: f32,
     bass: f32,
     /// The staves' light: 0 dark.
@@ -210,75 +143,32 @@ impl Staff {
         if dt <= 0.0 {
             return;
         }
-        self.coming.resize(128, 0.0);
         self.beat.follow(keys.is_some(), dt);
         self.sway += dt;
         let bass = if keys.is_some() { self.beat.pulse.bass } else { 0.0 };
         self.bass += (bass - self.bass) * (1.0 - (-dt / 0.25).exp());
         if let Some(keys) = keys {
-            self.clock += f64::from(dt);
             self.lit = (self.lit + dt / 0.3).min(1.0);
-            self.listen(keys, dt, if size.y >= GRAND_FROM { MOST } else { MOST_LOW });
+            let most = if size.y >= GRAND_FROM { MOST } else { MOST_LOW };
+            self.heard.hear(keys, dt, LOWEST..=HIGHEST, most);
             if let Some(strength) = self.beat.struck() {
-                self.waves.push_back((self.clock, strength));
+                self.waves.push_back((self.heard.clock, strength));
             }
             if self.beat.downbeat() {
-                self.bars.push_back(self.clock);
+                self.bars.push_back(self.heard.clock);
             }
         } else {
-            for note in &mut self.notes {
-                note.ended.get_or_insert(self.clock);
-            }
-            self.coming.fill(0.0);
-            self.clock += f64::from(dt * STOPPED);
-            if self.notes.is_empty() {
+            self.heard.rest(dt * STOPPED);
+            if self.heard.notes.is_empty() {
                 self.lit = (self.lit - dt / DARK_S).max(0.0);
             }
         }
         // What has flown out.
-        let shown = f64::from(width / Page::speed(width)) + 0.5;
-        let gone = self.clock - shown;
-        self.notes.retain(|n| n.ended.is_none_or(|t| t > gone));
+        let shown = width / Page::speed(width) + 0.5;
+        self.heard.forget(shown);
+        let gone = self.heard.clock - f64::from(shown);
         self.bars.retain(|&t| t > gone);
-        self.waves.retain(|&(t, _)| self.clock - t < f64::from(WAVE_S));
-    }
-
-    /// Starts, holds and ends the notes by those heard now.
-    fn listen(&mut self, keys: &[f32], dt: f32, most: usize) {
-        let now = self.clock;
-        let heard = pick(keys, most);
-        for (m, time) in self.coming.iter_mut().enumerate() {
-            if !heard.iter().any(|h| usize::from(h.0) == m) {
-                *time = 0.0;
-            }
-        }
-        for &(midi, level) in &heard {
-            let sounding = self.notes.iter_mut().find(|n| n.midi == midi && n.ended.is_none());
-            if let Some(note) = sounding {
-                let age = (now - note.born) as f32;
-                // Its attack still grows in the analysis's window.
-                note.low = if age < AGAIN_S { level } else { note.low.min(level) };
-                note.seen = now;
-                note.level = level;
-                if level <= note.low + AGAIN {
-                    continue;
-                }
-                note.ended = Some(now - 0.03);
-            } else {
-                let time = &mut self.coming[usize::from(midi)];
-                *time += dt;
-                if *time < START_S {
-                    continue;
-                }
-            }
-            self.coming[usize::from(midi)] = 0.0;
-            self.notes.push_back(Note { midi, born: now, ended: None, seen: now, level, low: level });
-        }
-        for note in &mut self.notes {
-            if note.ended.is_none() && now - note.seen > f64::from(END_S) {
-                note.ended = Some(note.seen);
-            }
-        }
+        self.waves.retain(|&(t, _)| self.heard.clock - t < f64::from(WAVE_S));
     }
 
     /// The staves' sway at `x`, in points down.
@@ -287,7 +177,7 @@ impl Staff {
         let slow = (u * 1.25 + self.sway * 1.1).sin() + 0.5 * (u * 2.3 - self.sway * 0.8).sin();
         let mut y = slow * (0.35 + 0.9 * self.bass) * page.step;
         for &(born, strength) in &self.waves {
-            let age = (self.clock - born) as f32;
+            let age = (self.heard.clock - born) as f32;
             let at = page.now - age * WAVE * page.rect.width();
             let off = (x - at) / (page.rect.height() * 0.3);
             y -= 3.2 * page.step * strength * (1.0 - age / WAVE_S).max(0.0)
@@ -312,10 +202,10 @@ impl Staff {
         let mut mesh = Mesh::default();
         self.staves(&mut mesh, &page, colours);
         // The trails first, under every head.
-        for note in &self.notes {
+        for note in &self.heard.notes {
             self.trail(&mut mesh, &page, note, colours);
         }
-        for note in &self.notes {
+        for note in &self.heard.notes {
             self.head(&mut mesh, &page, note, colours);
         }
         painter.add(mesh);
@@ -341,7 +231,7 @@ impl Staff {
                     .waves
                     .iter()
                     .map(|&(born, strength)| {
-                        let age = (self.clock - born) as f32;
+                        let age = (self.heard.clock - born) as f32;
                         let at = page.now - age * WAVE * rect.width();
                         let off = (x - at) / (rect.height() * 0.35);
                         strength * (1.0 - age / WAVE_S).max(0.0) * (-off * off).exp()
@@ -365,7 +255,7 @@ impl Staff {
             );
         }
         for &born in &self.bars {
-            let x = page.now - (self.clock - born) as f32 * page.speed;
+            let x = page.now - (self.heard.clock - born) as f32 * page.speed;
             let ink = glow(line, 0.8 * page.fade(x) * self.lit, dark);
             let ends: &[(f32, f32)] =
                 if page.grand() { &[(25.0, 45.0)] } else { &[(37.0, 45.0)] };
@@ -405,7 +295,7 @@ impl Staff {
 
     /// Where a note's head is and its end, or the present while it sounds.
     fn ends(&self, page: &Page, note: &Note) -> (f32, f32) {
-        let x = |t: f64| page.now - (self.clock - t) as f32 * page.speed;
+        let x = |t: f64| page.now - (self.heard.clock - t) as f32 * page.speed;
         (x(note.born), note.ended.map_or(page.now, x))
     }
 
@@ -452,7 +342,7 @@ impl Staff {
         let dark = colours.is_dark();
         let (step, sharp) = page.place(note.midi);
         let s = page.step * page.size(x);
-        let age = (self.clock - note.born) as f32;
+        let age = (self.heard.clock - note.born) as f32;
         let flash = (1.0 - age / FLASH_S).max(0.0);
         let sounding = note.ended.is_none();
         let place = f32::from(note.midi % 12) / 11.0;
@@ -521,7 +411,7 @@ impl Staff {
     /// The names of the notes sounding, the loudest first where two would
     /// run together.
     fn names(&self, painter: &Painter, page: &Page, colours: VisualPalette) {
-        let mut sounding: Vec<&Note> = self.notes.iter().filter(|n| n.ended.is_none()).collect();
+        let mut sounding: Vec<&Note> = self.heard.notes.iter().filter(|n| n.ended.is_none()).collect();
         sounding.sort_by(|a, b| b.level.total_cmp(&a.level));
         let font = FontId::proportional((page.step * 3.0).clamp(9.0, 13.0));
         let mut taken: Vec<f32> = Vec::new();
@@ -583,24 +473,6 @@ fn smooth(points: &[(f32, f32)]) -> Vec<Pos2> {
     line
 }
 
-/// A solid ellipse turned by `angle`, its edge a little soft.
-fn blob(mesh: &mut Mesh, centre: Pos2, radii: Vec2, angle: f32, colour: Color32) {
-    const SIDES: u32 = 18;
-    let (along, across) = (Vec2::angled(angle), Vec2::angled(angle).rot90());
-    let base = mesh.vertices.len() as u32;
-    mesh.colored_vertex(centre, colour);
-    for i in 0..SIDES {
-        let (sin, cos) = (TAU * i as f32 / SIDES as f32).sin_cos();
-        let edge = |r: Vec2| centre + along * (cos * r.x) + across * (sin * r.y);
-        mesh.colored_vertex(edge(radii), colour);
-        mesh.colored_vertex(edge(radii + Vec2::splat(0.7)), Color32::TRANSPARENT);
-        let (a, b) = (base + 1 + 2 * i, base + 1 + 2 * ((i + 1) % SIDES));
-        mesh.add_triangle(base, a, b);
-        mesh.add_triangle(a, a + 1, b + 1);
-        mesh.add_triangle(a, b + 1, b);
-    }
-}
-
 impl Scene for Staff {
     fn needs(&self, _size: Vec2) -> Needs {
         Needs { notes: true, ..Needs::default() }
@@ -626,9 +498,10 @@ impl Staff {
     /// The notes written: each one's MIDI number, its length so far and
     /// whether it still sounds.
     pub fn written(&self) -> Vec<(u8, f32, bool)> {
-        self.notes
+        self.heard
+            .notes
             .iter()
-            .map(|n| (n.midi, (n.ended.unwrap_or(self.clock) - n.born) as f32, n.ended.is_none()))
+            .map(|n| (n.midi, (n.ended.unwrap_or(self.heard.clock) - n.born) as f32, n.ended.is_none()))
             .collect()
     }
 }
@@ -636,14 +509,7 @@ impl Staff {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn keys(notes_heard: &[(u8, f32)]) -> Vec<f32> {
-        let mut keys = vec![0.0; usize::from(notes::HIGHEST - notes::LOWEST) + 1];
-        for &(m, l) in notes_heard {
-            keys[usize::from(m - notes::LOWEST)] = l;
-        }
-        keys
-    }
+    use crate::ui::listener::keys;
 
     #[test]
     fn notes_lie_on_their_lines() {
@@ -663,44 +529,18 @@ mod tests {
     }
 
     #[test]
-    fn a_chord_is_picked_without_its_overtones() {
-        let heard = pick(&keys(&[
-            (48, 0.9), (49, 0.7), (55, 0.85), (60, 0.8), (64, 0.88), (67, 0.75), (70, 0.4),
-        ]), MOST);
-        let mut heard: Vec<u8> = heard.iter().map(|h| h.0).collect();
-        heard.sort_unstable();
-        // C3's neighbour, its octave, G3's octave and the far weaker go.
-        assert_eq!(heard, [48, 55, 64]);
-        assert!(pick(&keys(&[(60, 0.2)]), MOST).is_empty());
-        // A drum's noise, every key about as loud, is no note.
-        let noise: Vec<(u8, f32)> =
-            (notes::LOWEST..=notes::HIGHEST).map(|m| (m, 0.6 + 0.05 * f32::from(m % 3))).collect();
-        assert!(pick(&keys(&noise), MOST).is_empty());
-    }
-
-    #[test]
-    fn a_note_starts_lasts_is_struck_anew_and_ends() {
+    fn a_note_is_written_and_flies_out() {
         let mut staff = Staff::default();
-        let mut play = |level: f32, frames: usize| {
-            for _ in 0..frames {
-                staff.feed(Some(&keys(&[(69, level)])), 0.02, vec2(760.0, 118.0));
-            }
-            staff.written()
-        };
-        // A blink is no note.
-        assert!(play(0.8, 1).is_empty());
-        assert!(play(0.0, 5).is_empty());
-        assert_eq!(play(0.8, 20).len(), 1);
-        assert_eq!(play(0.6, 10).len(), 1);
-        // Louder again: the same note struck anew.
-        let notes = play(0.8, 5);
-        assert_eq!(notes.iter().map(|n| (n.0, n.2)).collect::<Vec<_>>(), [(69, false), (69, true)]);
-        let notes = play(0.0, 10);
-        assert!(notes.iter().all(|n| !n.2) && (notes[0].1 - 0.6).abs() < 0.1, "{notes:?}");
-        // Stopped, they fly out and it goes dark.
-        for _ in 0..300 {
-            staff.feed(None, 0.02, vec2(760.0, 118.0));
+        let size = vec2(760.0, 118.0);
+        for _ in 0..20 {
+            staff.feed(Some(&keys(&[(69, 0.8)])), 0.02, size);
         }
-        assert!(!Scene::active(&staff));
+        let written = staff.written();
+        assert_eq!((written.len(), written[0].0, written[0].2), (1, 69, true));
+        // Stopped, it flies out and the staves go dark.
+        for _ in 0..300 {
+            staff.feed(None, 0.02, size);
+        }
+        assert!(staff.written().is_empty() && !Scene::active(&staff));
     }
 }
