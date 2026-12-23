@@ -26,7 +26,7 @@ use crate::library::prepare::{
 use crate::palette;
 use crate::settings::{CoverSide, Settings};
 use crate::ui::icons::{self, Icon};
-use crate::ui::settings::{card, divider, round_widgets, row, section, switch, tall_row};
+use crate::ui::settings::{LevelCombo, card, divider, round_widgets, row, section, switch, tall_row};
 
 /// The window's size, when the program's window has room for it.
 const SIZE: egui::Vec2 = vec2(980.0, 700.0);
@@ -325,7 +325,7 @@ impl PrepareWindow {
                             egui::ComboBox::from_id_salt("prepare_preset")
                                 .width(220.0)
                                 .selected_text(settings.prepare_preset.clone())
-                                .show_ui(ui, |ui| {
+                                .show_level(ui, |ui| {
                                     for name in names {
                                         if ui
                                             .selectable_label(settings.prepare_preset == name, &name)
@@ -2400,7 +2400,7 @@ fn choice<T: Copy + PartialEq>(
     egui::ComboBox::from_id_salt(id)
         .width(width)
         .selected_text(label(*value))
-        .show_ui(ui, |ui| {
+        .show_level(ui, |ui| {
             for &v in all {
                 ui.selectable_value(value, v, label(v));
             }
@@ -2881,7 +2881,7 @@ fn cover_tab(ui: &mut Ui, p: &mut Profile) {
                 egui::ComboBox::from_id_salt("prepare_side")
                     .width(150.0)
                     .selected_text(shown)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for side in CoverSide::ALL {
                             let on = !p.cover_side.is_custom() && p.cover_side == side;
                             if ui.selectable_label(on, side.label()).clicked() {

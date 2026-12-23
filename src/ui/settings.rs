@@ -871,6 +871,35 @@ pub(crate) fn round_widgets(ui: &mut Ui) {
     ui.spacing_mut().button_padding = vec2(10.0, 4.0);
 }
 
+/// A list to choose from, level with what is beside it: egui gives the
+/// `ComboBox` a line `interact_size` high and draws it as high as its text
+/// and the padding, so with the padding of `round_widgets` it hung below the
+/// line's middle, seen beside a switch.
+pub(crate) trait LevelCombo {
+    /// `ComboBox::show_ui`, the line as high as the button.
+    fn show_level<R>(
+        self,
+        ui: &mut Ui,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::InnerResponse<Option<R>>;
+}
+
+impl LevelCombo for egui::ComboBox {
+    fn show_level<R>(
+        self,
+        ui: &mut Ui,
+        add: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::InnerResponse<Option<R>> {
+        let text = ui.text_style_height(&egui::TextStyle::Button);
+        let was = ui.spacing().interact_size.y;
+        let height = text.max(ui.spacing().icon_width) + 2.0 * ui.spacing().button_padding.y;
+        ui.spacing_mut().interact_size.y = was.max(height);
+        let shown = self.show_ui(ui, add);
+        ui.spacing_mut().interact_size.y = was;
+        shown
+    }
+}
+
 /// A part of the window in `rect`, laid out from the top.
 fn child(ui: &mut Ui, rect: Rect) -> Ui {
     ui.new_child(
@@ -1044,7 +1073,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 egui::ComboBox::from_id_salt("settings_language")
                     .selected_text(choice.label())
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for c in LangChoice::ALL {
                             ui.selectable_value(&mut choice, c, c.label());
                         }
@@ -1068,7 +1097,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 egui::ComboBox::from_id_salt("settings_theme")
                     .selected_text(settings.theme.label())
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for t in Theme::ALL {
                             ui.selectable_value(&mut settings.theme, t, t.label());
                         }
@@ -1145,7 +1174,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 egui::ComboBox::from_id_salt("settings_window_layout")
                     .selected_text(settings.window_layout.label())
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for l in WindowLayout::ALL {
                             ui.selectable_value(&mut settings.window_layout, l, l.label());
                         }
@@ -1165,7 +1194,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 egui::ComboBox::from_id_salt("settings_bar")
                     .selected_text(settings.bar_layout.label())
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for l in BarLayout::ALL {
                             ui.selectable_value(&mut settings.bar_layout, l, l.label());
                         }
@@ -1188,7 +1217,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                     egui::ComboBox::from_id_salt("settings_visual")
                         .selected_text(settings.visual().label())
                         .width(CONTROL - 70.0)
-                        .show_ui(ui, |ui| {
+                        .show_level(ui, |ui| {
                             for v in Visual::ALL {
                                 if v.starts_group() {
                                     ui.separator();
@@ -1267,7 +1296,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 egui::ComboBox::from_id_salt("settings_cover_priority")
                     .selected_text(settings.cover_priority.label())
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for priority in CoverPriority::ALL {
                             ui.selectable_value(
                                 &mut settings.cover_priority,
@@ -1336,7 +1365,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 egui::ComboBox::from_id_salt("settings_media_keys")
                     .selected_text(settings.media_keys.label())
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for m in MediaKeys::ALL {
                             ui.selectable_value(&mut settings.media_keys, m, m.label());
                         }
@@ -1356,7 +1385,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 egui::ComboBox::from_id_salt("settings_volume_keys")
                     .selected_text(settings.volume_keys.label())
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for v in VolumeKeys::ALL {
                             ui.selectable_value(&mut settings.volume_keys, v, v.label());
                         }
@@ -1422,7 +1451,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 egui::ComboBox::from_id_salt("settings_track_notice")
                     .selected_text(settings.track_notice.label())
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for n in TrackNotice::ALL {
                             ui.selectable_value(&mut settings.track_notice, n, n.label());
                         }
@@ -1480,7 +1509,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                     egui::ComboBox::from_id_salt("settings_lyrics_priority")
                         .selected_text(settings.lyrics_priority.label())
                         .width(CONTROL - 10.0)
-                        .show_ui(ui, |ui| {
+                        .show_level(ui, |ui| {
                             for p in crate::settings::LyricsPriority::ALL {
                                 ui.selectable_value(&mut settings.lyrics_priority, p, p.label());
                             }
@@ -1507,7 +1536,7 @@ fn tag_rows(ui: &mut Ui, settings: &mut Settings) {
             egui::ComboBox::from_id_salt("settings_id3v2")
                 .selected_text(settings.id3v2_version.label())
                 .width(CONTROL - 10.0)
-                .show_ui(ui, |ui| {
+                .show_level(ui, |ui| {
                     for v in Id3Version::ALL {
                         ui.selectable_value(&mut settings.id3v2_version, v, v.label());
                     }
@@ -1527,7 +1556,7 @@ fn tag_rows(ui: &mut Ui, settings: &mut Settings) {
             egui::ComboBox::from_id_salt("settings_id3v1")
                 .selected_text(settings.id3v1.label())
                 .width(CONTROL - 10.0)
-                .show_ui(ui, |ui| {
+                .show_level(ui, |ui| {
                     for v in Id3v1Tag::ALL {
                         ui.selectable_value(&mut settings.id3v1, v, v.label());
                     }
@@ -1547,7 +1576,7 @@ fn tag_rows(ui: &mut Ui, settings: &mut Settings) {
             egui::ComboBox::from_id_salt("settings_id3v1_encoding")
                 .selected_text(settings.id3v1_encoding.label())
                 .width(CONTROL - 10.0)
-                .show_ui(ui, |ui| {
+                .show_level(ui, |ui| {
                     for v in Id3v1Encoding::ALL {
                         ui.selectable_value(&mut settings.id3v1_encoding, v, v.label());
                     }
@@ -1567,7 +1596,7 @@ fn tag_rows(ui: &mut Ui, settings: &mut Settings) {
             egui::ComboBox::from_id_salt("settings_ape")
                 .selected_text(settings.ape.label())
                 .width(CONTROL - 10.0)
-                .show_ui(ui, |ui| {
+                .show_level(ui, |ui| {
                     for v in ApeTag::ALL {
                         ui.selectable_value(&mut settings.ape, v, v.label());
                     }
@@ -1615,7 +1644,7 @@ fn sound(
                     .selected_text(name)
                     .truncate()
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         if ui
                             .selectable_label(settings.output_device.is_empty(), system)
                             .clicked()
@@ -1665,7 +1694,7 @@ fn sound(
                     .selected_text(name)
                     .truncate()
                     .width(CONTROL - 10.0)
-                    .show_ui(ui, |ui| {
+                    .show_level(ui, |ui| {
                         for d in inputs {
                             if ui
                                 .selectable_label(settings.line_in_device == d.id, &d.name)
@@ -2109,7 +2138,7 @@ fn enhancer_head(
         egui::ComboBox::from_id_salt("enhancer_preset")
             .selected_text(name)
             .width(width)
-            .show_ui(ui, |ui| {
+            .show_level(ui, |ui| {
                 for preset in enhancer::PRESETS {
                     let on = mine.is_none() && preset.settings == e;
                     if ui
@@ -2586,7 +2615,7 @@ fn eq_head(
         egui::ComboBox::from_id_salt("eq_preset")
             .selected_text(name)
             .width(width)
-            .show_ui(ui, |ui| {
+            .show_level(ui, |ui| {
                 for preset in eq::PRESETS {
                     let on = mine.is_none()
                         && preset.bands == dsp.bands
@@ -3171,7 +3200,7 @@ fn playlist_rows(ui: &mut Ui, settings: &mut Settings) {
             egui::ComboBox::from_id_salt("settings_playlist_format")
                 .selected_text(shown)
                 .width(CONTROL - 10.0)
-                .show_ui(ui, |ui| {
+                .show_level(ui, |ui| {
                     for p in PRESETS {
                         if ui.selectable_label(format == p, label(p)).clicked() {
                             *format = p.to_owned();
@@ -3988,6 +4017,28 @@ fn reset(settings: &mut Settings, updates: &mut Updates) {
 #[cfg(test)]
 mod eq_tests {
     use super::*;
+
+    #[test]
+    fn a_list_is_level_with_the_switch() {
+        let ctx = egui::Context::default();
+        let mut middles = (0.0, 0.0);
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                round_widgets(ui);
+                row(ui, "Row", Some("Its hint"), CONTROL, |ui| {
+                    let mut on = true;
+                    let switch = switch(ui, &mut on).rect;
+                    let list = egui::ComboBox::from_id_salt("list")
+                        .selected_text("Fire")
+                        .show_level(ui, |_| {});
+                    middles = (switch.center().y, list.response.rect.center().y);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        let (switch, list) = middles;
+        assert!((switch - list).abs() < 0.6, "{switch} against {list}");
+    }
 
     /// Every mark under every enhancer slider stands under the middle of
     /// the handle egui draws at the mark's value, in cells of a whole and

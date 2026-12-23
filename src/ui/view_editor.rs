@@ -18,7 +18,7 @@ use crate::palette;
 use crate::settings::Settings;
 use crate::stats::Stats;
 use crate::ui::icons::Icon;
-use crate::ui::settings::{TOOL, round_widgets, tool};
+use crate::ui::settings::{LevelCombo, TOOL, round_widgets, tool};
 
 /// The width of the window's content in points.
 const WIDTH: f32 = 660.0;
@@ -530,7 +530,7 @@ fn rule_row(
         egui::ComboBox::from_id_salt(("view_field", i))
             .width(165.0)
             .selected_text(field.label())
-            .show_ui(ui, |ui| {
+            .show_level(ui, |ui| {
                 for f in Field::ALL {
                     ui.selectable_value(&mut field, f, f.label());
                 }
@@ -549,7 +549,7 @@ fn rule_row(
         egui::ComboBox::from_id_salt(("view_op", i))
             .width(135.0)
             .selected_text(rule.op.label(kind))
-            .show_ui(ui, |ui| {
+            .show_level(ui, |ui| {
                 for &op in rule.field.ops() {
                     ui.selectable_value(&mut rule.op, op, op.label(kind));
                 }
@@ -632,7 +632,7 @@ fn format_choice(ui: &mut Ui, i: usize, value: &mut String, width: f32) {
         .width(width.max(60.0))
         .selected_text(shown)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
+        .show_level(ui, |ui| {
             for t in crate::filetypes::audio_types() {
                 let mut on = ticked.contains(&t.id);
                 if ui.checkbox(&mut on, t.label).changed() {
