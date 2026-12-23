@@ -877,6 +877,9 @@ visuals! {
     /// A dogfight from a cockpit: bolts out of the depth as notes start,
     /// a fighter blown up on the beats, the shield struck by strong ones.
     Battle,
+    /// The sound flying out of a slit over two walls of light, an eye, a
+    /// monolith: the passage at the end of "2001: A Space Odyssey".
+    StarGate,
     /// Bolts from a core in the middle, striking on the beats (the radial
     /// spectrum's place, which it takes in older settings).
     #[serde(alias = "radial")]
@@ -942,6 +945,7 @@ impl Visual {
             Visual::Synthwave => tr!("Synthwave", "Синтвейв"),
             Visual::Hyperspace => tr!("Hyperspace", "Гиперпространство"),
             Visual::Battle => tr!("Space battle", "Звёздный бой"),
+            Visual::StarGate => tr!("Star gate", "Звёздные врата"),
             Visual::Lightning => tr!("Lightning", "Молнии"),
             Visual::Vortex => tr!("Vortex", "Вихрь"),
             Visual::Fire => tr!("Fire", "Огонь"),

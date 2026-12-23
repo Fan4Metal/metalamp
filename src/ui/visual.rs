@@ -694,6 +694,54 @@ pub(crate) mod tests {
         crate::ui::raster::save(&out, &frames, renderer.pixels(size));
     }
 
+    /// The star gate's acts and the monolith's way up fed `music`, drawn by
+    /// hand into a PNG sheet: `METALAMP_FRAMES=<file.png> cargo test
+    /// star_gate_acts -- --ignored` (`METALAMP_THEME=light`,
+    /// `METALAMP_DISPLAY=narrow`).
+    #[test]
+    #[ignore]
+    fn star_gate_acts() {
+        use crate::ui::star_gate::StarGate;
+        use std::time::Duration;
+        let out = std::env::var("METALAMP_FRAMES").expect("METALAMP_FRAMES=<file.png>");
+        if std::env::var("METALAMP_THEME").is_ok_and(|t| t == "light") {
+            palette::set(palette::Look {
+                theme: palette::Theme::Light,
+                ..Default::default()
+            });
+        }
+        let rate = 48_000;
+        let size = match std::env::var("METALAMP_DISPLAY").as_deref() {
+            Ok("narrow") => Vec2::new(164.0, 36.0),
+            _ => Vec2::new(760.0, 118.0),
+        };
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
+        let mut renderer = crate::ui::raster::Renderer::new(2.0);
+        let mut frames = Vec::new();
+        for (act, slab) in [
+            (0, None),
+            (1, None),
+            (2, None),
+            (3, None),
+            (4, None),
+            (0, Some(0.3)),
+            (1, Some(0.55)),
+            (0, Some(0.75)),
+        ] {
+            let mut v = Visualizer::new();
+            let mut end = FETCH as u64;
+            for _ in 0..=260 {
+                end += 960;
+                let s: Vec<f32> = (end as usize - FETCH..end as usize).map(music).collect();
+                v.last = Instant::now() - Duration::from_millis(20);
+                v.feed(Visual::StarGate, Some((&s, Heard { rate, end })), None, Some(size));
+            }
+            v.scene_as::<StarGate>().unwrap().play(act, slab);
+            frames.push(renderer.frame(rect, palette::list_bg(), |p| v.paint(p, rect)));
+        }
+        crate::ui::raster::save(&out, &frames, renderer.pixels(size));
+    }
+
     /// Two frames of each of the vortex's scenes fed `music`, drawn by
     /// hand into a PNG sheet: `METALAMP_FRAMES=<file.png> cargo test
     /// --release vortex_scenes -- --ignored` (`METALAMP_THEME=light` for

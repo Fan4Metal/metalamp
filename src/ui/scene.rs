@@ -256,6 +256,7 @@ pub fn scene_for(visual: Visual) -> Box<dyn Scene> {
         Visual::Sand => Box::new(sand::Sand::default()),
         Visual::Marble => Box::new(marble::Marble::new()),
         Visual::Scope => Box::new(scope::Scope::default()),
+        Visual::StarGate => Box::new(star_gate::StarGate::new()),
         Visual::Strata => Box::new(strata::Strata::new()),
         Visual::Strings => Box::new(strings::Strings::new()),
         Visual::Synthwave => Box::new(synthwave::Synthwave::new()),

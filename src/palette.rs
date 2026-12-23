@@ -553,6 +553,22 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffe4e0, 0xfff0dc, 0xe4ffe4, 0xe0eeff, 0xf4e4ff],
             by_level: false,
         },
+        // Star gate: the film's dyes, of which a part is seen at a time:
+        // red, orange, yellow, green, cyan, blue, magenta.
+        Visual::StarGate => Scheme {
+            rows: &[
+                (
+                    0.0,
+                    &[0x5a0610, 0x5a2204, 0x5a4606, 0x06481e, 0x06405a, 0x0e145e, 0x4a0650],
+                ),
+                (
+                    1.0,
+                    &[0xff2a2a, 0xff8420, 0xffe23c, 0x3cff78, 0x2ad4ff, 0x3f5cff, 0xf03cff],
+                ),
+            ],
+            peak: &[0xffe8d8, 0xfff8e0, 0xe8fff4, 0xe0f0ff, 0xffe4ff],
+            by_level: false,
+        },
         // An electric arc: cyan at the ends, violet at the core.
         Visual::Lightning => Scheme {
             rows: &[

@@ -13,6 +13,7 @@ pub mod fire;
 pub mod goniometer;
 pub mod harp;
 pub mod battle;
+pub mod star_gate;
 pub mod hyperspace;
 pub mod icons;
 pub mod info;
