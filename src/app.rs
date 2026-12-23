@@ -144,6 +144,8 @@ pub struct App {
     /// The mini player's cover, read large, and the app icon for a track
     /// without one.
     mini_cover: crate::ui::mini::Cover,
+    /// The cover under the playlist, read in the size shown.
+    sharp_cover: crate::covers::Sharp,
     /// The mini player's record: how far it has turned.
     mini_spin: crate::ui::mini::Spin,
     mini_icon: Option<egui::TextureHandle>,
@@ -335,6 +337,7 @@ impl App {
             applied_modes: None,
             layout_after_mini: false,
             mini_cover: Default::default(),
+            sharp_cover: Default::default(),
             mini_spin: Default::default(),
             outside: Default::default(),
             lyrics: Default::default(),
@@ -880,6 +883,29 @@ impl App {
         };
         let album = &self.library.albums[self.library.album_of[t as usize] as usize];
         self.library_view.covers.get(ctx, &self.library, album)
+    }
+
+    /// `playing_cover` for the panel under the playlist: in the pixels it
+    /// takes there.
+    fn playlist_cover(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let thumb = self.playing_cover(ctx)?;
+        // The external input's is as large as its program gives it.
+        if self.player.live.is_some() {
+            return Some(thumb);
+        }
+        let (_, _, track) = self.now_playing();
+        let path = self.playing_or_current_path();
+        let px = self.playlist_view.cover_px;
+        let (library, covers) = (&self.library, &self.library_view.covers);
+        let priority = self.settings.cover_priority;
+        let sharp = self.sharp_cover.of(ctx, thumb, px, || match track {
+            Some(t) => {
+                let album = &library.albums[library.album_of[t as usize] as usize];
+                Some(covers.source(library, album))
+            }
+            None => crate::covers::Source::file(&path?, priority),
+        });
+        Some(sharp)
     }
 
     /// The cover its program gives of what plays into the external input,
@@ -2856,7 +2882,7 @@ impl eframe::App for App {
         // Also beside the start screen: files opened from Explorer, Ctrl+O
         // or dropped play without a library.
         } else if self.settings.playlist_visible && !mini {
-            let cover = self.playing_cover(&ctx);
+            let cover = self.playlist_cover(&ctx);
             let hidden = self.settings.hidden_playlists.clone();
             let panel = egui::Panel::right("playlist")
                 .resizable(true)

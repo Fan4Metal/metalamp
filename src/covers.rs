@@ -11,7 +11,8 @@
 //! One worker thread does it all, the album asked for last first: the
 //! cells in sight are asked for each frame, so they come before those
 //! scrolled past. The UI keeps at most [`MAX_TEXTURES`] textures, the ones
-//! shown longest ago dropped first.
+//! shown longest ago dropped first. A cover shown larger than its thumbnail
+//! under the playlist is read in the size it has there ([`Sharp`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,125 @@ struct Job {
     folder: PathBuf,
     /// The album's first track with a picture in its tag.
     tagged: Option<PathBuf>,
+}
+
+/// The album's first track with a picture in its tag.
+fn tagged_of(library: &Library, album: &Album) -> Option<PathBuf> {
+    album
+        .tracks
+        .iter()
+        .map(|&t| &library.tracks[t as usize])
+        .find(|t| t.has_cover)
+        .map(|t| t.path.clone())
+}
+
+/// Where a cover is read from, as its thumbnail was.
+pub struct Source {
+    priority: CoverPriority,
+    folder: PathBuf,
+    tagged: Option<PathBuf>,
+}
+
+impl Source {
+    /// The cover of a file the library does not hold.
+    pub fn file(path: &Path, priority: CoverPriority) -> Option<Source> {
+        Some(Source {
+            priority,
+            folder: path.parent()?.to_path_buf(),
+            tagged: Some(path.to_path_buf()),
+        })
+    }
+
+    /// The cover with its longer side `px` pixels, made larger too: the
+    /// screen then has nothing to stretch.
+    fn at(&self, px: u32) -> Option<egui::ColorImage> {
+        let picture = from_sources(self.tagged.as_deref(), &self.folder, self.priority)?;
+        if picture.width().max(picture.height()) == px {
+            return Some(color_image(&picture));
+        }
+        let filter = image::imageops::FilterType::Lanczos3;
+        Some(color_image(&picture.resize(px, px, filter)))
+    }
+}
+
+/// A size is read for once it has stayed this long, in seconds (the
+/// panel's edge dragged goes through hundreds).
+const SIZE_STAYS: f64 = 0.15;
+
+/// The cover shown large (under the playlist) in the very pixels it takes
+/// on the screen: a 256-pixel thumbnail stretched to them was a blur. Read
+/// on a thread of its own, the thumbnail shown meanwhile.
+#[derive(Default)]
+pub struct Sharp {
+    /// The thumbnail and the size last read for. A thumbnail made again
+    /// (another cover, a file changed) is another texture.
+    asked: Option<(egui::TextureId, u32)>,
+    /// The size wanted last and since when.
+    wanted: (u32, f64),
+    rx: Option<Receiver<Option<egui::ColorImage>>>,
+    /// The cover read and the thumbnail it is of.
+    texture: Option<(egui::TextureId, egui::TextureHandle)>,
+}
+
+impl Sharp {
+    /// The cover whose thumbnail is `thumb`, its longer side `px` pixels,
+    /// once read from `source`; the thumbnail until then. The size
+    /// changed, the one of the size before meanwhile.
+    pub fn of(
+        &mut self,
+        ctx: &egui::Context,
+        thumb: egui::TextureHandle,
+        px: u32,
+        source: impl FnOnce() -> Option<Source>,
+    ) -> egui::TextureHandle {
+        let id = thumb.id();
+        if let Some(rx) = &self.rx
+            && let Ok(image) = rx.try_recv()
+        {
+            self.rx = None;
+            if let (Some(image), Some((of, _))) = (image, self.asked) {
+                let texture = ctx.load_texture("sharp_cover", image, egui::TextureOptions::LINEAR);
+                self.texture = Some((of, texture));
+            }
+        }
+        let now = ctx.input(|i| i.time);
+        if self.wanted.0 != px {
+            self.wanted = (px, now);
+        }
+        if px > 0 && self.asked != Some((id, px)) {
+            let same_cover = self.asked.is_some_and(|(of, _)| of == id);
+            let left = self.wanted.1 + SIZE_STAYS - now;
+            if same_cover && left > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            } else {
+                self.asked = Some((id, px));
+                self.rx = source().and_then(|source| read_sharp(ctx, source, px));
+            }
+        }
+        match &self.texture {
+            Some((of, texture)) if *of == id => texture.clone(),
+            _ => thumb,
+        }
+    }
+}
+
+/// `source` read at `px` pixels on a thread.
+fn read_sharp(
+    ctx: &egui::Context,
+    source: Source,
+    px: u32,
+) -> Option<Receiver<Option<egui::ColorImage>>> {
+    let (tx, rx) = channel();
+    let wake = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name("sharp cover".into())
+        .spawn(move || {
+            let from = source.tagged.as_deref().unwrap_or(&source.folder);
+            let image = crate::guard::catch(from, || source.at(px)).flatten();
+            let _ = tx.send(image);
+            wake.request_repaint();
+        });
+    spawned.is_ok().then_some(rx)
 }
 
 struct Queue {
@@ -155,17 +275,11 @@ impl Covers {
         if self.missing.contains(&key) {
             return None;
         }
-        let tagged = album
-            .tracks
-            .iter()
-            .map(|&t| &library.tracks[t as usize])
-            .find(|t| t.has_cover)
-            .map(|t| t.path.clone());
         let job = Job {
             key,
             priority: self.priority,
             folder: album.folder.clone(),
-            tagged,
+            tagged: tagged_of(library, album),
         };
         let mut jobs = self.queue.jobs.lock().unwrap_or_else(|e| e.into_inner());
         if self.asked.insert(key) {
@@ -177,6 +291,15 @@ impl Covers {
         }
         self.queue.ready.notify_one();
         None
+    }
+
+    /// Where the cover of `album` is read from.
+    pub fn source(&self, library: &Library, album: &Album) -> Source {
+        Source {
+            priority: self.priority,
+            folder: album.folder.clone(),
+            tagged: tagged_of(library, album),
+        }
     }
 
     /// The colours of the cover of `album`: `Some(None)` when it has none
@@ -668,6 +791,69 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<image::DynamicImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Read again and again until `done` (at most 5 s), as frames do.
+    fn sharp_when(
+        ctx: &egui::Context,
+        sharp: &mut Sharp,
+        thumb: &egui::TextureHandle,
+        folder: &Path,
+        px: u32,
+        done: impl Fn(&egui::TextureHandle) -> bool,
+    ) -> egui::TextureHandle {
+        let start = std::time::Instant::now();
+        loop {
+            let shown = sharp.of(ctx, thumb.clone(), px, || {
+                Some(Source {
+                    priority: CoverPriority::Folder,
+                    folder: folder.to_path_buf(),
+                    tagged: None,
+                })
+            });
+            if done(&shown) || start.elapsed().as_secs() >= 5 {
+                return shown;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            // The time of the frames goes on.
+            let time = Some(start.elapsed().as_secs_f64());
+            let mut out = ctx.run_ui(egui::RawInput { time, ..Default::default() }, |_| {});
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn a_large_cover_is_as_big_as_shown() {
+        let dir = std::env::temp_dir().join(format!("metalamp_sharp_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = image::RgbImage::from_pixel(1000, 600, image::Rgb([200, 40, 40]));
+        picture.save(dir.join("folder.png")).unwrap();
+        let ctx = egui::Context::default();
+        let thumb = |name: &str| {
+            let image = egui::ColorImage::filled([256, 154], egui::Color32::RED);
+            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+        };
+        let mut sharp = Sharp::default();
+        let first = thumb("first");
+        // Not shown: nothing read, the thumbnail as it is.
+        let shown = sharp_when(&ctx, &mut sharp, &first, &dir, 0, |_| true);
+        assert_eq!(shown.id(), first.id());
+        assert!(sharp.asked.is_none());
+        // The thumbnail at first, then the picture in the size asked for.
+        let shown = sharp_when(&ctx, &mut sharp, &first, &dir, 390, |_| true);
+        assert_eq!(shown.id(), first.id());
+        let shown = sharp_when(&ctx, &mut sharp, &first, &dir, 390, |t| t.id() != first.id());
+        assert_eq!(shown.size(), [390, 234]);
+        // Another size: the one before until it is read; larger than the
+        // picture too.
+        let before = shown.id();
+        let shown = sharp_when(&ctx, &mut sharp, &first, &dir, 1100, |t| t.id() != before);
+        assert_eq!(shown.size(), [1100, 660]);
+        // Another cover: its thumbnail, not the cover before.
+        let second = thumb("second");
+        let shown = sharp_when(&ctx, &mut sharp, &second, &dir, 1100, |_| true);
+        assert_eq!(shown.id(), second.id());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn fnv_is_stable() {

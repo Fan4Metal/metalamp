@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use egui::emath::GuiRounding as _;
 use egui::{Align2, FontId, Key, Modifiers, Rect, Sense, TextureHandle, Ui, pos2, vec2};
 
 use crate::keymap::{Cmd, with_key};
@@ -60,6 +61,9 @@ pub struct PlaylistView {
     rows: Option<Arc<Rows>>,
     /// The tracks of the entries the library does not hold.
     pub loose: Loose,
+    /// The longer side of the cover under the list in the frame before, in
+    /// the screen's pixels; 0 when it was not shown.
+    pub cover_px: u32,
     /// The name typed in the playlists' menu to save the list under.
     save_name: String,
     /// The search field takes the focus (Ctrl+F without the library).
@@ -160,6 +164,7 @@ impl PlaylistView {
     pub fn hidden(&mut self) {
         self.focused = false;
         self.dragging = false;
+        self.cover_px = 0;
     }
 
     /// The entries selected, in the list's order.
@@ -576,13 +581,23 @@ pub fn show(
             }
         }
     }
+    let ppp = ui.ctx().pixels_per_point();
+    let cover_px = cover_rect.map_or(0, |r| (r.width() * ppp).round() as u32);
+    if pv.cover_px != cover_px {
+        pv.cover_px = cover_px;
+        // The cover is asked for in this size in the next frame.
+        ui.ctx().request_repaint();
+    }
     if let Some(r) = cover_rect {
         match cover {
             Some(t) => {
+                // Pixel on pixel when the picture is of the size shown
+                // (`covers::Sharp`): between them it would be blurred.
                 let [w, h] = t.size();
-                let scale = side / w.max(h) as f32;
-                let fit =
-                    Rect::from_center_size(r.center(), vec2(w as f32 * scale, h as f32 * scale));
+                let scale = cover_px as f32 / w.max(h) as f32 / ppp;
+                let size = vec2(w as f32 * scale, h as f32 * scale);
+                let at = Rect::from_center_size(r.center(), size).min;
+                let fit = Rect::from_min_size(at.round_to_pixels(ppp), size);
                 egui::Image::new(egui::load::SizedTexture::new(t.id(), fit.size()))
                     .corner_radius(6.0)
                     .paint_at(ui, fit);
