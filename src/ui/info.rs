@@ -82,8 +82,8 @@ const SHORT: f32 = 150.0;
 const MAX_NAME: f32 = 190.0;
 /// The row of Cancel and Save under the fields while editing, in points.
 const FOOTER: f32 = 44.0;
-/// The tabs' row, in points: as high as its button.
-const TAB_ROW: f32 = 24.0;
+/// The tabs' row, in points: as high as the lyrics' tools in it.
+const TAB_ROW: f32 = 20.0;
 /// The files that could not be read or written, at most, in points.
 const ERRORS: f32 = 70.0;
 
@@ -2165,7 +2165,21 @@ impl InfoView {
             .form
             .as_ref()
             .is_some_and(|f| f.state == State::Saving);
+        let no_edit = match (self.at, shown) {
+            (None, _) => sheet_track(&self.paths).or_else(|| {
+                let ready = self.form.as_ref().is_some_and(|f| f.state == State::Ready);
+                (!ready).then_some(tr!("Reading…", "Чтение…"))
+            }),
+            (Some(_), Some(Ok(d))) => sheet_track(std::slice::from_ref(&d.path)).or_else(|| {
+                (!d.writable).then_some(tr!(
+                    "Tags of this format cannot be written",
+                    "Теги этого формата записать нельзя"
+                ))
+            }),
+            (Some(_), _) => None,
+        };
         let nav = Nav {
+            no_edit,
             at: self.at,
             count: self.paths.len(),
             enabled: !saving && !self.stuck(),
@@ -2372,7 +2386,7 @@ fn tabbed(
         saving,
         mut kept,
     } = room;
-    match tab_row(ui, d, form.as_deref_mut(), editing, saving, acts) {
+    match tab_row(ui, d, form.as_deref_mut(), saving, acts) {
         Tab::Main => {
             scrolled(ui, room, |ui| {
                 ui.add_enabled_ui(!saving, |ui| {
@@ -2450,14 +2464,12 @@ fn tab_id() -> egui::Id {
 /// The tabs' row under the hero, a line under it and the tab shown
 /// underlined in the accent; the lyrics' lines counted beside their name,
 /// a dot in the accent by a tab not shown that holds changes not saved.
-/// On the right what the "Main" section's heading had (the tags in the
-/// file and Edit; no heading repeats the tab's name under it), and on the
-/// lyrics' tab while editing Clear and From a file. The tab shown.
+/// On the right, on the lyrics' tab while editing, Clear and From a file.
+/// The tab shown.
 fn tab_row(
     ui: &mut Ui,
     d: &Details,
     form: Option<&mut Form>,
-    editing: bool,
     saving: bool,
     acts: &mut Vec<Act>,
 ) -> Tab {
@@ -2485,8 +2497,8 @@ fn tab_row(
     ui.add_space(14.0);
     right_margin().show(ui, |ui| {
         let mut underlined = egui::Rect::NOTHING;
-        // The height given, not left to what the row holds: Edit is taller
-        // than the tabs, and gone while editing.
+        // The height given, not left to what the row holds: the lyrics'
+        // tools are taller than the tabs, and there while editing only.
         let size = vec2(ui.available_width(), TAB_ROW);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let row = ui.allocate_ui_with_layout(size, layout, |ui| {
@@ -2517,20 +2529,8 @@ fn tab_row(
                 ui.add_enabled_ui(!saving, |ui| {
                     // Editing, until the fields are read: nothing to clear.
                     let form = form.filter(|f| f.state != State::Reading && f.lyrics.is_some());
-                    match (shown, form) {
-                        (Tab::Lyrics, Some(form)) => lyrics_tools(ui, form, acts),
-                        _ => {
-                            if !editing {
-                                let why_not = sheet_track(std::slice::from_ref(&d.path))
-                                    .or_else(|| {
-                                        (!d.writable).then_some(tr!(
-                                            "Tags of this format cannot be written",
-                                            "Теги этого формата записать нельзя"
-                                        ))
-                                    });
-                                edit_button(ui, why_not, acts);
-                            }
-                        }
+                    if let (Tab::Lyrics, Some(form)) = (shown, form) {
+                        lyrics_tools(ui, form, acts);
                     }
                 });
             });
@@ -2789,9 +2789,9 @@ struct Top {
 #[derive(Clone, Copy, PartialEq)]
 enum Actions {
     None,
-    /// Play, Add to playlist, Spectrum, Show in folder.
+    /// Play, Add to playlist, Edit, Spectrum, Folder.
     Track,
-    /// Play, Add to playlist, Show in folder.
+    /// Play, Add to playlist, Edit, Folder.
     Album,
 }
 
@@ -2954,6 +2954,8 @@ fn joined(parts: &[&str]) -> String {
 /// Going through several files: the one shown (none: all of them), how
 /// many, and whether it can be done now (not while writing).
 struct Nav {
+    /// Why the tags cannot be edited, the disabled Edit's tip.
+    no_edit: Option<&'static str>,
     at: Option<usize>,
     count: usize,
     enabled: bool,
@@ -3039,7 +3041,7 @@ fn hero(
                 Actions::None => {}
                 Actions::Album => {
                     ui.add_space(10.0);
-                    album_actions(ui, acts);
+                    album_actions(ui, nav, acts);
                 }
                 Actions::Track => {
                     ui.add_space(10.0);
@@ -3199,8 +3201,8 @@ fn when(then: u64, now: u64) -> String {
     }
 }
 
-/// The buttons under one file's chips: Play, Add to playlist, Spectrum,
-/// Show in folder.
+/// The buttons under one file's chips: Play, Add to playlist, Edit,
+/// Spectrum, Folder. In Russian they take nearly all the room there is.
 fn track_actions(ui: &mut Ui, nav: &Nav, acts: &mut Vec<Act>) {
     use crate::ui::icons::Icon;
     let at = nav.at.unwrap_or(0);
@@ -3233,6 +3235,7 @@ fn track_actions(ui: &mut Ui, nav: &Nav, acts: &mut Vec<Act>) {
         {
             acts.push(Act::Enqueue);
         }
+        edit_button(ui, nav.no_edit, acts);
         let tip = crate::keymap::with_key(
             tr!(
                 "The spectrum of the whole track in a window of its own",
@@ -3246,7 +3249,7 @@ fn track_actions(ui: &mut Ui, nav: &Nav, acts: &mut Vec<Act>) {
         if icon_text_button(
             ui,
             Icon::Folder,
-            tr!("Show in folder", "Показать в папке"),
+            tr!("Folder", "Папка"),
             tr!(
                 "Open the file's folder in Explorer, the file selected",
                 "Открыть папку файла в Проводнике, выделив файл"
@@ -3389,8 +3392,7 @@ fn body_one(
     let width = names_width(ui, names);
     let pad = EDIT_PAD;
 
-    // No "Main" heading: the tab is named so, and its row holds Edit
-    // (`tab_row`).
+    // No "Main" heading: the tab is named so.
     let mut form = form;
     match form.as_mut() {
         Some(f) => main_lines(ui, width, pad, &mut Mode::Edit(f), genres),
@@ -3715,13 +3717,7 @@ fn body_all(
     ui.spacing_mut().item_spacing.y = 6.0;
     let others = form.other.iter().map(|(k, _)| field_name(*k));
     let width = names_width(ui, main_names().chain(others));
-    section(ui, tr!("Main", "Основное"), |ui| {
-        if !editing {
-            let reading = form.state != State::Ready;
-            let why_not = sheet_track(paths).or(reading.then_some(tr!("Reading…", "Чтение…")));
-            edit_button(ui, why_not, acts);
-        }
-    });
+    section(ui, tr!("Main", "Основное"), |_| {});
     // Until the files are read, empty boxes of the same size.
     if editing && form.state != State::Reading {
         main_lines(ui, width, EDIT_PAD, &mut Mode::Edit(form), genres);
@@ -3797,18 +3793,13 @@ struct TrackList<'a> {
 
 /// All the files at once, not editing, as an album: the track list, then
 /// the tags every file shares (only those not empty; the main fields the
-/// files differ in are named under them, not shown as "(different)"), and
-/// Edit.
+/// files differ in are named under them, not shown as "(different)").
 fn body_album(ui: &mut Ui, form: &Form, list: &TrackList, acts: &mut Vec<Act>) {
     ui.add_space(18.0);
     section(ui, tr!("Tracks", "Треки"), |_| {});
     track_list(ui, list, acts);
     ui.add_space(18.0);
-    section(ui, tr!("Shared tags", "Общие теги"), |ui| {
-        let reading = form.state != State::Ready;
-        let why_not = sheet_track(list.paths).or(reading.then_some(tr!("Reading…", "Чтение…")));
-        edit_button(ui, why_not, acts);
-    });
+    section(ui, tr!("Shared tags", "Общие теги"), |_| {});
     shared_tags(ui, form);
 }
 
@@ -4194,9 +4185,9 @@ fn shared_tags(ui: &mut Ui, form: &Form) {
     errors(ui, &form.errors);
 }
 
-/// The buttons under the album's chips: Play, Add to playlist, Show in
-/// folder.
-fn album_actions(ui: &mut Ui, acts: &mut Vec<Act>) {
+/// The buttons under the album's chips: Play, Add to playlist, Edit,
+/// Folder.
+fn album_actions(ui: &mut Ui, nav: &Nav, acts: &mut Vec<Act>) {
     use crate::ui::icons::Icon;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -4226,10 +4217,11 @@ fn album_actions(ui: &mut Ui, acts: &mut Vec<Act>) {
         {
             acts.push(Act::Enqueue);
         }
+        edit_button(ui, nav.no_edit, acts);
         if icon_text_button(
             ui,
             Icon::Folder,
-            tr!("Show in folder", "Показать в папке"),
+            tr!("Folder", "Папка"),
             tr!("Open the folder in Explorer", "Открыть папку в Проводнике"),
         )
         .clicked()
@@ -4861,8 +4853,7 @@ fn sheet_track(paths: &[PathBuf]) -> Option<&'static str> {
         ))
 }
 
-/// "Edit" with a pencil, in the tabs' row or a section's heading, disabled
-/// with `why_not`.
+/// "Edit" with a pencil, among the hero's buttons, disabled with `why_not`.
 fn edit_button(ui: &mut Ui, why_not: Option<&str>, acts: &mut Vec<Act>) {
     let tip = crate::keymap::with_key(tr!("Edit the tags", "Изменить теги"), Cmd::EditTags);
     let resp = ui
