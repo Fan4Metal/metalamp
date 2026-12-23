@@ -82,6 +82,8 @@ const SHORT: f32 = 150.0;
 const MAX_NAME: f32 = 190.0;
 /// The row of Cancel and Save under the fields while editing, in points.
 const FOOTER: f32 = 44.0;
+/// The tabs' row, in points: as high as its button.
+const TAB_ROW: f32 = 24.0;
 /// The files that could not be read or written, at most, in points.
 const ERRORS: f32 = 70.0;
 
@@ -2483,7 +2485,12 @@ fn tab_row(
     ui.add_space(14.0);
     right_margin().show(ui, |ui| {
         let mut underlined = egui::Rect::NOTHING;
-        let row = ui.horizontal(|ui| {
+        // The height given, not left to what the row holds: Edit is taller
+        // than the tabs, and gone while editing.
+        let size = vec2(ui.available_width(), TAB_ROW);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let row = ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_height(TAB_ROW);
             let gap = ui.spacing().item_spacing.x;
             ui.spacing_mut().item_spacing.x = 22.0;
             for (t, name) in [
@@ -2522,13 +2529,7 @@ fn tab_row(
                                         ))
                                     });
                                 edit_button(ui, why_not, acts);
-                                ui.add_space(8.0);
                             }
-                            ui.label(
-                                RichText::new(d.tags.join(" · "))
-                                    .size(11.0)
-                                    .color(palette::text_weak()),
-                            );
                         }
                     }
                 });
@@ -3388,8 +3389,8 @@ fn body_one(
     let width = names_width(ui, names);
     let pad = EDIT_PAD;
 
-    // No "Main" heading: the tab is named so, and its row holds the tags
-    // in the file and Edit (`tab_row`).
+    // No "Main" heading: the tab is named so, and its row holds Edit
+    // (`tab_row`).
     let mut form = form;
     match form.as_mut() {
         Some(f) => main_lines(ui, width, pad, &mut Mode::Edit(f), genres),
@@ -3449,115 +3450,116 @@ fn body_one(
     file_section(ui, width, &file);
 }
 
-/// One file's tags, not editing, in panels of cells, each a name over
-/// its value: the main fields, all of them (an empty one a dash), the
-/// short ones side by side (`main_cells`); the tag's other fields it has
-/// (`other_cells`); then the file's lines.
+/// One file's tags, not editing, in panels of fields, each a name with its
+/// value right of it, as the file's lines and the fields while editing: the
+/// main fields, all of them (an empty one a dash), two a line
+/// (`main_cells`); the tag's other fields it has (`other_cells`); then the
+/// file's lines. The values of all the panels start at one line, the same
+/// for every file (a name longer than the usual ones moves its own panel
+/// only).
 fn body_read(ui: &mut Ui, d: &Details) {
     ui.add_space(10.0);
+    let main = main_cells(d);
+    let rows = paired(&main);
+    let usual = [picture_name(PictureType::CoverFront), "ReplayGain".to_owned()];
+    let [left, right] = columns(ui, &rows);
+    let left = left.max(names_width(ui, usual.into_iter()));
     if d.tags.is_empty() {
         ui.label(RichText::new(tr!("The file has no tags", "Тегов в файле нет")).color(palette::text_weak()));
     } else {
-        panel(ui, |ui| cells_grid(ui, &main_cells(d)));
-        let others = other_cells(ui, d);
+        panel(ui, |ui| cells_grid(ui, &rows, [left, right]));
+        let others = other_cells(ui, d, left.max(right));
         if !others.is_empty() {
+            let rows = paired(&others);
+            let own = columns(ui, &rows);
             ui.add_space(14.0);
             heading(ui, tr!("Additional", "Дополнительно"));
-            panel(ui, |ui| cells_grid(ui, &others));
+            let names = [left.max(own[0]), right.max(own[1])];
+            panel(ui, |ui| cells_grid(ui, &rows, names));
         }
     }
     let file = file_lines(d);
-    let width = names_width(ui, file.iter().map(|l| l.name.clone()));
+    let width = names_width(ui, file.iter().map(|l| l.name.clone())).max(left);
     ui.add_space(14.0);
     heading(ui, tr!("File", "Файл"));
     panel(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().item_spacing.y = ROW_GAP;
         file_section(ui, width, &file);
     });
 }
 
-/// A field of `cells_grid`: its name over its value, `span` quarters of
-/// the width wide; `wrap`: a long value takes more lines, else it is cut.
+/// A field of `cells_grid`: its name and its value; `wide`: a line of its
+/// own, else half of one.
 struct Cell {
     name: String,
     value: String,
-    span: usize,
-    wrap: bool,
+    wide: bool,
 }
 
-/// The main fields in rows that go together, in quarters of the width:
-/// the title (a half) with the track and the disc (a quarter each); the
-/// artist and the album artist, the album and the year, the genre and
-/// the composer (halves: the right ones start where the track does, a
-/// year in the last quarter stood apart); the comment (the whole). A genre is often long and the numbers short: a quarter for
-/// the genre cut "Melodic Heavy/Symphonic Metal" while the numbers' cells
-/// stood half empty. A long value takes more lines, not cut, so a row may
-/// be taller. The numbers as "1 / 11".
+/// The main fields, two a line in pairs that go together: the title and
+/// the track with its disc, the artist and the album artist, the album and
+/// the year, the genre and the composer; the comment a line of its own.
 fn main_cells(d: &Details) -> Vec<Cell> {
     use edit::Key;
-    let cell = |key: Key, span: usize| {
-        let text = value(d, key.items());
-        let value = if key == Key::Track || key == Key::Disc {
-            match number_and_total(text) {
-                (0, _) => text.to_owned(),
-                (n, Some(total)) => format!("{n} / {total}"),
-                (n, None) => n.to_string(),
-            }
-        } else {
-            text.to_owned()
-        };
-        Cell {
-            name: main_name(key),
-            value,
-            span,
-            wrap: true,
-        }
+    let text = |key: Key| value(d, key.items());
+    let cell = |key: Key, value: String| Cell {
+        name: main_name(key),
+        value,
+        wide: key == Key::Comment,
     };
-    vec![
-        cell(Key::Title, 2),
-        cell(Key::Track, 1),
-        cell(Key::Disc, 1),
-        cell(Key::Artist, 2),
-        cell(Key::AlbumArtist, 2),
-        cell(Key::Album, 2),
-        cell(Key::Year, 2),
-        cell(Key::Genre, 2),
-        cell(Key::Composer, 2),
-        cell(Key::Comment, 4),
+    [
+        Key::Title,
+        Key::Track,
+        Key::Artist,
+        Key::AlbumArtist,
+        Key::Album,
+        Key::Year,
+        Key::Genre,
+        Key::Composer,
+        Key::Comment,
     ]
+    .into_iter()
+    .map(|key| match key {
+        Key::Track => cell(key, track_and_disc(text(key), text(Key::Disc))),
+        _ => cell(key, text(key).to_owned()),
+    })
+    .collect()
+}
+
+/// The track's number and, when the tag has one, its disc's: `2 / 11  ·
+/// disc 1 / 2`; what is not a number as written.
+fn track_and_disc(track: &str, disc: &str) -> String {
+    let number = |text: &str| match number_and_total(text) {
+        (0, _) => text.trim().to_owned(),
+        (n, Some(total)) => format!("{n} / {total}"),
+        (n, None) => n.to_string(),
+    };
+    let (track, disc) = (number(track), number(disc));
+    // A disc "0" or "0/0": some programs' way to write none.
+    let disc = if disc.chars().all(|c| matches!(c, '0' | '/')) {
+        String::new()
+    } else {
+        tr!(format!("disc {disc}"), format!("диск {disc}"))
+    };
+    joined(&[&track, &disc])
 }
 
 /// The tag's other fields it has (not the lyrics, a tab, nor ReplayGain,
-/// the file's lines), each as wide as its name and value need: a quarter,
-/// a half or the whole width, wrapped.
-fn other_cells(ui: &Ui, d: &Details) -> Vec<Cell> {
-    let unit = grid_unit(ui.available_width() - 2.0 * PANEL_PAD);
+/// the file's lines): half a line when the value fits beside a names'
+/// column as wide as `names` and the widest of theirs, else a line.
+fn other_cells(ui: &Ui, d: &Details, names: f32) -> Vec<Cell> {
+    let names = names.max(names_width(ui, other_tags(d).map(|(k, _)| field_name(k))));
+    let room = half_width(ui.available_width() - 2.0 * PANEL_PAD) - names - NAME_GAP;
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let small = egui::FontId::proportional(NAME_SIZE);
-    let wide = |text: &str, font: &egui::FontId| {
-        ui.painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), palette::text())
-            .size()
-            .x
-    };
     other_tags(d)
         .map(|(k, v)| {
-            let name = field_name(k);
-            let need = wide(v, &font).max(wide(&name, &small));
-            let span = if v.contains('\n') {
-                4
-            } else if need <= unit {
-                1
-            } else if need <= 2.0 * unit + GRID_GAP {
-                2
-            } else {
-                4
-            };
+            let galley = ui
+                .painter()
+                .layout_no_wrap(v.to_owned(), font.clone(), palette::text());
             Cell {
-                name,
+                name: field_name(k),
                 value: v.to_owned(),
-                span,
-                wrap: span == 4,
+                wide: v.contains('\n') || galley.size().x > room,
             }
         })
         .collect()
@@ -3583,69 +3585,80 @@ fn is_gain(key: ItemKey) -> bool {
     )
 }
 
-/// The room between the cells of `cells_grid`, across and down, in
-/// points.
-const GRID_GAP: f32 = 16.0;
-/// A cell's name, in points.
-const NAME_SIZE: f32 = 12.0;
+/// The room between the two fields of a line, in points.
+const COLUMN_GAP: f32 = 24.0;
+/// The room between a name and its value, in points.
+const NAME_GAP: f32 = 12.0;
+/// The room between the lines of a panel, in points.
+const ROW_GAP: f32 = 7.0;
 /// A panel's margin inside, in points.
 const PANEL_PAD: f32 = 14.0;
 
-/// A quarter of `width`, less the gaps: the narrowest cell's width.
-fn grid_unit(width: f32) -> f32 {
-    ((width - 3.0 * GRID_GAP) / 4.0).floor()
+/// Half a line of `width`, less the gap.
+fn half_width(width: f32) -> f32 {
+    ((width - COLUMN_GAP) / 2.0).floor()
 }
 
-/// The cells in rows of four quarters, in their order: a cell that does
-/// not fit in the row's room starts the next row.
-fn cells_grid(ui: &mut Ui, cells: &[Cell]) {
-    let unit = grid_unit(ui.available_width());
-    let mut rows: Vec<Vec<&Cell>> = Vec::new();
-    let mut used = 4;
-    for c in cells {
-        let span = c.span.clamp(1, 4);
-        if used + span > 4 {
-            rows.push(Vec::new());
-            used = 0;
-        }
-        used += span;
-        if let Some(row) = rows.last_mut() {
-            row.push(c);
-        }
+/// The fields in lines, in their order: two that are not `wide` share one,
+/// a field left alone has the whole of it.
+fn paired(cells: &[Cell]) -> Vec<(&Cell, Option<&Cell>)> {
+    let mut out = Vec::new();
+    let mut rest = cells.iter().peekable();
+    while let Some(first) = rest.next() {
+        let second = if first.wide {
+            None
+        } else {
+            rest.next_if(|c| !c.wide)
+        };
+        out.push((first, second));
     }
-    ui.spacing_mut().item_spacing.y = GRID_GAP - 4.0;
-    for row in rows {
+    out
+}
+
+/// The names' columns `rows` need: the left fields', the right ones'.
+fn columns(ui: &Ui, rows: &[(&Cell, Option<&Cell>)]) -> [f32; 2] {
+    [
+        names_width(ui, rows.iter().map(|(l, _)| l.name.clone())),
+        names_width(ui, rows.iter().filter_map(|(_, r)| Some(r.as_ref()?.name.clone()))),
+    ]
+}
+
+/// The lines of `paired`; `names`: the names' columns of the left fields
+/// and of the right ones.
+fn cells_grid(ui: &mut Ui, rows: &[(&Cell, Option<&Cell>)], names: [f32; 2]) {
+    let whole = ui.available_width();
+    let half = half_width(whole);
+    ui.spacing_mut().item_spacing.y = ROW_GAP;
+    for (first, second) in rows {
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = GRID_GAP;
-            for c in row {
-                let span = c.span.clamp(1, 4) as f32;
-                let width = unit * span + GRID_GAP * (span - 1.0);
-                field_cell(ui, width, c);
+            ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+            let width = if second.is_some() { half } else { whole };
+            field_cell(ui, width, names[0], first);
+            if let Some(second) = second {
+                field_cell(ui, half, names[1], second);
             }
         });
     }
 }
 
-/// A cell: its name, small and weak, over its value (a dash when empty).
-fn field_cell(ui: &mut Ui, width: f32, c: &Cell) {
+/// A field in `width` points: its name in a column of `names`, its value,
+/// which a click copies; an empty one a dash, all of it dimmed, so the
+/// fields that say something stand out.
+fn field_cell(ui: &mut Ui, width: f32, names: f32, c: &Cell) {
     let layout = egui::Layout::top_down(egui::Align::Min);
     ui.allocate_ui_with_layout(vec2(width, 0.0), layout, |ui| {
         ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add(
-            egui::Label::new(
-                RichText::new(&c.name)
-                    .size(NAME_SIZE)
-                    .color(palette::text_weak()),
-            )
-            .truncate(),
-        );
-        if c.value.trim().is_empty() {
-            // The line colour of `shown_value`'s dash is the panel's.
-            ui.label(RichText::new("—").color(palette::text_weak().gamma_multiply(0.6)));
-        } else {
-            shown_value(ui, &c.value, c.wrap);
+        let empty = c.value.trim().is_empty();
+        if empty {
+            ui.multiply_opacity(0.55);
         }
+        line(ui, names, &c.name, 0.0, |ui| {
+            if empty {
+                ui.label(RichText::new("—").color(palette::text_weak()));
+            } else {
+                copied_value(ui, &c.value);
+            }
+        });
     });
 }
 
@@ -4157,7 +4170,7 @@ fn shared_tags(ui: &mut Ui, form: &Form) {
     ui.spacing_mut().item_spacing.y = 6.0;
     let width = names_width(ui, lines.iter().map(|(n, _)| n.clone()));
     for (name, value) in &lines {
-        line(ui, width, name, 0.0, |ui| shown_value(ui, value, true));
+        line(ui, width, name, 0.0, |ui| copied_value(ui, value));
     }
     if lines.is_empty() {
         ui.weak(tr!("The files share no tags", "Общих тегов у файлов нет"));
@@ -4848,17 +4861,16 @@ fn sheet_track(paths: &[PathBuf]) -> Option<&'static str> {
         ))
 }
 
-/// "Edit" in a section's heading, disabled with `why_not`.
+/// "Edit" with a pencil, in the tabs' row or a section's heading, disabled
+/// with `why_not`.
 fn edit_button(ui: &mut Ui, why_not: Option<&str>, acts: &mut Vec<Act>) {
+    let tip = crate::keymap::with_key(tr!("Edit the tags", "Изменить теги"), Cmd::EditTags);
     let resp = ui
-        .add_enabled(
-            why_not.is_none(),
-            egui::Button::new(tr!("Edit", "Изменить")).small(),
-        )
-        .on_hover_text(crate::keymap::with_key(
-            tr!("Edit the tags", "Изменить теги"),
-            Cmd::EditTags,
-        ))
+        .add_enabled_ui(why_not.is_none(), |ui| {
+            let icon = crate::ui::icons::Icon::Edit;
+            icon_text_button(ui, icon, tr!("Edit", "Изменить"), &tip)
+        })
+        .inner
         .on_disabled_hover_text(why_not.unwrap_or_default());
     if resp.clicked() {
         acts.push(Act::Edit);
@@ -4978,7 +4990,7 @@ fn footer_row(
 }
 
 /// The lines of the section "File": the folder and the name (a click
-/// copies them), an MP3's encoder from its LAME tag (LAME's or FFmpeg's,
+/// copies them), the tags it holds, an MP3's encoder from its LAME tag (LAME's or FFmpeg's,
 /// with its settings; its name alone without a tag), its delay and
 /// padding, ReplayGain's gains and peaks, the pictures.
 fn file_lines(d: &Details) -> Vec<FileLine> {
@@ -5002,6 +5014,9 @@ fn file_lines(d: &Details) -> Vec<FileLine> {
         .file_name()
         .map_or_else(|| d.path.display().to_string(), |n| n.to_string_lossy().into_owned());
     out.push(copied(tr!("Name", "Имя"), name));
+    if !d.tags.is_empty() {
+        out.push(shown(tr!("Tags", "Теги"), d.tags.join("  ·  ")));
+    }
     if let Some(e) = &d.encoder {
         // Not "Кодировщик": the tag's "Encoded by" (TENC) is named so.
         out.push(shown(tr!("Encoder", "Кодек"), encoder_name(e)));
@@ -5164,10 +5179,10 @@ fn section(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(
         r.left()..=r.right(),
-        r.top() + 2.0,
+        r.top() + 4.0,
         egui::Stroke::new(1.0, palette::line()),
     );
-    ui.add_space(10.0);
+    ui.add_space(12.0);
 }
 
 /// The lyrics' lines that are not empty.
@@ -5205,7 +5220,7 @@ fn names_width(ui: &Ui, names: impl Iterator<Item = String>) -> f32 {
 /// `pad` beside a text field), then `value` in the room right of it.
 fn line(ui: &mut Ui, width: f32, label: &str, pad: f32, value: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.spacing_mut().item_spacing.x = NAME_GAP;
         cell(ui, width, |ui| {
             ui.vertical(|ui| {
                 ui.add_space(pad);
@@ -5935,29 +5950,57 @@ mod tests {
             (ItemKey::Publisher, "Label".into()),
             (ItemKey::UnsyncLyrics, "La la".into()),
         ];
-        // Every main field, an empty one too; the numbers as "1 / 11",
-        // one that is not a number as written; the rows full.
+        // Every main field, an empty one too; the disc with the track, the
+        // numbers as "1 / 11", one that is not a number as written.
         let cells = main_cells(&d);
-        assert_eq!(cells.len(), 10);
+        assert_eq!(cells.len(), 9);
         let shown = |key: edit::Key| {
             let name = main_name(key);
             cells.iter().find(|c| c.name == name).map(|c| c.value.clone())
         };
-        assert_eq!(shown(edit::Key::Track).as_deref(), Some("1 / 11"));
-        assert_eq!(shown(edit::Key::Disc).as_deref(), Some("A"));
+        assert_eq!(shown(edit::Key::Track).as_deref(), Some("1 / 11  ·  disc A"));
+        assert_eq!(shown(edit::Key::Disc), None);
         assert_eq!(shown(edit::Key::Composer).as_deref(), Some(""));
-        // Every row full: the spans add up to four at each row's end.
-        let mut used = 0;
-        for c in &cells {
-            used += c.span;
-            assert!(used <= 4, "{} past a row's end", c.name);
-            used %= 4;
-        }
-        assert_eq!(used, 0);
+        // Two a line, the comment alone.
+        let rows = paired(&cells);
+        assert_eq!(rows.len(), 5);
+        assert!(rows[..4].iter().all(|(_, second)| second.is_some()));
+        assert!(rows[4].0.wide && rows[4].1.is_none());
         // The other fields: not the lyrics nor ReplayGain.
         let others: Vec<ItemKey> = other_tags(&d).map(|(k, _)| k).collect();
         assert_eq!(others, [ItemKey::Publisher]);
         assert_eq!(gain_line(&d).as_deref(), Some("track -8.40 dB, peak 0.988"));
+    }
+
+    #[test]
+    fn the_track_with_its_disc() {
+        assert_eq!(track_and_disc("2", ""), "2");
+        assert_eq!(track_and_disc("02/11", "1/2"), "2 / 11  ·  disc 1 / 2");
+        assert_eq!(track_and_disc("", "1"), "disc 1");
+        assert_eq!(track_and_disc("", ""), "");
+        assert_eq!(track_and_disc("12", "0"), "12");
+    }
+
+    #[test]
+    fn fields_two_a_line() {
+        let cell = |name: &str, wide: bool| Cell {
+            name: name.to_owned(),
+            value: String::new(),
+            wide,
+        };
+        let cells = [
+            cell("a", false),
+            cell("b", true),
+            cell("c", false),
+            cell("d", false),
+            cell("e", false),
+        ];
+        let names: Vec<(&str, Option<&str>)> = paired(&cells)
+            .iter()
+            .map(|(l, r)| (l.name.as_str(), r.map(|r| r.name.as_str())))
+            .collect();
+        // A field before a wide one is alone: the order is kept.
+        assert_eq!(names, [("a", None), ("b", None), ("c", Some("d")), ("e", None)]);
     }
 
     #[test]
