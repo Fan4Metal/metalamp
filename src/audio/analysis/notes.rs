@@ -96,8 +96,9 @@ impl Notes {
         }
     }
 
-    /// Something still shows: keep repainting.
-    pub fn active(&self) -> bool {
+    /// Something still shows.
+    #[cfg(test)]
+    fn active(&self) -> bool {
         self.keys.iter().chain(&self.chroma).any(|&l| l > 0.0)
     }
 
