@@ -1269,7 +1269,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 ui,
                 tr!("Your own scheme", "Своя схема"),
                 tr!(
-                    "Three colours and a light for every visualization, each laid out as it suits it: across the frequencies, by the loudness (the spectrum, the fire), symmetric (synthwave, the lightning) or round the notes (the chromagram). Each colour as chosen shows where it is loudest.",
+                    "Three colours and a light for every visualization, each laid out as it suits it: across the frequencies, by the loudness (the spectrum, the fire), symmetric (synthwave, the lightning) or round the notes (the stave). Each colour as chosen shows where it is loudest.",
                     "Три цвета и блик для всех визуализаций, каждая раскладывает их по-своему: по частотам, по громкости (спектр, огонь), симметрично (синтвейв, молния) или по кругу нот (хромаграмма). Выбранный цвет виден как есть там, где громче всего."
                 ),
                 ACCENTS_WIDTH,

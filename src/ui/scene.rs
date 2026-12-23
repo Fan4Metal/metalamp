@@ -242,7 +242,7 @@ pub fn scene_for(visual: Visual) -> Box<dyn Scene> {
     match visual {
         Visual::Aurora => Box::new(aurora::Aurora::new()),
         Visual::Battle => Box::new(battle::Battle::new()),
-        Visual::Chroma => Box::new(chroma::Chroma::default()),
+        Visual::Chroma => Box::new(staff::Staff::default()),
         Visual::Cloth => Box::new(cloth::Cloth::new()),
         Visual::Fire => Box::new(fire::Fire::new()),
         Visual::Goniometer => Box::new(goniometer::Goniometer::new()),
@@ -250,7 +250,7 @@ pub fn scene_for(visual: Visual) -> Box<dyn Scene> {
         Visual::Harp => Box::new(harp::Harp::new()),
         Visual::Hyperspace => Box::new(hyperspace::Hyperspace::new()),
         Visual::Lightning => Box::new(lightning::Lightning::new()),
-        Visual::Piano => Box::new(chroma::Piano::default()),
+        Visual::Piano => Box::new(piano::Piano::default()),
         Visual::Ribbons => Box::new(ribbons::Ribbons::new()),
         Visual::Ripples => Box::new(ripples::Ripples::new()),
         Visual::Sand => Box::new(sand::Sand::default()),

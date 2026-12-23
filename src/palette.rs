@@ -269,7 +269,7 @@ const LEAST_LIGHT: f32 = 0.1;
 /// left edge to the right), by the level (the quiet to the loud: their own
 /// colours tell the level), symmetric (the ends the low colour, the middle
 /// the middle one, the top the high one: synthwave's grid and sun, the
-/// lightning's arcs and channel), or round a ring (the chromagram's twelve
+/// lightning's arcs and channel), or round a ring (the stave's twelve
 /// notes, B going on into C).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SchemeLayout {
@@ -307,7 +307,7 @@ impl SchemeLayout {
             SchemeLayout::Across => [(1.0, 0.0), (1.0, 0.5), (1.0, 1.0)],
             SchemeLayout::Level => [(LEVEL_STOPS[1], 0.5), (LEVEL_STOPS[2], 0.5), (1.0, 0.5)],
             SchemeLayout::Symmetric => [(SYMMETRIC_TOP, 0.0), (SYMMETRIC_TOP, 0.5), (1.0, 0.0)],
-            // The ring's places: note n of 12 at n / 11 (`paint_chroma`).
+            // The ring's places: note n of 12 at n / 11 (`ui/staff.rs`).
             SchemeLayout::Ring => [(1.0, 0.0), (1.0, 4.0 / 11.0), (1.0, 8.0 / 11.0)],
         }
     }
@@ -322,7 +322,7 @@ const SYMMETRIC_TOP: f32 = 0.85;
 
 /// How the user's scheme lies in `visual`: as its own colours do (by the
 /// level when they tell it; symmetric when their ends are alike), the
-/// chromagram round its ring.
+/// stave's notes round their ring.
 pub fn layout_of(visual: Visual) -> SchemeLayout {
     if visual == Visual::Chroma {
         return SchemeLayout::Ring;
@@ -670,14 +670,14 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffe0e8, 0xfff4d8, 0xe0faff],
             by_level: false,
         },
-        // DJ software's three bands: a deep blue bass, an amber middle, a
-        // white treble.
+        // Light in three bands: an electric blue bass, a hot coral middle,
+        // a treble of pale ice.
         Visual::Waveform => Scheme {
             rows: &[
                 (0.0, &[0x141c6e, 0x5e1230, 0x1c5a66]),
                 (1.0, &[0x3a5cff, 0xff5a5f, 0x9af4ff]),
             ],
-            peak: &[0xdce8ff, 0xfff0d6, 0xffffff],
+            peak: &[0xd0dcff, 0xffe2c8, 0xffffff],
             by_level: false,
         },
         // An oscilloscope's green phosphor, brighter as it swings.

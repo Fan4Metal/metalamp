@@ -144,7 +144,7 @@ pub(crate) mod tests {
     use crate::ui::spectrum::Analyzer;
     use crate::palette;
     use egui::{Color32, pos2};
-    use crate::ui::chroma::{Chroma, NOTE_ROWS};
+    use crate::ui::staff::Staff;
     use crate::audio::analysis::notes;
     use crate::ui::sand::Sand;
     use crate::ui::vortex::Vortex;
@@ -587,21 +587,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_note_leaves_a_timed_trail_that_freezes_on_pause_and_clears_on_stop() {
+    fn a_note_is_written_stands_on_pause_and_flies_out_on_stop() {
         let mut v = Visualizer::new();
         let sound = sine(440.0, 48000, FETCH, 0);
         let size = Some(Vec2::new(164.0, 36.0));
-        for i in 0..=200 {
+        for i in 0..=100 {
             let h = Heard { rate: 48000, end: FETCH as u64 + i * 960 };
             v.feed(Visual::Chroma, Some((&sound, h)), None, size);
         }
-        let rows = |v: &mut Visualizer| v.scene_as::<Chroma>().unwrap().rows.clone();
-        assert_eq!(rows(&mut v).len(), NOTE_ROWS);
-        assert!(rows(&mut v).iter().all(|row| row[9] == 1.0));
-        let before = rows(&mut v);
-        let h = Heard { rate: 48000, end: FETCH as u64 + 200 * 960 };
+        let written = |v: &mut Visualizer| v.scene_as::<Staff>().unwrap().written();
+        let before = written(&mut v);
+        assert_eq!(before.len(), 1);
+        let (midi, length, sounding) = before[0];
+        assert!(midi == 69 && sounding && (length - 2.0).abs() < 0.1, "{length}");
+        let h = Heard { rate: 48000, end: FETCH as u64 + 100 * 960 };
         v.feed(Visual::Chroma, Some((&sound, h)), None, size);
-        assert_eq!(before, rows(&mut v));
+        assert_eq!(before, written(&mut v));
         for _ in 0..40 {
             v.last = Instant::now() - std::time::Duration::from_millis(100);
             v.feed(Visual::Chroma, None, None, size);

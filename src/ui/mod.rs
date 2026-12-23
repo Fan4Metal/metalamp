@@ -5,7 +5,7 @@
 
 pub mod about;
 pub mod aurora;
-pub mod chroma;
+pub mod piano;
 pub mod cloth;
 pub mod draw;
 pub mod eq_window;
@@ -39,6 +39,7 @@ pub mod settings;
 pub mod fireworks;
 pub mod spectrogram;
 pub mod spectrum;
+pub mod staff;
 pub mod start;
 pub mod statistics;
 pub mod status;
