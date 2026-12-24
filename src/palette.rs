@@ -504,13 +504,15 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffe0e4, 0xffdcf0, 0xeee4ff],
             by_level: false,
         },
-        // A thermal camera's: violet, crimson, orange, pale yellow.
+        // Dusk by the level: midnight, blue, violet, rose, near white (a
+        // thermal camera's before: violet, crimson, orange, pale yellow).
         Visual::Spectrogram => Scheme {
             rows: &[
-                (0.0, &[0x2c0a5e]),
-                (0.3, &[0x8a226a]),
-                (0.6, &[0xe65d2f]),
-                (1.0, &[0xfcf4a2]),
+                (0.0, &[0x121648]),
+                (0.28, &[0x3438c4]),
+                (0.52, &[0x9a48ee]),
+                (0.78, &[0xff62b0]),
+                (1.0, &[0xfff0f4]),
             ],
             peak: &[0xffffff],
             by_level: true,

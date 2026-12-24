@@ -140,10 +140,10 @@ impl Visualizer {
 pub(crate) mod tests {
     use super::*;
     use crate::ui::ridges::{Ridges, ridge_lines};
-    use crate::ui::spectrogram::{Spectrogram, gram_colour};
+    use crate::ui::spectrogram::Spectrogram;
     use crate::ui::spectrum::Analyzer;
     use crate::palette;
-    use egui::{Color32, pos2};
+    use egui::pos2;
     use crate::ui::staff::Staff;
     use crate::audio::analysis::notes;
     use crate::ui::sand::Sand;
@@ -516,20 +516,6 @@ pub(crate) mod tests {
             .max_by(|a, b| a.1.total_cmp(b.1))
             .unwrap();
         assert!((20..28).contains(&loudest), "{loudest}");
-        assert_eq!(
-            gram_colour(
-                0.0,
-                &[Color32::BLACK, Color32::RED, Color32::GREEN, Color32::WHITE]
-            ),
-            Color32::BLACK
-        );
-        assert_eq!(
-            gram_colour(
-                1.0,
-                &[Color32::BLACK, Color32::RED, Color32::GREEN, Color32::WHITE]
-            ),
-            Color32::WHITE
-        );
     }
 
     #[test]
@@ -718,6 +704,7 @@ pub(crate) mod tests {
             .unwrap_or(25);
         let mut v = Visualizer::new();
         let mut renderer = crate::ui::raster::Renderer::new(2.0);
+        renderer.smooth = true;
         let mut frames = Vec::new();
         let mut end = FETCH as u64;
         for frame in 0..=250 + 6 * every {

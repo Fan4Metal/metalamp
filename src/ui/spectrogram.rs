@@ -1,15 +1,18 @@
 //! The spectrogram: the spectrum's bands as a column of colours every
-//! `COLUMN_S`, the loud ones bright, rolling left out of the live spectrum
-//! drawn as bars on the right; the columns written on a beat brighter.
-//! Each column is taken at its own place in the tap, so a short sound
-//! between two frames survives; the history rolls with the frames heard,
-//! moved left by the share of the next column due, so it rolls smoothly.
+//! `COLUMN_S`, rolling left out of the live spectrum, a flame on the right.
+//! What stands out of the bands about it is bright (`heat`), so the notes
+//! are threads of light in the dark, and the start of a sound has a bright
+//! edge; the loud glow (dark themes), most of all fresh out of the seam
+//! and on a beat, whose columns are written brighter. Each column is taken
+//! at its own place in the tap, so a short sound between two frames
+//! survives; the history rolls with the frames heard, moved left by the
+//! share of the next column due, so it rolls smoothly.
 
 use std::collections::VecDeque;
 
-use egui::{Color32, ColorImage, Mesh, Painter, Rect, Stroke, TextureOptions, Vec2, pos2};
+use egui::{Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 
-use super::draw::columns;
+use super::draw::{columns, glow, quad, ribbon, smoothed};
 use super::scene::{Roll, Scene, Sound};
 use super::spectrum::{self, Analyzer};
 use crate::palette;
@@ -18,38 +21,52 @@ use crate::settings::Visual;
 /// The time of a column of the spectrogram, and its width in points.
 const COLUMN_S: f32 = 0.02;
 const GRAM_PITCH: f32 = 2.0;
-/// The spectrogram's colours: a level's place among the ground, the
-/// analyzer's foot, its top and its peaks.
-const GRAM_STOPS: [f32; 4] = [0.0, 0.4, 0.75, 1.0];
-const GRAM_CONTRAST: f32 = 1.62;
-/// The spectrogram's live spectrum on the right (the bands now, as bars
-/// from the history's edge, which it flows out of): its share of the
-/// width (within `GRAM_EMITTER`), rows a bar (one of them a gap), the
-/// bars falling the whole way in `GRAM_FALL_S`, their peaks held
-/// `GRAM_HOLD_S` and falling in `GRAM_PEAK_FALL_S`.
+/// The heats the colours are worked out for (`gram_colours`), and the
+/// heat by which the ground has turned into the floor's colour.
+const SHADES: usize = 128;
+const GRAM_FLOOR: f32 = 0.12;
+/// The live spectrum on the right (the bands now, from the history's
+/// edge, which it flows out of): its share of the width (within
+/// `GRAM_EMITTER`), the levels raised to `GRAM_CONTRAST`, falling the
+/// whole way in `GRAM_FALL_S`, their peaks held `GRAM_HOLD_S` and falling
+/// in `GRAM_PEAK_FALL_S`.
 const GRAM_EMITTER_SHARE: f32 = 0.09;
 const GRAM_EMITTER: [f32; 2] = [20.0, 64.0];
-const GRAM_BAR: usize = 3;
+const GRAM_CONTRAST: f32 = 1.62;
 const GRAM_FALL_S: f32 = 0.5;
 const GRAM_HOLD_S: f32 = 0.4;
 const GRAM_PEAK_FALL_S: f32 = 0.9;
 /// A beat (`Analysis::kick_at`) brightens the columns written while its
 /// kick lasts by this share, and lights the live spectrum.
 const GRAM_KICK: f32 = 0.25;
-/// The share of the history's width on the left over which it fades.
-const GRAM_FADE: f32 = 0.2;
+/// The history fades into the ground on the left: how much of it is gone
+/// at these shares of its width.
+const GRAM_FADE: [(f32, f32); 4] = [(0.0, 1.0), (0.1, 0.55), (0.24, 0.15), (0.4, 0.0)];
+/// The glow is worked out for squares of this many of the picture's
+/// pixels; what is fresh glows more, over this share of the width.
+const GLOW_CELL: usize = 4;
+const GLOW_FRESH: f32 = 0.22;
+
+/// A band's colours by its heat.
+type Shades = [Color32; SHADES];
 
 pub struct Spectrogram {
     /// The levels of a column's bands at its own place in the tap.
     analyzer: Analyzer,
     /// The columns, oldest first: the bands' levels, the lowest band
-    /// first.
+    /// first; and as bright as they are shown (`heat`).
     pub history: VecDeque<Vec<f32>>,
+    heats: VecDeque<Vec<f32>>,
     roll: Roll,
-    texture: Option<egui::TextureHandle>,
-    /// What the texture shows: changed columns, colours or width make it
-    /// anew.
+    /// The history's picture and its glow.
+    texture: Option<TextureHandle>,
+    glow: Option<TextureHandle>,
+    /// What the textures show: changed columns, colours or width make
+    /// them anew.
     drawn: Option<(u64, palette::VisualPalette, Color32, usize)>,
+    /// The colours worked out (`gram_colours`), and what for.
+    colours: Vec<Shades>,
+    coloured: Option<(palette::VisualPalette, Color32, usize)>,
     count: u64,
     /// The live spectrum and the live peaks (level, time left held).
     pub live: Vec<f32>,
@@ -64,9 +81,13 @@ impl Default for Spectrogram {
         Spectrogram {
             analyzer: Analyzer::new(),
             history: VecDeque::new(),
+            heats: VecDeque::new(),
             roll: Roll::default(),
             texture: None,
+            glow: None,
             drawn: None,
+            colours: Vec::new(),
+            coloured: None,
             count: 0,
             live: Vec::new(),
             peaks: Vec::new(),
@@ -76,11 +97,73 @@ impl Default for Spectrogram {
     }
 }
 
+/// How bright a column's `levels` are shown (0 to 1): the loud, more what
+/// is louder than the bands about it (a note in a wall of guitars) and
+/// what is louder than in the column `before`, a moment ago.
+fn heat(levels: &[f32], before: Option<&Vec<f32>>) -> Vec<f32> {
+    let n = levels.len();
+    let reach = (n / 12).max(2);
+    let soft = |l: &[f32], i: usize| {
+        (l[i.saturating_sub(1)] + 2.0 * l[i] + l[(i + 1).min(n - 1)]) / 4.0
+    };
+    let mut sums = vec![0.0; n + 1];
+    for (i, l) in levels.iter().enumerate() {
+        sums[i + 1] = sums[i] + l;
+    }
+    (0..n)
+        .map(|i| {
+            let (from, to) = (i.saturating_sub(reach), (i + reach + 1).min(n));
+            let about = (sums[to] - sums[from]) / (to - from) as f32;
+            let l = soft(levels, i);
+            let rose = before.map_or(0.0, |b| (l - soft(b, i) - 0.04).max(0.0));
+            let h = 0.42 * l.powi(4) + 2.9 * l * (l - about) + 1.1 * l * rose;
+            // Down to the dark in a curve, and never quite to the top.
+            let h = 0.5 * (h + (h * h + 0.01 * l * l).sqrt());
+            1.0 - (-2.1 * h).exp()
+        })
+        .collect()
+}
+
+/// The colours of each band's heats, `SHADES` of them from the ground up:
+/// through the floor's to the top's and the peaks' at the band's place
+/// (a rainbow from the bass up), or along the level's when the colours
+/// tell it.
+fn gram_colours(visual: palette::VisualPalette, ground: Color32, rows: usize) -> Vec<Shades> {
+    (0..rows)
+        .map(|band| {
+            let place = band as f32 / (rows - 1).max(1) as f32;
+            std::array::from_fn(|i| {
+                let heat = i as f32 / (SHADES - 1) as f32;
+                let up = (heat - GRAM_FLOOR) / (1.0 - GRAM_FLOOR);
+                // On a light ground the floor's dark colour is the loudest
+                // of all: there the quiet is a tint.
+                if !visual.is_dark() {
+                    let c = visual.at((0.25 + 0.75 * heat).min(1.0), place);
+                    return ground.lerp_to_gamma(c, (1.7 * heat * heat.sqrt()).min(1.0));
+                }
+                if up < 0.0 {
+                    let floor = visual.at(0.0, place);
+                    ground.lerp_to_gamma(floor, heat / GRAM_FLOOR)
+                } else if visual.by_level() {
+                    visual.at(up, place)
+                } else if up < 0.7 {
+                    visual.at(up / 0.7, place)
+                } else {
+                    visual.at(1.0, place).lerp_to_gamma(visual.peak(place), (up - 0.7) / 0.3)
+                }
+            })
+        })
+        .collect()
+}
+
+fn shade(shades: &Shades, heat: f32) -> Color32 {
+    shades[(heat.clamp(0.0, 1.0) * (SHADES - 1) as f32).round() as usize]
+}
+
 impl Spectrogram {
     /// The spectrogram: the history rolling left out of the live spectrum
-    /// on the right (the bands now as bars from the history's edge, with
-    /// their peaks), moving smoothly between columns, fading out on the
-    /// left; the columns heard on a beat brighter, the live spectrum lit.
+    /// on the right, moving smoothly between columns, fading out on the
+    /// left, its glow over it.
     pub fn paint(&mut self, painter: &Painter, rect: Rect) {
         let Some(rows) = self.history.front().map(Vec::len).or_else(|| {
             let n = self.live.len();
@@ -93,152 +176,254 @@ impl Spectrogram {
         let edge = rect.right() - emitter;
         let cap = columns(rect.width() - emitter, GRAM_PITCH);
         let visual = palette::visual_for(Visual::Spectrogram);
+        let dark = visual.is_dark();
         let ground = palette::list_bg();
-        // Each band's colours, from the ground up: the floor's, the top's
-        // and the peaks' at its place (a rainbow from the bass up), or
-        // along the level's when the colours tell it.
-        let colours: Vec<[Color32; 4]> = (0..rows)
-            .map(|band| {
-                let place = band as f32 / (rows - 1).max(1) as f32;
-                if visual.by_level() {
-                    [
-                        ground,
-                        visual.at(0.0, place),
-                        visual.at(0.6, place),
-                        visual.at(1.0, place),
-                    ]
-                } else {
-                    [
-                        ground,
-                        visual.at(0.0, place),
-                        visual.at(1.0, place),
-                        visual.peak(place),
-                    ]
-                }
-            })
-            .collect();
-        if !self.history.is_empty() {
+        let coloured = Some((visual, ground, rows));
+        if self.coloured != coloured {
+            self.colours = gram_colours(visual, ground, rows);
+            self.coloured = coloured;
+        }
+        // Lent out while the rest is drawn.
+        let colours = std::mem::take(&mut self.colours);
+        if !self.heats.is_empty() {
             // Also the width: resized while paused, it is drawn anew.
             let drawn = (self.count, visual, ground, cap);
             if self.drawn != Some(drawn) || self.texture.is_none() {
-                // Right-aligned: the newest column at the right edge, the
-                // top row the highest band.
-                let mut image = ColorImage::filled([cap, rows], ground);
-                let skip = cap.saturating_sub(self.history.len());
-                for (i, column) in self.history.iter().enumerate().take(cap) {
-                    for (band, &level) in column.iter().enumerate().take(rows) {
-                        let y = rows - 1 - band;
-                        image.pixels[y * cap + skip + i] = gram_colour(level, &colours[band]);
-                    }
-                }
-                match &mut self.texture {
-                    Some(t) => t.set(image, TextureOptions::LINEAR),
-                    None => {
-                        self.texture = Some(painter.ctx().load_texture(
-                            "spectrogram",
-                            image,
-                            TextureOptions::LINEAR,
-                        ));
-                    }
-                }
+                self.draw(&painter, &colours, ground, cap, dark);
                 self.drawn = Some(drawn);
             }
-            if let Some(t) = &self.texture {
-                // Moved left by the share of the next column due, so it
-                // rolls smoothly rather than a column at a time.
-                let part = self.roll.part(self.heard);
-                let right = edge - part.clamp(0.0, 1.0) * GRAM_PITCH;
-                let image = Rect::from_min_max(
-                    pos2(right - cap as f32 * GRAM_PITCH, rect.top()),
-                    pos2(right, rect.bottom()),
-                );
-                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            // Moved left by the share of the next column due, so it rolls
+            // smoothly rather than a column at a time.
+            let part = self.roll.part(self.heard);
+            let right = edge - part.clamp(0.0, 1.0) * GRAM_PITCH;
+            let left = right - cap as f32 * GRAM_PITCH;
+            let history = painter.with_clip_rect(
                 painter
-                    .with_clip_rect(painter.clip_rect().intersect(Rect::from_min_max(
-                        rect.min,
-                        pos2(edge, rect.bottom()),
-                    )))
-                    .image(t.id(), image, uv, Color32::WHITE);
+                    .clip_rect()
+                    .intersect(Rect::from_min_max(rect.min, pos2(edge, rect.bottom()))),
+            );
+            // The picture from `from` of its width on, its light changing
+            // from `a` to `b`.
+            let picture = |t: &TextureHandle, from: f32, a: Color32, b: Color32| {
+                let mut mesh = Mesh::with_texture(t.id());
+                for (u, v, tint) in [(from, 0.0, a), (1.0, 0.0, b), (1.0, 1.0, b), (from, 1.0, a)] {
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: pos2(left + (right - left) * u, rect.top() + rect.height() * v),
+                        uv: pos2(u, v),
+                        color: tint,
+                    });
+                }
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                history.add(Shape::mesh(mesh));
+            };
+            if let Some(t) = &self.texture {
+                picture(t, 0.0, Color32::WHITE, Color32::WHITE);
+            }
+            if let Some(t) = self.glow.as_ref().filter(|_| dark) {
+                picture(t, 0.0, Color32::from_gray(150), Color32::from_gray(150));
+                let fresh = Color32::WHITE.gamma_multiply(0.55 + 0.45 * self.kick);
+                picture(t, 1.0 - GLOW_FRESH, Color32::TRANSPARENT, fresh);
             }
             // The oldest fade into the ground on the left.
-            let fade = Rect::from_min_max(
-                rect.min,
-                pos2(rect.left() + (edge - rect.left()) * GRAM_FADE, rect.bottom()),
-            );
             let mut mesh = Mesh::default();
-            mesh.colored_vertex(fade.left_top(), ground);
-            mesh.colored_vertex(fade.right_top(), Color32::TRANSPARENT);
-            mesh.colored_vertex(fade.right_bottom(), Color32::TRANSPARENT);
-            mesh.colored_vertex(fade.left_bottom(), ground);
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-            painter.add(mesh);
-        }
-        // The live spectrum: a bar a few rows, from the edge to the right.
-        let kick = self.kick;
-        let dark = visual.is_dark();
-        let row_h = rect.height() / rows as f32;
-        let mut mesh = Mesh::default();
-        if kick > 0.0 {
-            let lit = visual.peak(0.5).gamma_multiply(0.14 * kick);
-            let lit = if dark {
-                Color32::from_rgba_premultiplied(lit.r(), lit.g(), lit.b(), 0)
-            } else {
-                lit
-            };
-            let glow = Rect::from_min_max(pos2(edge, rect.top()), rect.max);
-            mesh.colored_vertex(glow.left_top(), lit);
-            mesh.colored_vertex(glow.right_top(), Color32::TRANSPARENT);
-            mesh.colored_vertex(glow.right_bottom(), Color32::TRANSPARENT);
-            mesh.colored_vertex(glow.left_bottom(), lit);
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-        }
-        let length = emitter - 3.0;
-        for first in (0..rows).step_by(GRAM_BAR) {
-            let last = (first + GRAM_BAR - 1).min(rows);
-            let band = first + (last - first) / 2;
-            let level = self.live[first..last.max(first + 1)]
-                .iter()
-                .copied()
-                .fold(0.0, f32::max);
-            let peak = self.peaks[first..last.max(first + 1)]
-                .iter()
-                .map(|p| p.0)
-                .fold(0.0, f32::max);
-            // The rows from the top: the highest band first.
-            let y1 = rect.bottom() - first as f32 * row_h;
-            let y0 = rect.bottom() - last as f32 * row_h;
-            let shown = level.powf(GRAM_CONTRAST);
-            if shown > 0.01 {
-                let colour = gram_colour(level, &colours[band]);
-                let tip = colour.lerp_to_gamma(colours[band][3], 0.35 + 0.4 * kick);
-                let bar = Rect::from_min_max(pos2(edge, y0), pos2(edge + shown * length, y1));
-                let i = mesh.vertices.len() as u32;
-                mesh.colored_vertex(bar.left_top(), colour);
-                mesh.colored_vertex(bar.right_top(), tip);
-                mesh.colored_vertex(bar.right_bottom(), tip);
-                mesh.colored_vertex(bar.left_bottom(), colour);
-                mesh.add_triangle(i, i + 1, i + 2);
-                mesh.add_triangle(i, i + 2, i + 3);
+            for w in GRAM_FADE.windows(2) {
+                let x = |share: f32| rect.left() + (edge - rect.left()) * share;
+                let [(from, a), (to, b)] = [w[0], w[1]];
+                let (a, b) = (ground.gamma_multiply(a), ground.gamma_multiply(b));
+                let (x0, x1) = (x(from), x(to));
+                quad(
+                    &mut mesh,
+                    [
+                        pos2(x0, rect.top()),
+                        pos2(x1, rect.top()),
+                        pos2(x1, rect.bottom()),
+                        pos2(x0, rect.bottom()),
+                    ],
+                    [a, b, b, a],
+                );
             }
-            let peak_shown = peak.powf(GRAM_CONTRAST);
-            if peak_shown > 0.05 {
-                let x = edge + peak_shown * length;
-                mesh.add_colored_rect(
-                    Rect::from_min_max(pos2(x, y0), pos2(x + 1.5, y1)),
-                    colours[band][3].gamma_multiply(0.85),
+            painter.add(Shape::mesh(mesh));
+        }
+        self.paint_live(&painter, rect, edge, emitter, &colours, dark);
+        self.colours = colours;
+    }
+
+    /// Draws the history's picture and its glow into their textures,
+    /// right-aligned: the newest column at the right edge, the top row the
+    /// highest band.
+    fn draw(
+        &mut self,
+        painter: &Painter,
+        colours: &[Shades],
+        ground: Color32,
+        cap: usize,
+        dark: bool,
+    ) {
+        let rows = colours.len();
+        let mut image = ColorImage::filled([cap, rows], ground);
+        let (wide, high) = (cap.div_ceil(GLOW_CELL), rows.div_ceil(GLOW_CELL));
+        let mut light = vec![[0.0f32; 3]; wide * high];
+        let skip = cap.saturating_sub(self.heats.len());
+        for (i, column) in self.heats.iter().enumerate().take(cap) {
+            let x = skip + i;
+            for (band, &heat) in column.iter().enumerate().take(rows) {
+                let y = rows - 1 - band;
+                let c = shade(&colours[band], heat);
+                image.pixels[y * cap + x] = c;
+                if dark && heat > 0.3 {
+                    let strength = (heat - 0.3) / (GLOW_CELL * GLOW_CELL) as f32;
+                    let cell = &mut light[(y / GLOW_CELL) * wide + x / GLOW_CELL];
+                    for (l, c) in cell.iter_mut().zip([c.r(), c.g(), c.b()]) {
+                        *l += f32::from(c) * strength;
+                    }
+                }
+            }
+        }
+        show(&mut self.texture, painter, "spectrogram", image);
+        if dark {
+            for _ in 0..2 {
+                blur(&mut light, wide, high);
+            }
+            let pixels = light
+                .iter()
+                .map(|l| {
+                    let [r, g, b] = l.map(|l| (l * 1.5).min(255.0) as u8);
+                    // No coverage: added to what is under it.
+                    Color32::from_rgba_premultiplied(r, g, b, 0)
+                })
+                .collect();
+            show(&mut self.glow, painter, "spectrogram glow", ColorImage::new([wide, high], pixels));
+        }
+    }
+
+    /// The live spectrum: a flame from the seam to the right, a bright
+    /// line along its tips and a faint one along the peaks held; and the
+    /// seam the history flows out of, alight where the sound is.
+    fn paint_live(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        edge: f32,
+        emitter: f32,
+        colours: &[Shades],
+        dark: bool,
+    ) {
+        let rows = colours.len();
+        let kick = self.kick;
+        let length = emitter - 4.0;
+        let live: Vec<f32> = smoothed(&self.live).iter().map(|l| l.powf(GRAM_CONTRAST)).collect();
+        let held: Vec<f32> = self.peaks.iter().map(|p| p.0).collect();
+        let held: Vec<f32> = smoothed(&smoothed(&held)).iter().map(|l| l.powf(GRAM_CONTRAST)).collect();
+        // Every other band, from the bottom edge to the top one.
+        let bands: Vec<usize> = (0..rows).step_by(2).collect();
+        let step = rect.height() / (bands.len() - 1).max(1) as f32;
+        let along = |out: &dyn Fn(usize) -> f32| -> Vec<Pos2> {
+            let y = |i: usize| rect.bottom() - i as f32 * step;
+            bands.iter().enumerate().map(|(i, &b)| pos2(edge + out(b), y(i))).collect()
+        };
+        let (tip, held_tip) = (along(&|b| live[b] * length), along(&|b| held[b] * length));
+        let colour = |b: usize, more: f32| shade(&colours[b], live[b] * 0.75 + more);
+        let mut mesh = Mesh::default();
+        for (i, w) in bands.windows(2).enumerate() {
+            let (a, b) = (w[0], w[1]);
+            let (pa, pb) = (tip[i], tip[i + 1]);
+            let (ca, cb) = (colour(a, 0.25 + 0.2 * kick), colour(b, 0.25 + 0.2 * kick));
+            let on = |b: usize| (live[b] * 8.0).min(1.0);
+            quad(
+                &mut mesh,
+                [pos2(edge, pa.y), pa, pb, pos2(edge, pb.y)],
+                [
+                    colour(a, 0.05).gamma_multiply(0.45 * on(a)),
+                    ca.gamma_multiply(on(a)),
+                    cb.gamma_multiply(on(b)),
+                    colour(b, 0.05).gamma_multiply(0.45 * on(b)),
+                ],
+            );
+            if dark {
+                // Its light on the dark beyond the tips.
+                let reach = vec2(9.0 + 8.0 * kick, 0.0);
+                let light = 0.4 + 0.3 * kick;
+                quad(
+                    &mut mesh,
+                    [pa, pa + reach, pb + reach, pb],
+                    [
+                        glow(ca, light * live[a], true),
+                        Color32::TRANSPARENT,
+                        Color32::TRANSPARENT,
+                        glow(cb, light * live[b], true),
+                    ],
                 );
             }
         }
-        painter.add(mesh);
-        // The seam the history flows out of.
-        painter.vline(
-            edge,
-            rect.y_range(),
-            Stroke::new(1.0, visual.at(0.5, 0.5).gamma_multiply(0.6 + 0.4 * kick)),
+        ribbon(
+            &mut mesh,
+            &held_tip,
+            |_| 0.3,
+            |i, _| shade(&colours[bands[i]], 0.7).gamma_multiply(0.5 * (held[bands[i]] * 8.0).min(1.0)),
+            false,
         );
+        ribbon(
+            &mut mesh,
+            &tip,
+            |i| 0.35 + 0.4 * live[bands[i]],
+            |i, _| {
+                let b = bands[i];
+                colour(b, 0.45 + 0.3 * kick).gamma_multiply((live[b] * 8.0).min(1.0))
+            },
+            false,
+        );
+        // The seam: a dim thread, alight where the sound is.
+        let seam = along(&|_| 0.0);
+        ribbon(
+            &mut mesh,
+            &seam,
+            |i| 2.0 + 4.0 * live[bands[i]] * (1.0 + kick),
+            |i, _| {
+                let b = bands[i];
+                glow(colour(b, 0.3), 0.1 + 0.45 * live[b] + 0.2 * kick, dark)
+            },
+            true,
+        );
+        ribbon(
+            &mut mesh,
+            &seam,
+            |_| 0.4,
+            |i, _| colour(bands[i], 0.4 + 0.3 * kick).gamma_multiply(0.55 + 0.45 * live[bands[i]]),
+            false,
+        );
+        painter.add(Shape::mesh(mesh));
     }
+}
+
+/// Puts `image` into `texture`, made the first time.
+fn show(texture: &mut Option<TextureHandle>, painter: &Painter, name: &str, image: ColorImage) {
+    match texture {
+        Some(t) => t.set(image, TextureOptions::LINEAR),
+        None => *texture = Some(painter.ctx().load_texture(name, image, TextureOptions::LINEAR)),
+    }
+}
+
+/// Each cell of a picture `wide` by `high` averaged with those about it.
+fn blur(cells: &mut Vec<[f32; 3]>, wide: usize, high: usize) {
+    const KERNEL: [f32; 5] = [1.0, 3.0, 4.0, 3.0, 1.0];
+    let pass = |from: &[[f32; 3]], across: bool| -> Vec<[f32; 3]> {
+        let mut to = vec![[0.0; 3]; from.len()];
+        for y in 0..high {
+            for x in 0..wide {
+                let sum = &mut to[y * wide + x];
+                for (k, w) in KERNEL.iter().enumerate() {
+                    let near = |i: usize, n: usize| (i + k).saturating_sub(2).min(n - 1);
+                    let i = if across { y * wide + near(x, wide) } else { near(y, high) * wide + x };
+                    for (s, c) in sum.iter_mut().zip(from[i]) {
+                        *s += c * w / 12.0;
+                    }
+                }
+            }
+        }
+        to
+    };
+    *cells = pass(&pass(cells, true), false);
 }
 
 impl Scene for Spectrogram {
@@ -252,6 +437,7 @@ impl Scene for Spectrogram {
         let rows = (size.y.round() as usize).clamp(16, 256);
         if self.history.front().is_some_and(|c| c.len() != rows) {
             self.history.clear();
+            self.heats.clear();
         }
         // Nothing new heard (paused, or a frame between two steps
         // of the device's clock): all stands. The frame's time is
@@ -295,14 +481,21 @@ impl Scene for Spectrogram {
                     for l in &mut column {
                         *l = (*l * boost).min(1.0);
                     }
+                    // Against the column 40 ms ago.
+                    let before = self.history.len().checked_sub(2);
+                    self.heats.push_back(heat(&column, before.map(|i| &self.history[i])));
                     self.history.push_back(column);
                     self.count += 1;
                 }
                 while self.history.len() > cap {
                     self.history.pop_front();
+                    self.heats.pop_front();
                 }
             }
-            None => self.history.clear(),
+            None => {
+                self.history.clear();
+                self.heats.clear();
+            }
         }
         for (p, &l) in self.peaks.iter_mut().zip(&self.live) {
             if l >= p.0 {
@@ -330,17 +523,40 @@ fn gram_emitter(width: f32) -> f32 {
     (width * GRAM_EMITTER_SHARE).clamp(GRAM_EMITTER[0], GRAM_EMITTER[1])
 }
 
-/// A level's colour among `colours` at `GRAM_STOPS`; raised to
-/// `GRAM_CONTRAST` first, so only the loud bands are bright (most of
-/// music's bands sit in the upper half of the analyzer's range).
-pub fn gram_colour(level: f32, colours: &[Color32; 4]) -> Color32 {
-    let level = level.clamp(0.0, 1.0).powf(GRAM_CONTRAST);
-    let i = GRAM_STOPS
-        .windows(2)
-        .position(|w| level <= w[1])
-        .unwrap_or(GRAM_STOPS.len() - 2);
-    let t = (level - GRAM_STOPS[i]) / (GRAM_STOPS[i + 1] - GRAM_STOPS[i]);
-    let c = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
-    let (a, b) = (colours[i], colours[i + 1]);
-    Color32::from_rgb(c(a.r(), b.r()), c(a.g(), b.g()), c(a.b(), b.b()))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_stands_out_of_a_wall_and_its_start_is_bright() {
+        let mut wall = vec![0.6; 100];
+        wall[40] = 0.85;
+        let h = heat(&wall, Some(&wall));
+        assert!(h[40] > 1.8 * h[70], "{} {}", h[40], h[70]);
+        // Just started, it is brighter; silence is dark.
+        let started = heat(&wall, Some(&vec![0.0; 100]));
+        assert!(started[70] > 1.3 * h[70], "{} {}", started[70], h[70]);
+        assert!(started.iter().all(|h| (0.0..1.0).contains(h)));
+        assert!(heat(&[0.0; 40], None).iter().all(|&h| h == 0.0));
+    }
+
+    #[test]
+    fn the_colours_go_from_the_ground_to_the_brightest() {
+        let ground = palette::list_bg();
+        let visual = palette::visual_for(Visual::Spectrogram);
+        let colours = gram_colours(visual, ground, 8);
+        assert_eq!(colours.len(), 8);
+        assert_eq!(shade(&colours[3], 0.0), ground);
+        assert_eq!(shade(&colours[3], 1.0), visual.at(1.0, 3.0 / 7.0));
+    }
+
+    #[test]
+    fn the_glow_spreads_and_keeps_its_light() {
+        let mut cells = vec![[0.0; 3]; 15 * 9];
+        cells[4 * 15 + 7] = [100.0, 50.0, 0.0];
+        blur(&mut cells, 15, 9);
+        let sum: f32 = cells.iter().map(|c| c[0]).sum();
+        assert!((sum - 100.0).abs() < 0.1, "{sum}");
+        assert!(cells[4 * 15 + 7][0] < 30.0 && cells[3 * 15 + 6][0] > 1.0);
+    }
 }

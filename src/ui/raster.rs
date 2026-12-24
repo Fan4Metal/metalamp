@@ -19,6 +19,9 @@ pub struct Renderer {
     textures: HashMap<TextureId, ([usize; 2], Vec<Color32>)>,
     /// Pixels a point.
     scale: f32,
+    /// Textures read between their pixels, as a graphics card does, not at
+    /// the nearest (enough for text, drawn a pixel for a pixel).
+    pub smooth: bool,
 }
 
 impl Renderer {
@@ -27,6 +30,7 @@ impl Renderer {
             ctx: egui::Context::default(),
             textures: HashMap::new(),
             scale,
+            smooth: false,
         }
     }
 
@@ -149,9 +153,13 @@ impl Renderer {
                         std::array::from_fn(|j| ca[j] * l[0] + cb[j] * l[1] + cc[j] * l[2]);
                     if let Some((size, pixels)) = texture {
                         let uv = v[0].uv.to_vec2() * l[0] + v[1].uv.to_vec2() * l[1] + v[2].uv.to_vec2() * l[2];
-                        let tx = ((uv.x * size[0] as f32) as usize).min(size[0] - 1);
-                        let ty = ((uv.y * size[1] as f32) as usize).min(size[1] - 1);
-                        let t = pixels[ty * size[0] + tx].to_array().map(|c| c as f32 / 255.0);
+                        let t = if self.smooth {
+                            between(*size, pixels, uv)
+                        } else {
+                            let tx = ((uv.x * size[0] as f32) as usize).min(size[0] - 1);
+                            let ty = ((uv.y * size[1] as f32) as usize).min(size[1] - 1);
+                            pixels[ty * size[0] + tx].to_array().map(|c| c as f32 / 255.0)
+                        };
                         for j in 0..4 {
                             src[j] *= t[j];
                         }
@@ -164,6 +172,21 @@ impl Renderer {
             }
         }
     }
+}
+
+/// The texture's colour at `uv`, between the four pixels about it.
+fn between(size: [usize; 2], pixels: &[Color32], uv: Vec2) -> [f32; 4] {
+    let place = |u: f32, n: usize| {
+        let x = (u * n as f32 - 0.5).clamp(0.0, (n - 1) as f32);
+        let i = (x as usize).min(n.saturating_sub(2));
+        (i, (i + 1).min(n - 1), x - i as f32)
+    };
+    let ((x0, x1, tx), (y0, y1, ty)) = (place(uv.x, size[0]), place(uv.y, size[1]));
+    let at = |x: usize, y: usize| pixels[y * size[0] + x].to_array().map(|c| c as f32 / 255.0);
+    let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+    std::array::from_fn(|j| {
+        (a[j] + (b[j] - a[j]) * tx) * (1.0 - ty) + (c[j] + (d[j] - c[j]) * tx) * ty
+    })
 }
 
 /// A picture's pixels as RGB bytes.
