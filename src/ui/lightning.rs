@@ -1,14 +1,20 @@
-//! Lightning: a glowing core in the middle of the display that swells
-//! with the bass, crackling with short tendrils as many as the treble is
-//! loud (a plasma globe's); faint arcs flickering from it to both ends
+//! Lightning: a ball of it in the middle of the display (`Ball`), a
+//! plasma globe that swells with the bass and flares with each strike:
+//! threads from its heart to its wavering skin, clouds of light turning in
+//! it, short tendrils off it as many as the treble is loud; faint arcs
+//! flickering from it to both ends
 //! while there is sound, drawn anew every `ARC_S`; and on each beat
 //! (`Pulse`, the analysis's beat) bolts striking from it
 //! to the display's edges, as real lightning does: a leader grows from the
-//! core to the edge in `LEADER_S` with a bright tip, its branches growing
+//! ball's skin to the edge in `LEADER_S` with a bright tip, its branches growing
 //! from it as it passes (and branches of branches), then the return
 //! stroke lights the whole channel white-hot, lights the sky about it,
 //! throws sparks where it hits the edge, and flickers once or twice more
-//! along the same channel (`Bolt::pulses`) before its glow fades. Sharp
+//! along the same channel (`Bolt::pulses`) before its glow fades. What
+//! is left of the channel (`Trace`) rises, breaks up into beads and
+//! crackles with short discharges (`Kind::Spur`), others creeping along
+//! the edge it hit; a strong beat sends a ring of light out from the ball
+//! (`waves`). Sharp
 //! accents above the bass make smaller strikes, and a loud passage
 //! without either strikes now and then too. A bolt is a path of
 //! midpoint displacement: each span's middle moved across it by a random
@@ -19,7 +25,7 @@
 //!
 //! While the tempo is sure (`BeatInfo::locked`) the bolts strike on the
 //! beats of the bar (`BeatInfo::hit`), every fourth beat `DOWNBEAT`
-//! stronger, a loud passage strikes no more of its own, and the core's
+//! stronger, a loud passage strikes no more of its own, and the ball's
 //! tendrils gather towards each beat (by `CHARGE` and the square of the
 //! phase), a charge building up to the strike.
 
@@ -29,7 +35,7 @@ use std::f32::consts::TAU;
 use crate::palette;
 use crate::audio::analysis::{Needs, OnsetLayout};
 use super::scene::{Beat, Scene, Sound};
-use super::draw::{Rng, ellipse, glow, ribbon};
+use super::draw::{Rng, blob, ellipse, glow, ribbon, ring};
 
 /// The bands of the levels fed.
 pub const BANDS: usize = 32;
@@ -37,7 +43,7 @@ pub const BANDS: usize = 32;
 /// are none.
 const ARC_S: f32 = 0.07;
 const ARC_FROM: f32 = 0.15;
-/// The core's tendrils are drawn anew this often, at most `TENDRILS` of
+/// The ball's tendrils are drawn anew this often, at most `TENDRILS` of
 /// them with the treble loud, none under `TENDRIL_FROM`.
 const TENDRIL_S: f32 = 0.05;
 const TENDRILS: f32 = 7.0;
@@ -77,6 +83,28 @@ const SPARKS: f32 = 18.0;
 const GRAVITY: f32 = 420.0;
 const DRAG: f32 = 2.5;
 const MOST_SPARKS: usize = 240;
+/// What a stroke leaves of its channel glows this long, breaking up into
+/// beads; at most `MOST_TRACES` of them.
+const TRACE_S: (f32, f32) = (0.8, 1.3);
+const MOST_TRACES: usize = 14;
+/// The beads are this far apart at least; a display lower than
+/// `BEAD_HEIGHT` has none (they would fill it).
+const BEAD_GAP: f32 = 9.0;
+const BEAD_HEIGHT: f32 = 40.0;
+/// The discharges left about it: a chance of one this often.
+const CRACKLE_S: f32 = 0.045;
+/// The ball in the middle: its radius, a share of the display's height,
+/// how long it takes to grow and to go out when nothing is heard, the
+/// threads from its heart to its skin, and the points of the skin.
+const BALL: f32 = 0.22;
+const BALL_GROWS_S: f32 = 0.4;
+const THREADS: usize = 11;
+const SKIN: usize = 48;
+/// A beat at least `WAVE_FROM` strong sends a ring of light out from the
+/// ball, spreading and fading in `WAVE_S`, `WAVE_GAP_S` after the last.
+const WAVE_FROM: f32 = 0.6;
+const WAVE_S: f32 = 0.5;
+const WAVE_GAP_S: f32 = 1.4;
 /// The full bar's display height, which the widths and speeds are for.
 const REFERENCE_HEIGHT: f32 = 118.0;
 
@@ -85,6 +113,9 @@ enum Kind {
     Strike,
     Arc,
     Tendril,
+    /// A short discharge: what is left about a channel or creeps along
+    /// the edge it hit, and those the ball throws at an accent.
+    Spur,
 }
 
 struct Path {
@@ -159,6 +190,36 @@ struct Spark {
     place: f32,
 }
 
+/// What a stroke leaves of a path of its channel: a glow that rises and
+/// breaks up into beads, as each point of it lasts its own time.
+struct Trace {
+    points: Vec<Pos2>,
+    /// How long each point lasts, a share of `life`.
+    lasts: Vec<f32>,
+    /// Each point's own drift, in points a second.
+    drift: Vec<Vec2>,
+    /// Where the main path hit the edge, as the bolt's.
+    hit: Option<(Pos2, Vec2)>,
+    age: f32,
+    life: f32,
+    strength: f32,
+    width: f32,
+}
+
+/// The ball of lightning in the middle.
+#[derive(Default)]
+struct Ball {
+    /// How much of it there is: grows to 1, falls to 0 in silence.
+    grown: f32,
+    /// The time its skin and its clouds move by, faster with the sound.
+    sway: f32,
+    /// The light of a strike from it, fading.
+    flare: f32,
+    /// The ways its threads go, and the threads, in its radii.
+    ways: Vec<f32>,
+    threads: Vec<Vec<Pos2>>,
+}
+
 pub struct Lightning {
     rng: Rng,
     /// The beat heard and the tempo (`scene::Beat`), set before each feed.
@@ -168,6 +229,14 @@ pub struct Lightning {
     pub accent: f32,
     bolts: Vec<Bolt>,
     sparks: Vec<Spark>,
+    traces: Vec<Trace>,
+    ball: Ball,
+    /// The rings of light sent out by the ball: their ages.
+    waves: Vec<f32>,
+    /// The display's height, which the bolts keep within.
+    height: f32,
+    since_crackle: f32,
+    since_wave: f32,
     /// The treble shown (falling as the beat's levels do).
     treble: f32,
     since_strike: f32,
@@ -191,6 +260,12 @@ impl Lightning {
             accent: 0.0,
             bolts: Vec::new(),
             sparks: Vec::new(),
+            traces: Vec::new(),
+            ball: Ball::default(),
+            waves: Vec::new(),
+            height: 0.0,
+            since_crackle: 0.0,
+            since_wave: WAVE_GAP_S,
             treble: 0.0,
             since_strike: 0.0,
             since_arcs: 0.0,
@@ -206,6 +281,7 @@ impl Lightning {
         if levels.is_some() && !moved {
             return;
         }
+        self.height = size.y;
         for b in &mut self.bolts {
             b.age += dt;
         }
@@ -224,6 +300,8 @@ impl Lightning {
             if b.kind == Kind::Strike && !b.struck && b.age >= LEADER_S {
                 let (hit, strength) = (b.hit, b.strength);
                 self.bolts[i].struck = true;
+                self.leave_traces(i, scale);
+                self.ball.flare = self.ball.flare.max(strength);
                 if let Some((at, inward)) = hit {
                     self.throw_sparks(at, inward, strength, size, scale);
                 }
@@ -232,6 +310,9 @@ impl Lightning {
         self.since_strike += dt;
         self.since_arcs += dt;
         self.since_tendrils += dt;
+        self.since_crackle += dt;
+        self.since_wave += dt;
+        self.crackle(dt, scale);
         // The tempo sure, its beats of the bar are the strikes.
         self.beat.follow(levels.is_some(), dt);
         let (r, locked) = (self.beat.rhythm, self.beat.locked());
@@ -243,6 +324,11 @@ impl Lightning {
         let treble = mean(&bands[bands.len() * 2 / 3..]);
         self.treble = treble.max(self.treble - dt / 0.3).max(0.0);
         let level = mean(bands);
+        self.move_ball(levels.is_some(), dt);
+        if struck.is_some_and(|s| s >= WAVE_FROM) && self.since_wave >= WAVE_GAP_S {
+            self.since_wave = 0.0;
+            self.waves.push(0.0);
+        }
         if bands.is_empty() || size.x < 8.0 || size.y < 8.0 {
             return;
         }
@@ -253,6 +339,9 @@ impl Lightning {
         if let Some(strength) = struck.or(secondary).or(loud) {
             self.strike(size, strength);
             self.since_strike = 0.0;
+        } else if let Some(strength) = accent {
+            // Too soon after a strike for another: a small discharge.
+            self.spit(size, strength, scale);
         }
         if self.since_arcs >= ARC_S {
             self.since_arcs = 0.0;
@@ -280,11 +369,20 @@ impl Lightning {
     pub fn active(&self) -> bool {
         !self.bolts.is_empty()
             || !self.sparks.is_empty()
+            || !self.traces.is_empty()
+            || !self.waves.is_empty()
+            || self.ball.grown > 0.0
             || self.beat.pulse.bass > 0.0
             || self.beat.pulse.level > 0.0
     }
 
-    /// Bolts from the middle to the edges, more of them the stronger.
+    /// Where the ball's skin is on the way from the middle to `target`.
+    fn skin(&self, size: Vec2, target: Pos2) -> Pos2 {
+        let centre = pos2(size.x / 2.0, size.y / 2.0);
+        centre + (target - centre).normalized() * size.y * BALL * 0.9
+    }
+
+    /// Bolts from the ball to the edges, more of them the stronger.
     fn strike(&mut self, size: Vec2, strength: f32) {
         let centre = pos2(size.x / 2.0, size.y / 2.0);
         for _ in 0..1 + (strength * 2.0) as usize {
@@ -310,7 +408,10 @@ impl Lightning {
                     vec2(0.0, if top { 1.0 } else { -1.0 }),
                 )
             };
-            let main = self.path(centre, target, DEPTH, ROUGHNESS);
+            // It leaves the ball where it will, not straight at its aim.
+            let way = target + vec2(0.0, size.y * self.rng.between(-1.2, 1.2));
+            let from = self.skin(size, way);
+            let main = self.path(from, target, DEPTH, ROUGHNESS);
             let step = LEADER_S / (main.len() - 1) as f32;
             let mut paths = vec![Path {
                 points: main,
@@ -379,16 +480,20 @@ impl Lightning {
             * if self.rng.unit() < 0.5 { -1.0 } else { 1.0 };
         let (sin, cos) = turn.sin_cos();
         let length = self.rng.between(least, most);
-        let end = start + vec2(way.x * cos - way.y * sin, way.x * sin + way.y * cos) * length;
+        let mut end = start + vec2(way.x * cos - way.y * sin, way.x * sin + way.y * cos) * length;
+        end.y = end.y.clamp(0.0, self.height.max(0.0));
         (at, self.path(start, end, depth, ROUGHNESS * 1.1))
     }
 
     /// A faint arc from the middle to one end.
     fn arc(&mut self, size: Vec2, right: bool, level: f32) {
         let centre = pos2(size.x / 2.0, size.y / 2.0);
+        let turn = self.rng.between(-0.8, 0.8);
         let x = if right { size.x } else { 0.0 };
         let target = pos2(x, centre.y + size.y * 0.6 * (self.rng.unit() - 0.5));
-        let path = self.path(centre, target, DEPTH, ROUGHNESS * 0.8);
+        let side = if right { 1.0 } else { -1.0 };
+        let from = self.skin(size, centre + vec2(side, turn));
+        let path = self.path(from, target, DEPTH, ROUGHNESS * 0.8);
         self.bolts.push(Bolt {
             kind: Kind::Arc,
             paths: vec![Path {
@@ -406,13 +511,15 @@ impl Lightning {
         });
     }
 
-    /// A short crackling tendril from the core, a plasma globe's.
+    /// A short crackling tendril off the ball's skin.
     fn tendril(&mut self, size: Vec2, treble: f32) {
         let centre = pos2(size.x / 2.0, size.y / 2.0);
         let angle = self.rng.unit() * TAU;
-        let reach = size.y.min(size.x) * self.rng.between(0.2, 0.42) * (0.6 + 0.6 * treble);
-        let end = centre + vec2(angle.cos() * 1.4, angle.sin()) * reach;
-        let path = self.path(centre, end, 3, 0.3);
+        let reach = size.y.min(size.x) * self.rng.between(0.14, 0.36) * (0.6 + 0.6 * treble);
+        let from = self.skin(size, centre + Vec2::angled(angle));
+        let lean = Vec2::angled(angle + self.rng.between(-0.5, 0.5));
+        let end = from + vec2(lean.x * 1.4, lean.y) * reach;
+        let path = self.path(from, end, 3, 0.3);
         self.bolts.push(Bolt {
             kind: Kind::Tendril,
             paths: vec![Path {
@@ -428,6 +535,140 @@ impl Lightning {
             hit: None,
             struck: true,
         });
+    }
+
+    /// A short discharge from `a` to `b`.
+    fn spur(&mut self, a: Pos2, b: Pos2, width: f32, life: f32, strength: f32) {
+        // Spans of about 5 points.
+        let depth = ((b - a).length() / 5.0).max(2.0).log2().round().clamp(2.0, 5.0) as u32;
+        let path = self.path(a, b, depth, 0.3);
+        self.bolts.push(Bolt {
+            kind: Kind::Spur,
+            paths: vec![Path { points: path, start: 0.0, width }],
+            step: 0.0,
+            age: 0.0,
+            life,
+            strength,
+            pulses: Vec::new(),
+            hit: None,
+            struck: true,
+        });
+    }
+
+    /// The traces left by the channel of bolt `i`: its main path and its
+    /// own branches, not theirs.
+    fn leave_traces(&mut self, i: usize, scale: f32) {
+        let b = &self.bolts[i];
+        let (strength, hit) = (b.strength, b.hit);
+        for (k, path) in b.paths.iter().enumerate().filter(|(_, p)| p.width > 0.5) {
+            // The points between last less, each its own time.
+            let rng = &mut self.rng;
+            let lasts = path.points.iter().map(|_| 0.3 + 0.7 * rng.unit().powi(2)).collect();
+            let drift = path
+                .points
+                .iter()
+                .map(|_| vec2(rng.between(-5.0, 5.0), rng.between(-13.0, -2.0)) * scale)
+                .collect();
+            self.traces.push(Trace {
+                points: path.points.clone(),
+                lasts,
+                drift,
+                hit: hit.filter(|_| k == 0),
+                age: 0.0,
+                life: rng.between(TRACE_S.0, TRACE_S.1) * (0.6 + 0.4 * strength),
+                strength,
+                width: path.width,
+            });
+        }
+        let over = self.traces.len().saturating_sub(MOST_TRACES);
+        self.traces.drain(..over);
+    }
+
+    /// The traces and the waves move on; short discharges run along the
+    /// traces, leap off them and creep along the edges hit, fewer as they
+    /// fade.
+    fn crackle(&mut self, dt: f32, scale: f32) {
+        for t in &mut self.traces {
+            t.age += dt;
+            for (p, d) in t.points.iter_mut().zip(&t.drift) {
+                *p += *d * dt;
+            }
+        }
+        self.traces.retain(|t| t.age < t.life);
+        for age in &mut self.waves {
+            *age += dt;
+        }
+        self.waves.retain(|age| *age < WAVE_S);
+        if self.since_crackle < CRACKLE_S {
+            return;
+        }
+        self.since_crackle = 0.0;
+        for i in 0..self.traces.len() {
+            let t = &self.traces[i];
+            let left = 1.0 - t.age / t.life;
+            // The stroke itself outshines them.
+            if t.age < 0.1 || left < 0.2 {
+                continue;
+            }
+            let (strength, n, hit) = (t.strength, t.points.len(), t.hit);
+            if self.rng.unit() < 0.55 * left * (0.4 + 0.6 * strength) {
+                let from = (self.rng.unit() * (n - 1) as f32) as usize;
+                let a = self.traces[i].points[from];
+                let b = if self.rng.unit() < 0.5 {
+                    let on = 2 + (self.rng.unit() * 5.0) as usize;
+                    self.traces[i].points[(from + on).min(n - 1)]
+                } else {
+                    a + Vec2::angled(self.rng.unit() * TAU) * self.rng.between(9.0, 24.0) * scale
+                };
+                let life = self.rng.between(0.05, 0.11);
+                self.spur(a, b, 0.45, life, 0.45 + 0.5 * left);
+            }
+            if let Some((at, inward)) = hit
+                && self.rng.unit() < 1.1 * left
+            {
+                let way = if self.rng.unit() < 0.5 { -1.0 } else { 1.0 };
+                let end = at
+                    + inward.rot90() * way * self.rng.between(14.0, 60.0) * scale * left
+                    + inward * self.rng.between(1.0, 9.0) * scale;
+                let life = self.rng.between(0.05, 0.1);
+                self.spur(at + inward, end, 0.55, life, 0.4 + 0.6 * left);
+            }
+        }
+    }
+
+    /// The ball grows while there is sound and goes out without; its
+    /// threads wander and are drawn anew every `TENDRIL_S`.
+    fn move_ball(&mut self, sounding: bool, dt: f32) {
+        let b = &mut self.ball;
+        let grows = if sounding { 1.0 } else { -1.0 };
+        b.grown = (b.grown + grows * dt / BALL_GROWS_S).clamp(0.0, 1.0);
+        b.sway += dt * (0.7 + 1.6 * self.beat.pulse.bass);
+        b.flare *= (-dt / 0.14).exp();
+        if b.ways.is_empty() {
+            b.ways = (0..THREADS).map(|i| TAU * i as f32 / THREADS as f32).collect();
+        }
+        for w in &mut b.ways {
+            *w += self.rng.between(-3.4, 3.8) * dt;
+        }
+        if b.threads.is_empty() || self.since_tendrils >= TENDRIL_S {
+            b.threads.clear();
+            for w in &b.ways {
+                let end = Vec2::angled(*w).to_pos2();
+                b.threads.push(jagged(&mut self.rng, Pos2::ZERO, end, 3, 0.26, None));
+            }
+        }
+    }
+
+    /// The ball throws a small discharge to the top or the bottom.
+    fn spit(&mut self, size: Vec2, strength: f32, scale: f32) {
+        let up = self.rng.unit() < 0.5;
+        let x = size.x / 2.0 + size.y * self.rng.between(-1.1, 1.1);
+        let end = pos2(x, if up { 0.0 } else { size.y });
+        let life = self.rng.between(0.12, 0.2);
+        self.spur(self.skin(size, end), end, 0.7, life, 0.5 + 0.5 * strength);
+        self.ball.flare = self.ball.flare.max(0.4 * strength);
+        let inward = vec2(0.0, if up { 1.0 } else { -1.0 });
+        self.throw_sparks(end, inward, 0.1, size, scale);
     }
 
     /// Sparks thrown into the display from `at`, where a bolt hit.
@@ -454,24 +695,9 @@ impl Lightning {
         }
     }
 
-    /// A jagged path from `a` to `b`: its spans halved `depth` times,
-    /// each middle moved across its span by up to `roughness` of it.
+    /// A `jagged` path within the display.
     fn path(&mut self, a: Pos2, b: Pos2, depth: u32, roughness: f32) -> Vec<Pos2> {
-        let mut points = vec![a, b];
-        for _ in 0..depth {
-            let mut next = Vec::with_capacity(points.len() * 2);
-            for w in points.windows(2) {
-                let (p, q) = (w[0], w[1]);
-                let span = q - p;
-                let across = vec2(-span.y, span.x);
-                let shift = (self.rng.unit() * 2.0 - 1.0) * roughness;
-                next.push(p);
-                next.push(p + span / 2.0 + across * shift);
-            }
-            next.push(b);
-            points = next;
-        }
-        points
+        jagged(&mut self.rng, a, b, depth, roughness, Some(self.height))
     }
 
     pub fn paint(&self, painter: &Painter, rect: Rect) {
@@ -518,6 +744,12 @@ impl Lightning {
             mesh.add_triangle(i, i + 2, i + 3);
         }
 
+        let mut shown: Vec<Pos2> = Vec::with_capacity(1 << (DEPTH + 2));
+        let shown_at = |shown: &mut Vec<Pos2>, points: &[Pos2], offset: Vec2| {
+            shown.clear();
+            shown.extend(points.iter().map(|p| *p + offset));
+        };
+
         // The sky lit about each stroke, and the edge where it hit.
         for b in self.bolts.iter().filter(|b| b.kind == Kind::Strike) {
             let Some(t) = b.after() else {
@@ -546,9 +778,37 @@ impl Lightning {
             }
         }
 
+        // What is left of the channels: a glow breaking up into beads.
+        for t in &self.traces {
+            let k = t.age / t.life;
+            // It shows as the stroke's own light goes.
+            let shows = (t.age / 0.15).min(1.0) * (0.5 + 0.5 * t.strength);
+            let light = |i: usize| ((t.lasts[i] - k) / 0.35).clamp(0.0, 1.0) * shows;
+            shown_at(&mut shown, &t.points, offset);
+            ribbon(
+                &mut mesh,
+                &shown,
+                |_| (2.2 + 3.0 * k) * t.width * thick,
+                |i, p| glow(colours.at(0.9, place(p)), 0.34 * light(i) * haze, dark),
+                true,
+            );
+            // The beads gather once the glow between them goes.
+            let beads = ((k - 0.2) / 0.25).clamp(0.0, 1.0);
+            let mut last: Option<Pos2> = None;
+            for (i, &p) in shown.iter().enumerate().filter(|(i, _)| t.lasts[*i] > 0.6) {
+                if rect.height() < BEAD_HEIGHT || last.is_some_and(|l| (p - l).length() < BEAD_GAP * thick) {
+                    continue;
+                }
+                last = Some(p);
+                let r = (1.2 + 2.2 * t.lasts[i]) * t.width.sqrt() * thick;
+                let l = light(i) * beads;
+                ellipse(&mut mesh, p, Vec2::splat(r * 1.9), glow(colours.at(1.0, place(p)), 0.3 * l * haze, dark));
+                ellipse(&mut mesh, p, Vec2::splat(r * 0.6), glow(hot(place(p), 0.4), 0.8 * l, dark));
+            }
+        }
+
         // The channels: a wide soft halo, a coloured glow, a hot core,
         // each narrowing to the tips.
-        let mut shown = Vec::with_capacity(1 << (DEPTH + 2));
         for b in &self.bolts {
             let leading = b.after().is_none();
             let strike = b.kind == Kind::Strike;
@@ -569,6 +829,7 @@ impl Lightning {
                 }
                 Kind::Arc => (0.12 * s * h, 0.55 * s * h, 0.45 * s * h, 0.0),
                 Kind::Tendril => (0.12 * s * h, 0.55 * s * h, 0.8 * s * h, 0.3),
+                Kind::Spur => (0.14 * s * h, 0.6 * s * h, 0.9 * s * h, 0.6 * h),
             };
             let hot_light = if strike { h } else { 0.0 };
             let base = if strike { 1.0 + 0.8 * b.strength } else { 1.0 } * thick;
@@ -645,17 +906,18 @@ impl Lightning {
             let t = s.age / s.life;
             let light = (1.0 - t * t) * (1.0 - t).sqrt();
             let head = s.at + offset;
-            let tail = head - s.speed * 0.06;
+            // No longer than it has flown.
+            let tail = head - s.speed * s.age.min(0.05);
             let c = colours.at(1.0, s.place);
             ribbon(
                 &mut mesh,
                 &[head, tail],
-                |i| if i == 0 { 0.5 * thick } else { 0.1 },
+                |i| if i == 0 { 1.0 * thick } else { 0.5 },
                 |i, _| {
                     let c = if i == 0 { hot(s.place, 1.0 - t) } else { c };
                     glow(c, if i == 0 { light } else { 0.0 }, dark)
                 },
-                false,
+                true,
             );
             ellipse(
                 &mut mesh,
@@ -665,32 +927,119 @@ impl Lightning {
             );
         }
 
-        // The core: a glow fading from its middle, a bright heart in it.
-        let lit = self.beat.pulse.level.max(self.beat.pulse.bass);
-        let r = (4.0 + 10.0 * self.beat.pulse.bass + 5.0 * flash) * thick;
-        let heart = hot(0.5, flash);
-        ellipse(
-            &mut mesh,
-            centre,
-            vec2(r, r) * 2.4,
-            glow(colours.at(1.0, 0.5), (0.35 + 0.4 * lit + 0.4 * flash) * haze, dark),
-        );
-        ellipse(
-            &mut mesh,
-            centre,
-            vec2(r, r) * 0.9,
-            glow(heart, 0.5 + 0.5 * lit.max(flash), dark),
-        );
-        if lit > 0.0 {
-            ellipse(
-                &mut mesh,
-                centre,
-                Vec2::splat((r * 0.45).max(2.0)),
-                glow(heart, 1.0, dark),
-            );
+        // The rings of light a strong beat sends out from the ball.
+        let bass = self.beat.pulse.bass;
+        let ball = &self.ball;
+        let radius = rect.height() * BALL;
+        for age in &self.waves {
+            let k = age / WAVE_S;
+            let left = (1.0 - k) * (1.0 - k);
+            let r = radius * (1.0 + 4.5 * (1.0 - (1.0 - k).powi(2)));
+            ring(&mut mesh, centre, r, (2.0 + 9.0 * k) * thick, glow(colours.at(1.0, 0.5), 0.55 * left * haze, dark));
         }
+
+        // The ball: a halo, a dark globe the bolts end at, clouds of light
+        // turning in it, threads from its heart to its skin, the skin
+        // itself wavering, a hot heart. Going out it shrinks to an ember.
+        let (g, f) = (ball.grown, ball.flare);
+        let lit = g * (0.55 + 0.45 * bass);
+        let r = radius * (0.3 + 0.7 * g) * (0.92 + 0.2 * bass + 0.12 * f);
+        let middle = colours.at(1.0, 0.5);
+        for (reach, light) in [(5.5, 0.12), (3.0, 0.2), (1.8, 0.3)] {
+            let light = light * (0.3 + 0.7 * lit + 0.8 * f) * haze;
+            ellipse(&mut mesh, centre, Vec2::splat(r * reach), glow(middle, light, dark));
+        }
+        // On a light ground a pale globe, or its threads would not show.
+        let globe = if dark {
+            colours.at(0.1, 0.5).gamma_multiply(0.6 * g)
+        } else {
+            middle.gamma_multiply(0.14 * g)
+        };
+        blob(&mut mesh, centre, Vec2::splat(r * 0.96), 0.0, globe);
+        ellipse(&mut mesh, centre, Vec2::splat(r * 1.1), glow(middle, (0.2 + 0.3 * lit + 0.25 * f) * haze, dark));
+        for i in 0..5 {
+            let i = i as f32;
+            let turn = ball.sway * (0.8 + 0.23 * i) * if i as i32 % 2 == 0 { 1.0 } else { -1.0 } + 1.7 * i;
+            let out = 0.42 + 0.14 * (ball.sway * 0.9 + 2.1 * i).sin();
+            let at = centre + vec2(turn.cos(), turn.sin() * 0.85) * r * out;
+            let c = colours.at(1.0, if i as i32 % 2 == 0 { 0.12 } else { 0.38 });
+            ellipse(&mut mesh, at, Vec2::splat(r * 0.5), glow(c, 0.42 * lit * haze, dark));
+        }
+        // The skin's radius on the way `a`: waves running round it, taller
+        // with the bass.
+        let skin = |a: f32| {
+            let s = ball.sway * 3.0;
+            let wave = 0.5 * (3.0 * a + s).sin() + 0.35 * (5.0 * a - 1.4 * s).sin() + 0.25 * (9.0 * a + 2.2 * s).sin();
+            r * (1.0 + (0.025 + 0.05 * bass + 0.05 * f) * wave)
+        };
+        for (thread, way) in ball.threads.iter().zip(&ball.ways) {
+            let long = skin(*way);
+            shown.clear();
+            shown.extend(thread.iter().map(|p| centre + p.to_vec2() * long));
+            ribbon(&mut mesh, &shown, |i| (1.0 + 0.12 * i as f32) * thick, |_, p| glow(colours.at(1.0, place(p)), 0.45 * lit, dark), true);
+            ribbon(
+                &mut mesh,
+                &shown,
+                |_| 0.12 * thick,
+                |i, _| glow(hot(0.5, 0.4), (0.4 + 0.05 * i as f32) * lit, dark),
+                false,
+            );
+            let touch = shown[shown.len() - 1];
+            ellipse(&mut mesh, touch, Vec2::splat(r * 0.2), glow(hot(0.5, 0.4), 0.5 * lit, dark));
+        }
+        shown.clear();
+        shown.extend((0..=SKIN).map(|i| {
+            let a = TAU * i as f32 / SKIN as f32;
+            centre + Vec2::angled(a) * skin(a)
+        }));
+        ribbon(&mut mesh, &shown, |_| r * 0.26, |_, _| glow(middle, 0.4 * lit + 0.3 * f, dark), true);
+        ribbon(&mut mesh, &shown, |_| 0.9 * thick, |_, _| glow(hot(0.5, 0.3 + 0.5 * f), 0.55 * lit + 0.35 * f, dark), true);
+        // Where the bolts leave it.
+        for b in self.bolts.iter().filter(|b| b.kind == Kind::Strike) {
+            let from = b.paths[0].points[0] + offset;
+            let light = b.hot() * (0.5 + 0.5 * b.strength);
+            ellipse(&mut mesh, from, Vec2::splat(r * 0.5), glow(hot(0.5, 0.8), light * haze, dark));
+        }
+        let heart = hot(0.5, 0.5 + 0.5 * f);
+        ellipse(&mut mesh, centre, Vec2::splat(r * (0.5 + 0.35 * f)), glow(heart, 0.3 * lit + 0.25 * f, dark));
+        ellipse(&mut mesh, centre, Vec2::splat((r * (0.2 + 0.14 * f)).max(2.0)), glow(heart, 0.35 + 0.65 * g, dark));
         painter.add(mesh);
     }
+}
+
+/// A jagged path from `a` to `b`: its spans halved `depth` times, each
+/// middle moved across its span by up to `roughness` of it; within
+/// `height`, moved the other way where it would leave it.
+fn jagged(
+    rng: &mut Rng,
+    a: Pos2,
+    b: Pos2,
+    depth: u32,
+    roughness: f32,
+    height: Option<f32>,
+) -> Vec<Pos2> {
+    let mut points = vec![a, b];
+    for _ in 0..depth {
+        let mut next = Vec::with_capacity(points.len() * 2);
+        for w in points.windows(2) {
+            let (p, q) = (w[0], w[1]);
+            let span = q - p;
+            let across = vec2(-span.y, span.x);
+            let shift = (rng.unit() * 2.0 - 1.0) * roughness;
+            let mut middle = p + span / 2.0 + across * shift;
+            if let Some(h) = height
+                && !(h * 0.03..=h * 0.97).contains(&middle.y)
+            {
+                middle = p + span / 2.0 - across * shift;
+                middle.y = middle.y.clamp(0.0, h.max(0.0));
+            }
+            next.push(p);
+            next.push(middle);
+        }
+        next.push(b);
+        points = next;
+    }
+    points
 }
 
 impl Scene for Lightning {
@@ -758,7 +1107,9 @@ mod tests {
         for b in strikes(&l) {
             let main = &b.paths[0].points;
             assert_eq!(main.len(), (1 << DEPTH) + 1);
-            assert_eq!(main[0], pos2(300.0, 45.0));
+            // From the ball's skin.
+            let out = (main[0] - pos2(300.0, 45.0)).length();
+            assert!((out - 90.0 * BALL * 0.9).abs() < 0.01, "{out}");
             let end = main[main.len() - 1];
             assert!(
                 end.x == 0.0 || end.x == 600.0 || end.y == 0.0 || end.y == 90.0,
@@ -855,6 +1206,40 @@ mod tests {
             }
         }
         assert!(late > early * 2, "{early} {late}");
+    }
+
+    #[test]
+    fn a_strike_leaves_beads_and_the_ball_flares() {
+        let mut l = Lightning::new();
+        let size = vec2(760.0, 118.0);
+        let levels = [0.5; BANDS];
+        let (mut waves, mut spurs) = (0, 0);
+        // Ten seconds, a beat every half.
+        for frame in 0..500 {
+            let struck = frame % 25 == 0;
+            l.beat.pulse.struck = struck.then_some(0.9);
+            l.feed(Some(&levels), true, 0.02, size);
+            waves += l.waves.iter().filter(|a| **a == 0.0).count();
+            spurs += l.bolts.iter().filter(|b| b.kind == Kind::Spur && b.age == 0.0).count();
+            assert!(l.traces.len() <= MOST_TRACES);
+            // The bolts keep in the display.
+            for b in strikes(&l) {
+                assert!(b.paths[0].points.iter().all(|p| (0.0..=size.y).contains(&p.y)));
+            }
+        }
+        assert_eq!(l.ball.grown, 1.0);
+        assert_eq!(l.ball.threads.len(), THREADS);
+        assert!(l.ball.flare > 0.0 && !l.traces.is_empty());
+        // One in three beats, `WAVE_GAP_S` apart.
+        assert_eq!(waves, 7);
+        assert!(spurs >= 30, "{spurs}");
+        // Silence: the ball goes out.
+        l.beat.pulse = Default::default();
+        for _ in 0..75 {
+            l.feed(None, false, 0.02, size);
+        }
+        assert_eq!(l.ball.grown, 0.0);
+        assert!(!l.active());
     }
 
     #[test]
