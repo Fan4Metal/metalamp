@@ -427,18 +427,19 @@ const MOST_ACROSS: usize = 7;
 /// dark ground.
 fn scheme(visual: Visual) -> Scheme {
     match visual {
-        // The sky at dawn: amber at the bass, gold, rose, lilac, a clear
-        // blue at the treble, all paler up the bar (tried before and found
-        // wanting by the user: Winamp's own, too like the Winamp swatch; a
-        // hot neon of pink, orange and gold; a neon of magenta, violet and
-        // cyan; a deck's VFD, emerald to cyan with an amber top).
+        // Dusk: rose at the bass, violet, blue at the treble, out of an
+        // indigo floor, paler up the bar (the user's choice of eight, two of
+        // them in one: gold and yellow are not to their taste; found wanting
+        // before: Winamp's own, a hot neon of pink, orange and gold, a deck's
+        // VFD from emerald to cyan, the sky at dawn from amber to blue).
         Visual::Spectrum | Visual::Off => Scheme {
             rows: &[
-                (0.0, &[0x8a2a08, 0x80480e, 0x7a3a4a, 0x3c4490, 0x14329a]),
-                (0.6, &[0xff6c24, 0xffb044, 0xffa49c, 0x8ea6ff, 0x3a86ff]),
-                (1.0, &[0xffa864, 0xffdc90, 0xffdcd8, 0xc8d8ff, 0x98c4ff]),
+                (0.0, &[0x3a1e88, 0x3c1e90, 0x2c2498, 0x162c90]),
+                (0.3, &[0x9a2c8c, 0x8a30b4, 0x5a40d0, 0x2458c4]),
+                (0.6, &[0xff4a6c, 0xf04cb0, 0x9a66ff, 0x3a9cff]),
+                (1.0, &[0xffac96, 0xffb0e0, 0xd0bcff, 0xa8e4ff]),
             ],
-            peak: &[0xffd8b0, 0xfff0c8, 0xffeeea, 0xe4ecff, 0xd0e4ff],
+            peak: &[0xffe0d6, 0xffe0f4, 0xeae0ff, 0xdcf2ff],
             by_level: false,
         },
         // Viridis from the middle line out (violet, blue, teal, green,
@@ -2776,13 +2777,13 @@ mod tests {
         assert!(with_own(dark, Visual::Fire).by_level());
         assert!(with_own(dark, Visual::Spectrogram).by_level());
         assert!(!with_own(dark, Visual::Curve).by_level());
-        // The spectrum's dawn: amber at the bass, blue at the treble, paler
+        // The spectrum's dusk: rose at the bass, blue at the treble, paler
         // up the bar; the mirrored one's seam lighter than what follows it.
-        let dawn = with_own(dark, Visual::Spectrum);
-        assert_ne!(dawn, with_own(dark, Visual::Mirror));
-        assert_eq!(dawn.at(0.6, 0.0), hex(0xff6c24));
-        assert_eq!(dawn.at(0.6, 1.0), hex(0x3a86ff));
-        assert!(luminance(dawn.at(1.0, 0.5)) > luminance(dawn.at(0.6, 0.5)));
+        let dusk = with_own(dark, Visual::Spectrum);
+        assert_ne!(dusk, with_own(dark, Visual::Mirror));
+        assert_eq!(dusk.at(0.6, 0.0), hex(0xff4a6c));
+        assert_eq!(dusk.at(0.6, 1.0), hex(0x3a9cff));
+        assert!(luminance(dusk.at(1.0, 0.5)) > luminance(dusk.at(0.6, 0.5)));
         let mirror = with_own(dark, Visual::Mirror);
         assert!(luminance(mirror.at(0.0, 0.5)) > luminance(mirror.at(0.12, 0.5)));
         // Between rows and across: the LED's yellow in its middle, the
