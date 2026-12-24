@@ -442,49 +442,44 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffe0d6, 0xffe0f4, 0xeae0ff, 0xdcf2ff],
             by_level: false,
         },
-        // Viridis from the middle line out (violet, blue, teal, green,
-        // yellow at the tips), a light periwinkle at the line itself so it
-        // glows as a seam (Viridis's dark violet there the user found too
-        // dark; Winamp's, then a sunset of amber, rose and violet before).
+        // Northern lights from the middle line out: a light periwinkle seam,
+        // indigo, teal, emerald, pale mint at the tips (Viridis with its
+        // yellow tips before; the seam the user chose then, its dark violet
+        // having been too dark; Winamp's, then a sunset before that).
         Visual::Mirror => Scheme {
             rows: &[
                 (0.0, &[0x9aaeff]),
-                (0.12, &[0x4a5ab0]),
-                (0.35, &[0x21918c]),
-                (0.7, &[0x5ec962]),
-                (1.0, &[0xfde725]),
+                (0.14, &[0x4a50d0]),
+                (0.38, &[0x1890b8]),
+                (0.62, &[0x1ed8a4]),
+                (1.0, &[0xc4ffe4]),
             ],
-            peak: &[0xffffff],
+            peak: &[0xe0fff4],
             by_level: true,
         },
-        // A hi-fi's meter: green, then yellow, orange and red at the top.
+        // A deck's display: azure to pale ice, and red from the 0 dB line
+        // up (a meter's green, yellow, orange and red before it).
         Visual::Led => Scheme {
             rows: &[
-                (0.0, &[0x18c850]),
-                (0.5, &[0x5ee83a]),
-                (0.7, &[0xffd21e]),
-                (0.85, &[0xff8a1a]),
-                (1.0, &[0xff2e2e]),
+                (0.0, &[0x1a5cff]),
+                (0.4, &[0x1cb4ff]),
+                (0.7, &[0x74e6ff]),
+                (0.72, &[0xff4a7c]),
+                (1.0, &[0xff1f44]),
             ],
-            peak: &[0xffece0],
+            peak: &[0xf0fbff],
             by_level: true,
         },
-        // Neon tubes: green at the bass, lime, yellow, orange, pink,
-        // violet, blue at the treble (the user asked for the tropical
-        // colours brighter, as neon; the sea's turquoise and azure as the
-        // main colours, then amber alone, were found out of place before).
+        // Neon tubes: coral at the bass, pink, violet, blue, cyan, mint at
+        // the treble (green, lime, yellow, orange, pink, violet and blue
+        // before: the yellow's fill was a muddy olive; the sea's turquoise
+        // and azure alone, then amber alone, were found out of place).
         Visual::Curve => Scheme {
             rows: &[
-                (
-                    0.0,
-                    &[0x00552a, 0x3a5500, 0x5a4a00, 0x5a2400, 0x5a0034, 0x3a0a66, 0x0a2c66],
-                ),
-                (
-                    1.0,
-                    &[0x1aff7c, 0xb6ff1a, 0xffe81a, 0xff7a12, 0xff1f8e, 0xb43cff, 0x2e9bff],
-                ),
+                (0.0, &[0x5a1420, 0x5a0a3c, 0x380e6a, 0x14246e, 0x063e5a, 0x065040]),
+                (1.0, &[0xff5a5a, 0xff3fa4, 0xb450ff, 0x5a80ff, 0x2ed0ff, 0x36ffb8]),
             ],
-            peak: &[0xd8ffea, 0xf2ffd0, 0xfff8cc, 0xffe6cc, 0xffd6ee, 0xf0dcff, 0xd6ecff],
+            peak: &[0xffe0dc, 0xffdcf0, 0xf0dcff, 0xdce4ff, 0xd8f6ff, 0xdcfff0],
             by_level: false,
         },
         // Acid neon: mint at the bass, lime, lemon at the treble (moonlit
@@ -2786,10 +2781,11 @@ mod tests {
         assert!(luminance(dusk.at(1.0, 0.5)) > luminance(dusk.at(0.6, 0.5)));
         let mirror = with_own(dark, Visual::Mirror);
         assert!(luminance(mirror.at(0.0, 0.5)) > luminance(mirror.at(0.12, 0.5)));
-        // Between rows and across: the LED's yellow in its middle, the
+        // Between rows and across: the LED's red from its 0 dB line, the
         // notes' wheel red at C and violet towards B.
         let led = with_own(dark, Visual::Led);
-        assert_eq!(led.at(0.7, 0.1), hex(0xffd21e));
+        assert_eq!(led.at(0.7, 0.1), hex(0x74e6ff));
+        assert_eq!(led.at(0.72, 0.9), hex(0xff4a7c));
         let notes = with_own(dark, Visual::Chroma);
         let (c, b) = (notes.at(1.0, 0.0), notes.at(1.0, 1.0));
         assert!(c.r() > c.g() && c.r() > c.b() && b.b() > b.g(), "{c:?} {b:?}");
