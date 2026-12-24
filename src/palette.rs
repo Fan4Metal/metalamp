@@ -427,23 +427,19 @@ const MOST_ACROSS: usize = 7;
 /// dark ground.
 fn scheme(visual: Visual) -> Scheme {
     match visual {
-        // A deck's VFD: emerald at the bass, turquoise, cyan at the treble,
-        // lighter up the bar, and a warm top lit only by the loudest bars,
-        // as a coloured filter's amber and orange, the peaks orange
-        // (Winamp's own, its first skin's, which the user found too like
-        // the Winamp swatch, was here; the hot neon of pink, orange and
-        // gold and a magenta-violet-cyan neon before it).
+        // The sky at dawn: amber at the bass, gold, rose, lilac, a clear
+        // blue at the treble, all paler up the bar (tried before and found
+        // wanting by the user: Winamp's own, too like the Winamp swatch; a
+        // hot neon of pink, orange and gold; a neon of magenta, violet and
+        // cyan; a deck's VFD, emerald to cyan with an amber top).
         Visual::Spectrum | Visual::Off => Scheme {
             rows: &[
-                (0.0, &[0x08402a, 0x0a3a36, 0x0a2e44]),
-                (0.35, &[0x10b070, 0x12b8a0, 0x1a98c8]),
-                (0.62, &[0x40f5a0, 0x3df5d0, 0x5ad8ff]),
-                (0.8, &[0xc8f5a8, 0xc8f0b0, 0xd0e8c8]),
-                (0.9, &[0xffc24a]),
-                (1.0, &[0xff7a2a]),
+                (0.0, &[0x8a2a08, 0x80480e, 0x7a3a4a, 0x3c4490, 0x14329a]),
+                (0.6, &[0xff6c24, 0xffb044, 0xffa49c, 0x8ea6ff, 0x3a86ff]),
+                (1.0, &[0xffa864, 0xffdc90, 0xffdcd8, 0xc8d8ff, 0x98c4ff]),
             ],
-            peak: &[0xff9a40],
-            by_level: true,
+            peak: &[0xffd8b0, 0xfff0c8, 0xffeeea, 0xe4ecff, 0xd0e4ff],
+            by_level: false,
         },
         // Viridis from the middle line out (violet, blue, teal, green,
         // yellow at the tips), a light periwinkle at the line itself so it
@@ -2665,7 +2661,7 @@ mod tests {
         assert_eq!(odd, VisualScheme::default());
 
         assert_eq!(layout_of(Visual::Fire), SchemeLayout::Level);
-        assert_eq!(layout_of(Visual::Spectrum), SchemeLayout::Level);
+        assert_eq!(layout_of(Visual::Spectrum), SchemeLayout::Across);
         assert_eq!(layout_of(Visual::Scope), SchemeLayout::Level);
         assert_eq!(layout_of(Visual::Synthwave), SchemeLayout::Symmetric);
         assert_eq!(layout_of(Visual::Lightning), SchemeLayout::Symmetric);
@@ -2780,14 +2776,13 @@ mod tests {
         assert!(with_own(dark, Visual::Fire).by_level());
         assert!(with_own(dark, Visual::Spectrogram).by_level());
         assert!(!with_own(dark, Visual::Curve).by_level());
-        // The spectrum's VFD: emerald at the bass, cyan at the treble, the
-        // same warm top across; the mirrored one's seam lighter than what
-        // follows it.
-        let vfd = with_own(dark, Visual::Spectrum);
-        assert_ne!(vfd, with_own(dark, Visual::Mirror));
-        assert_eq!(vfd.at(0.35, 0.0), hex(0x10b070));
-        assert_eq!(vfd.at(0.35, 1.0), hex(0x1a98c8));
-        assert_eq!(vfd.at(1.0, 0.0), vfd.at(1.0, 1.0));
+        // The spectrum's dawn: amber at the bass, blue at the treble, paler
+        // up the bar; the mirrored one's seam lighter than what follows it.
+        let dawn = with_own(dark, Visual::Spectrum);
+        assert_ne!(dawn, with_own(dark, Visual::Mirror));
+        assert_eq!(dawn.at(0.6, 0.0), hex(0xff6c24));
+        assert_eq!(dawn.at(0.6, 1.0), hex(0x3a86ff));
+        assert!(luminance(dawn.at(1.0, 0.5)) > luminance(dawn.at(0.6, 0.5)));
         let mirror = with_own(dark, Visual::Mirror);
         assert!(luminance(mirror.at(0.0, 0.5)) > luminance(mirror.at(0.12, 0.5)));
         // Between rows and across: the LED's yellow in its middle, the

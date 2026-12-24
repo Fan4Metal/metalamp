@@ -5,13 +5,13 @@
 use std::time::Instant;
 
 use egui::epaint::PathStroke;
-use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, pos2};
+use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, pos2, vec2};
 
 use crate::audio::analysis::spectrum::{self as analysis, Fft};
 pub use crate::audio::analysis::spectrum::N;
 use crate::palette;
-use super::draw::{glow, ribbon};
-use super::scene::{Scene, Sound};
+use super::draw::{ellipse, glow, quad, ribbon};
+use super::scene::{Beat, Scene, Sound};
 use crate::settings::Visual;
 
 /// A bar falls the whole height in this many seconds.
@@ -23,6 +23,22 @@ const PEAK_GRAVITY: f32 = 6.0;
 pub const BAR_PITCH: f32 = 7.0;
 const BAR_GAP: f32 = 2.0;
 const PEAK_HEIGHT: f32 = 2.0;
+/// The floor the bars stand on, as a share of the display's height from its
+/// bottom, in one at least `FLOOR_FROM` high; how strongly it mirrors.
+const FLOOR: f32 = 0.13;
+const FLOOR_FROM: f32 = 60.0;
+const MIRRORED: f32 = 0.42;
+/// A bar's light at its foot beside its top, and the light top's height.
+const FOOT: f32 = 0.3;
+const CAP: f32 = 1.5;
+/// A band's flash: from a rise of its level by `STRUCK`, full `STRUCK_SPAN`
+/// over it, gone in about `FLASH_S`.
+const STRUCK: f32 = 0.07;
+const STRUCK_SPAN: f32 = 0.22;
+const FLASH_S: f32 = 0.16;
+/// The bars' heights are the levels to this power: dense music filled the
+/// display with a wall of bars alike.
+const SPREAD: f32 = 1.5;
 /// The LED spectrum's bars and their segments: a segment and the gap
 /// under it, an unlit one's share of its colour.
 pub const LED_PITCH: f32 = 9.0;
@@ -40,6 +56,8 @@ pub struct Analyzer {
     /// Each peak's height and how long it has been falling (negative:
     /// still holding).
     peaks: Vec<(f32, f32)>,
+    /// The light of each bar just struck, 0 to 1.
+    flashes: Vec<f32>,
     last: Instant,
 }
 
@@ -56,6 +74,7 @@ impl Analyzer {
             magnitudes: Vec::with_capacity(N / 2),
             bars: Vec::new(),
             peaks: Vec::new(),
+            flashes: Vec::new(),
             last: Instant::now(),
         }
     }
@@ -117,6 +136,11 @@ impl Analyzer {
         if self.bars.len() != bands {
             self.bars = vec![0.0; bands];
             self.peaks = vec![(0.0, 0.0); bands];
+            self.flashes = vec![0.0; bands];
+        }
+        for ((flash, bar), level) in self.flashes.iter_mut().zip(&self.bars).zip(&levels) {
+            let struck = ((level - bar - STRUCK) / STRUCK_SPAN).clamp(0.0, 1.0);
+            *flash = struck.max(*flash * (-dt / FLASH_S).exp());
         }
         for ((bar, (peak, age)), level) in self.bars.iter_mut().zip(&mut self.peaks).zip(levels) {
             let fallen = (*bar - dt / FALL_S).max(0.0);
@@ -144,37 +168,79 @@ impl Analyzer {
         analysis::levels(&self.magnitudes, rate, bands)
     }
 
-    /// Paints the bars in `rect`.
-    pub fn paint(&self, painter: &Painter, rect: Rect) {
+    /// Paints the bars in `rect`, standing on a floor that mirrors them:
+    /// each dim at its foot and lit towards its top, the top itself light,
+    /// flashing as the band is struck; `kick` (0 to 1) lights the floor.
+    pub fn paint(&self, painter: &Painter, rect: Rect, kick: f32) {
         let bands = self.bars.len();
         if bands == 0 || rect.height() <= PEAK_HEIGHT {
             return;
         }
         let pitch = rect.width() / bands as f32;
         let bar_w = (pitch - BAR_GAP).max(1.0);
-        let top_room = rect.height() - PEAK_HEIGHT;
+        // A low display has no room for the floor.
+        let sunk = if rect.height() < FLOOR_FROM { 0.0 } else { (rect.height() * FLOOR).round() };
+        let floor = rect.bottom() - sunk;
+        let top_room = floor - rect.top() - PEAK_HEIGHT;
         let colours = palette::visual_for(crate::settings::Visual::Spectrum);
+        let dark = colours.is_dark();
         let mut mesh = Mesh::default();
-        for (b, (&h, &(peak, _))) in self.bars.iter().zip(&self.peaks).enumerate() {
+        for (b, ((&bar_h, &(peak, age)), &flash)) in self.bars.iter().zip(&self.peaks).zip(&self.flashes).enumerate() {
             let x0 = rect.left() + pitch * b as f32 + (pitch - bar_w) / 2.0;
             let x1 = x0 + bar_w;
             // The band's place among them, for a rainbow.
             let place = b as f32 / (bands - 1).max(1) as f32;
+            let h = spread(bar_h);
             if h > 0.0 {
-                let foot = rect.bottom();
-                bar(&mut mesh, x0, x1, foot, -top_room, h, |l| colours.at(l, place));
+                let lit = |l: f32| {
+                    let near = (l / h).clamp(0.0, 1.0);
+                    FOOT + (1.0 - FOOT) * near.powf(1.35)
+                };
+                let colour = |l: f32| {
+                    let c = colours.at(l, place);
+                    let c = if dark { c.lerp_to_gamma(Color32::WHITE, 0.35 * flash * (l / h)) } else { c };
+                    c.gamma_multiply(lit(l))
+                };
+                bar(&mut mesh, x0, x1, floor, -top_room, h, colour);
+                let tip = colours.at(h, place);
+                let y = floor - top_room * h;
+                // The light about the top, wider as the band is struck.
+                let middle = pos2((x0 + x1) / 2.0, y);
+                let halo = vec2(1.5 + 1.8 * flash, 1.3 + 2.2 * flash) * pitch.min(rect.height() * 0.08);
+                ellipse(&mut mesh, middle, halo, glow(tip, 0.05 + 0.3 * flash, dark));
+                let cap = tip.lerp_to_gamma(colours.peak(place), 0.35 + 0.5 * flash);
+                let cap_y = (y + CAP).min(floor);
+                mesh.add_colored_rect(Rect::from_min_max(pos2(x0, y), pos2(x1, cap_y)), cap);
+                if sunk > 0.0 {
+                    let deep = (top_room * h).min(sunk);
+                    let near = colours.at(0.0, place).lerp_to_gamma(tip, 0.6);
+                    let near = near.gamma_multiply(MIRRORED * (0.5 + 0.5 * h + 0.5 * flash).min(1.3));
+                    quad(
+                        &mut mesh,
+                        [pos2(x0, floor + 0.5), pos2(x1, floor + 0.5), pos2(x1, floor + deep), pos2(x0, floor + deep)],
+                        [near, near, Color32::TRANSPARENT, Color32::TRANSPARENT],
+                    );
+                }
             }
             if peak > 0.0 {
-                let y = rect.bottom() - top_room * peak - PEAK_HEIGHT;
-                let colour = colours.peak(place);
-                let i = mesh.vertices.len() as u32;
-                mesh.colored_vertex(pos2(x0, y), colour);
-                mesh.colored_vertex(pos2(x1, y), colour);
-                mesh.colored_vertex(pos2(x1, y + PEAK_HEIGHT), colour);
-                mesh.colored_vertex(pos2(x0, y + PEAK_HEIGHT), colour);
-                mesh.add_triangle(i, i + 1, i + 2);
-                mesh.add_triangle(i, i + 2, i + 3);
+                let y = floor - top_room * spread(peak) - PEAK_HEIGHT;
+                // Bright while it holds, fading as it falls.
+                let left = 1.0 - 0.65 * (age.max(0.0) / 0.4).min(1.0);
+                let thin = PEAK_HEIGHT * 0.75;
+                mesh.add_colored_rect(
+                    Rect::from_min_max(pos2(x0, y), pos2(x1, y + thin)),
+                    colours.peak(place).gamma_multiply(0.85 * left),
+                );
             }
+        }
+        if sunk > 0.0 && kick > 0.0 {
+            // The beat runs along the floor from the bass.
+            let far = (0.35 + 0.5 * kick) * rect.width();
+            let line: Vec<Pos2> = (0..=16).map(|i| pos2(rect.left() + far * i as f32 / 16.0, floor + 0.5)).collect();
+            let fade = |i: usize| (1.0 - i as f32 / 16.0) * kick;
+            let light = |p: Pos2| colours.at(0.8, (p.x - rect.left()) / rect.width());
+            ribbon(&mut mesh, &line, |_| 9.0, |i, p| glow(light(p), 0.4 * fade(i), dark), true);
+            ribbon(&mut mesh, &line, |_| 1.0, |i, p| glow(light(p), 0.9 * fade(i), dark), true);
         }
         painter.add(mesh);
     }
@@ -342,14 +408,9 @@ impl Analyzer {
     }
 }
 
-/// A quad of `corners` (clockwise) in `colours`.
-fn quad(mesh: &mut Mesh, corners: [Pos2; 4], colours: [Color32; 4]) {
-    let i = mesh.vertices.len() as u32;
-    for (p, c) in corners.into_iter().zip(colours) {
-        mesh.colored_vertex(p, c);
-    }
-    mesh.add_triangle(i, i + 1, i + 2);
-    mesh.add_triangle(i, i + 2, i + 3);
+/// A bar's height for its band's `level`.
+fn spread(level: f32) -> f32 {
+    level.max(0.0).powf(SPREAD)
 }
 
 /// A Catmull-Rom spline through `points` (left to right), four points a
@@ -414,6 +475,7 @@ fn bar(
 /// (`Visual::Mirror`, stereo).
 pub struct Spectrum {
     analyzer: Analyzer,
+    beat: Beat,
     visual: Visual,
 }
 
@@ -421,6 +483,7 @@ impl Spectrum {
     pub fn new(visual: Visual) -> Spectrum {
         Spectrum {
             analyzer: Analyzer::new(),
+            beat: Beat::default(),
             visual,
         }
     }
@@ -432,6 +495,8 @@ impl Scene for Spectrum {
     }
 
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
+        self.beat.hear(sound);
+        self.beat.follow(sound.heard.is_some(), sound.clock.elapsed());
         let pitch = match self.visual {
             Visual::Led => LED_PITCH,
             Visual::Curve => CURVE_PITCH,
@@ -452,7 +517,7 @@ impl Scene for Spectrum {
             Visual::Led => self.analyzer.paint_led(painter, rect),
             Visual::Curve => self.analyzer.paint_curve(painter, rect),
             Visual::Mirror => self.analyzer.paint_mirror(painter, rect),
-            _ => self.analyzer.paint(painter, rect),
+            _ => self.analyzer.paint(painter, rect, self.beat.kick()),
         }
     }
 
@@ -493,6 +558,19 @@ mod tests {
         let mut a = Analyzer::new();
         a.feed_mirror(Some(&wave), None, 48000, 32, 0.02);
         assert_eq!(a.bars[..32], a.bars[32..]);
+    }
+
+    #[test]
+    fn a_band_struck_flashes_and_goes_dim() {
+        let mut a = Analyzer::new();
+        a.update_bars(vec![0.0, 0.5], 0.02);
+        a.update_bars(vec![0.6, 0.52], 0.02);
+        // The second hardly rose: it had flashed as it appeared.
+        assert!(a.flashes[0] > 0.99 && a.flashes[1] < 0.95, "{:?}", a.flashes);
+        for _ in 0..40 {
+            a.update_bars(vec![0.6, 0.52], 0.02);
+        }
+        assert!(a.flashes.iter().all(|&f| f < 0.02), "{:?}", a.flashes);
     }
 
     #[test]
