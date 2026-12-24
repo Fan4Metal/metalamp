@@ -10,8 +10,12 @@
 //! the display's ground, hiding what is behind, then the lines to the row
 //! behind it and its own line. Further rows fade into the dark. Each
 //! beat sends a wave of light along the grid towards the viewer. Over the
-//! horizon a striped sun, behind the mountains, and a glow. Paused, it
-//! stands; stopped, flat rows come in until the mountains are gone.
+//! horizon a striped sun, behind the mountains, its stripes sinking as the
+//! road goes by, its light on the road, and stars that twinkle with the
+//! treble, now and then one falling on a beat. Palms stand along the road,
+//! a pair on each beat; a car drives ahead, its tail lights flaring on the
+//! beats. Paused, it stands; stopped, flat rows come in until the
+//! mountains are gone.
 //!
 //! While the tempo is sure (`BeatInfo::locked`) the flight keeps to it:
 //! `ROWS_PER_BEAT` rows a beat (the speed eased to the tempo over
@@ -22,11 +26,10 @@
 use std::collections::VecDeque;
 
 use egui::epaint::PathStroke;
-use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2};
+use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
-use super::draw::smoothed;
+use super::draw::{Rng, ellipse, glow, quad, ribbon, smoothed};
 use super::scene::{Beat, Scene, Sound};
-use super::draw::{glow, ribbon};
 use crate::palette;
 
 /// The bands of a row.
@@ -63,6 +66,31 @@ const SLOPES: f32 = 0.25;
 /// as a share of its radius.
 const SUN: f32 = 0.85;
 const STRIPES: f32 = 0.16;
+/// The stripes sink by one in this many rows.
+const STRIPE_ROWS: f32 = 16.0;
+/// The palms: a pair on the row of a beat, else after this many rows (the
+/// tempo sure, after `PALMS_LATE`: a beat was missed); how far from the
+/// middle, as a share of the half width, and how high, in floor heights
+/// at depth 1.
+const PALM_ROWS: usize = 8;
+const PALMS_LATE: usize = 12;
+const PALM_AT: f32 = 0.2;
+const PALM: f32 = 1.15;
+/// The stars, and the least seconds between two falling, each for
+/// `FALL_S`.
+const STARS: usize = 90;
+const FALLS_EVERY_S: f32 = 7.0;
+const FALL_S: f32 = 0.8;
+/// The car shows in a display at least this many points high.
+const CAR_FROM: f32 = 60.0;
+
+/// A star: its place in the sky (shares of its width and height), size
+/// and the phase of its twinkle.
+struct Star {
+    at: Vec2,
+    size: f32,
+    phase: f32,
+}
 
 pub struct Synthwave {
     /// The rows, the nearest (oldest) first: the bands' levels; beside
@@ -79,7 +107,24 @@ pub struct Synthwave {
     pub beat: Beat,
     /// Distance travelled and strength of each pulse still on the grid.
     waves: Vec<(f32, f32)>,
+    /// Beside the rows, whether a pair of palms stands on each; the rows
+    /// since the last pair.
+    palms: VecDeque<bool>,
+    unplanted: usize,
+    /// The rows flown over (round again at `ROUND`), and the seconds heard
+    /// (at `ROUND` too): what sinks the stripes and twinkles.
+    flown: f32,
+    time: f32,
+    stars: Vec<Star>,
+    /// The star falling: where from (shares of the sky), which way across
+    /// and how long since; the seconds since the last one.
+    falling: Option<(Vec2, f32, f32)>,
+    unfallen: f32,
+    rng: Rng,
 }
+
+/// The clocks go round here, a whole number of stripes and of twinkles.
+const ROUND: f32 = 1024.0;
 
 impl Default for Synthwave {
     fn default() -> Self {
@@ -89,6 +134,15 @@ impl Default for Synthwave {
 
 impl Synthwave {
     pub fn new() -> Synthwave {
+        // The same sky each time.
+        let mut sky = Rng::default();
+        let stars = (0..STARS)
+            .map(|_| Star {
+                at: vec2(sky.unit(), sky.unit().powf(1.3)),
+                size: 0.35 + 0.6 * sky.unit().powi(3),
+                phase: sky.unit(),
+            })
+            .collect();
         Synthwave {
             rows: VecDeque::new(),
             accents: VecDeque::new(),
@@ -97,6 +151,14 @@ impl Synthwave {
             row_s: ROW_S,
             beat: Beat::new(),
             waves: Vec::new(),
+            palms: VecDeque::new(),
+            unplanted: 0,
+            flown: 0.0,
+            time: 0.0,
+            stars,
+            falling: None,
+            unfallen: 0.0,
+            rng: Rng::from_clock(),
         }
     }
 
@@ -111,6 +173,7 @@ impl Synthwave {
                     // A flat field to fly over from the start.
                     self.rows = VecDeque::from(vec![vec![0.0; levels.len()]; ROWS]);
                     self.accents = VecDeque::from(vec![false; ROWS]);
+                    self.palms = (0..ROWS).map(|j| j % PALM_ROWS == PALM_ROWS / 2).collect();
                 }
                 (levels, seconds)
             }
@@ -145,18 +208,43 @@ impl Synthwave {
             self.waves.push((0.0, strength));
         }
         self.accent_due |= locked && r.struck;
+        self.time = (self.time + seconds) % ROUND;
+        self.flown = (self.flown + seconds / self.row_s) % ROUND;
+        self.unfallen += seconds;
+        self.falling = self
+            .falling
+            .map(|(from, way, since)| (from, way, since + seconds))
+            .filter(|f| f.2 < FALL_S);
+        if kick.is_some_and(|k| k > 0.5) && self.unfallen > FALLS_EVERY_S {
+            // Away from the sun, on either side.
+            let way = if self.rng.unit() < 0.5 { -1.0 } else { 1.0 };
+            let x = 0.5 + way * self.rng.between(0.1, 0.32);
+            self.falling = Some((vec2(x, self.rng.between(0.02, 0.35)), way, 0.0));
+            self.unfallen = -self.rng.between(0.0, FALLS_EVERY_S);
+        }
         self.due += seconds / self.row_s;
         let new = self.due as usize;
         self.due -= new as f32;
         for _ in 0..new.min(ROWS) {
             self.rows.push_back(row.clone());
-            self.accents.push_back(std::mem::take(&mut self.accent_due));
+            let accent = std::mem::take(&mut self.accent_due);
+            self.accents.push_back(accent);
+            self.unplanted += 1;
+            let late = if locked { PALMS_LATE } else { PALM_ROWS };
+            let plant = sounding && (accent || self.unplanted >= late);
+            if plant {
+                self.unplanted = 0;
+            }
+            self.palms.push_back(plant);
         }
         while self.rows.len() > ROWS {
             self.rows.pop_front();
         }
         while self.accents.len() > self.rows.len() {
             self.accents.pop_front();
+        }
+        while self.palms.len() > self.rows.len() {
+            self.palms.pop_front();
         }
     }
 
@@ -207,47 +295,35 @@ impl Synthwave {
             r[..low].iter().sum::<f32>() / low.max(1) as f32
         });
 
-        // The sky's glow over the horizon.
-        let sky_glow = colours.at(1.0, 0.5).gamma_multiply(0.22);
-        let mut mesh = Mesh::default();
-        let sky = Rect::from_min_max(pos2(rect.left(), rect.top()), pos2(rect.right(), horizon));
-        let i = mesh.vertices.len() as u32;
-        mesh.colored_vertex(sky.left_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(sky.right_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(sky.right_bottom(), sky_glow);
-        mesh.colored_vertex(sky.left_bottom(), sky_glow);
-        mesh.add_triangle(i, i + 1, i + 2);
-        mesh.add_triangle(i, i + 2, i + 3);
-
-        // The sun: slices of a disc over the horizon, its lower half cut
-        // by stripes that widen towards the horizon.
+        let dark = colours.is_dark();
+        let kick = self.beat.kick();
         let r = ((horizon - rect.top()) * SUN * (1.0 + 0.06 * bass)).min(rect.width() / 3.0);
-        let (top, foot) = (colours.at(1.0, 0.85), colours.at(0.45, 0.0));
-        let pitch = (r * STRIPES).max(3.0);
-        let mut y = horizon - r;
-        while y < horizon {
-            let y1 = (y + 1.0).min(horizon);
-            let t = (y - (horizon - r)) / r;
-            let lower = t - 0.5;
-            let cut = lower > 0.0 && {
-                let into = (horizon - y) % pitch;
-                into < pitch * (0.1 + 0.9 * lower)
-            };
-            if !cut {
-                let dy = horizon - (y + y1) / 2.0;
-                let half = (r * r - dy * dy).max(0.0).sqrt();
-                mesh.add_colored_rect(
-                    Rect::from_min_max(pos2(cx - half, y), pos2(cx + half, y1)),
-                    top.lerp_to_gamma(foot, t),
+        let sun = pos2(cx, horizon);
+        let mut mesh = Mesh::default();
+        self.paint_sky(&mut mesh, rect, sun, r, colours);
+        self.paint_sun(&mut mesh, sun, r, colours);
+        // Its light on the road.
+        let (near, far) = (rect.bottom(), horizon + 1.0);
+        let lit = |half: f32, y: f32, light: f32, mesh: &mut Mesh, to: (f32, f32, f32)| {
+            let c = colours.at(0.45, 0.5).lerp_to_gamma(colours.at(1.0, 0.5), 0.4);
+            let (a, b) = (glow(c, light, dark), glow(c, to.2, dark));
+            for side in [-1.0, 1.0] {
+                quad(
+                    mesh,
+                    [pos2(cx, y), pos2(cx + side * half, y), pos2(cx + side * to.0, to.1), pos2(cx, to.1)],
+                    [a, Color32::TRANSPARENT, Color32::TRANSPARENT, b],
                 );
             }
-            y = y1;
-        }
+        };
+        let middle = far + (near - far) * 0.4;
+        let light = 0.38 + 0.25 * kick;
+        lit(r * 1.05, far, light, &mut mesh, (r * 0.8, middle, light * 0.4));
+        lit(r * 0.8, middle, light * 0.4, &mut mesh, (r * 0.6, near, 0.0));
         painter.add(mesh);
         painter.hline(
             rect.x_range(),
             horizon,
-            Stroke::new(1.0, colours.at(1.0, 0.5).gamma_multiply(0.8)),
+            Stroke::new(1.0, colours.at(0.85, 0.5).gamma_multiply(0.8)),
         );
 
         // The rows, each at its depth, the nearest leaving as the next
@@ -290,20 +366,25 @@ impl Synthwave {
                 continue;
             }
             let shade = fog(*z);
+            let light = self.light(*z);
             // Under the mountains, the ground hides what is behind.
             let mut mesh = Mesh::default();
             for c in 0..line.len() - 1 {
                 if line[c].y >= flat[c].y && line[c + 1].y >= flat[c + 1].y {
                     continue;
                 }
-                let i = mesh.vertices.len() as u32;
-                for p in [line[c], line[c + 1], flat[c + 1], flat[c]] {
-                    mesh.colored_vertex(p, ground);
-                }
-                mesh.add_triangle(i, i + 1, i + 2);
-                mesh.add_triangle(i, i + 2, i + 3);
+                // A tint under the crests, more the higher they stand.
+                let face = |c: usize| {
+                    let up = ((flat[c].y - line[c].y) * z / floor / MOUNTAIN).clamp(0.0, 1.0);
+                    let tint = (0.06 + 0.2 * up + 0.12 * light) * shade;
+                    ground.lerp_to_gamma(colours.at(0.6, place(line[c])), tint)
+                };
+                quad(
+                    &mut mesh,
+                    [line[c], line[c + 1], flat[c + 1], flat[c]],
+                    [face(c), face(c + 1), ground, ground],
+                );
             }
-            let light = self.light(*z);
             if light > 0.0 {
                 // Follow the crest itself. Nearer mountains will hide
                 // this glow just as they hide the grid behind them.
@@ -336,7 +417,237 @@ impl Synthwave {
                 line.clone(),
                 PathStroke::new_uv(width + 0.8 * light, move |_, p| grid(p, shade, lit)),
             ));
+            if self.palms.get(j).copied().unwrap_or(false) {
+                let mut mesh = Mesh::default();
+                // Out of the haze at the horizon, not at once.
+                let seen = ((FAR - z) / 2.0).clamp(0.0, 1.0);
+                for side in [-1.0, 1.0] {
+                    let h = mountain(&self.rows[j], PALM_AT);
+                    let foot = project(0.5 + side * PALM_AT / 2.0, *z, h);
+                    let at = place(foot);
+                    let body = ground.lerp_to_gamma(colours.at(0.0, at), 0.7).gamma_multiply(seen);
+                    let rim = colours
+                        .at(0.6, at)
+                        .lerp_to_gamma(colours.peak(at), 0.2 + 0.6 * light)
+                        .gamma_multiply(seen * (0.35 + 0.65 * shade));
+                    palm(&mut mesh, foot, PALM * floor / z, side, body, rim);
+                }
+                painter.add(mesh);
+            }
         }
+        if rect.height() >= CAR_FROM {
+            let mut mesh = Mesh::default();
+            let half = (rect.height() * 0.2).min(rect.width() * 0.05);
+            // Over the bumps of the road.
+            let bump = (self.flown * std::f32::consts::TAU / 4.0).sin() * 0.25 + kick * 0.6;
+            let at = pos2(cx, rect.bottom() - rect.height() * 0.045 - bump);
+            car(&mut mesh, at, half, kick, colours, ground);
+            painter.add(mesh);
+        }
+    }
+
+    /// The sky: its glow over the horizon, the stars and the one falling.
+    fn paint_sky(&self, mesh: &mut Mesh, rect: Rect, sun: Pos2, r: f32, colours: palette::VisualPalette) {
+        let dark = colours.is_dark();
+        let high = sun.y - rect.top();
+        let middle = sun.y - high * 0.45;
+        let (low, up) = (colours.at(0.45, 0.5), colours.at(0.15, 0.5));
+        let (low, up) = (low.gamma_multiply(0.3), up.gamma_multiply(0.3));
+        for (y0, y1, a, b) in [(rect.top(), middle, Color32::TRANSPARENT, up), (middle, sun.y, up, low)] {
+            quad(
+                mesh,
+                [
+                    pos2(rect.left(), y0),
+                    pos2(rect.right(), y0),
+                    pos2(rect.right(), y1),
+                    pos2(rect.left(), y1),
+                ],
+                [a, a, b, b],
+            );
+        }
+        if dark {
+            let treble = self.rows.back().map_or(0.0, |r| {
+                let high = &r[r.len() * 2 / 3..];
+                high.iter().sum::<f32>() / high.len().max(1) as f32
+            });
+            // As thick in a narrow display as in a wide one.
+            let shown = (STARS as f32 * rect.width() / 760.0) as usize;
+            for star in self.stars.iter().take(shown) {
+                let p = pos2(rect.left() + rect.width() * star.at.x, rect.top() + high * star.at.y);
+                if (p - sun).length() < r * 1.15 {
+                    continue;
+                }
+                // Whole turns in a `ROUND`.
+                let turn = self.time * (0.25 + 0.5 * (star.phase * 4.0).floor() / 4.0) + star.phase;
+                let twinkle = 0.5 + 0.5 * (turn * std::f32::consts::TAU).sin();
+                let light = (0.35 + (0.4 + 1.2 * treble) * twinkle) * (1.0 - 0.7 * star.at.y);
+                let c = colours.peak(star.at.x).lerp_to_gamma(colours.at(0.85, star.at.x), star.phase * 0.7);
+                let size = star.size * (1.0 + 0.4 * treble * twinkle);
+                ellipse(mesh, p, Vec2::splat(size * 3.2), glow(c, 0.35 * light, true));
+                mesh.add_colored_rect(
+                    Rect::from_center_size(p, Vec2::splat(size * 1.6)),
+                    c.gamma_multiply(light.min(1.0)),
+                );
+            }
+        }
+        if let Some((from, way, since)) = self.falling {
+            let t = since / FALL_S;
+            let reach = rect.height() * 1.3;
+            let at = |t: f32| {
+                pos2(rect.left() + rect.width() * from.x, rect.top() + high * from.y)
+                    + vec2(way * reach * t, high * 0.4 * t)
+            };
+            // Its tail behind it, both gone at the end.
+            let light = (t * 6.0).min(1.0) * (1.0 - t);
+            let tail: Vec<Pos2> = (0..8).map(|i| at((t - 0.3 * (1.0 - i as f32 / 7.0)).max(0.0))).collect();
+            let c = colours.peak(from.x);
+            ribbon(
+                mesh,
+                &tail,
+                |i| 0.1 + 0.6 * i as f32 / 7.0,
+                |i, _| c.gamma_multiply(light * (i as f32 / 7.0).powi(2)),
+                false,
+            );
+            ellipse(mesh, at(t), Vec2::splat(5.0), glow(c, 0.7 * light, dark));
+        }
+    }
+
+    /// The sun on the horizon at `sun`, `r` its radius: a halo that swells
+    /// on a beat, and slices of a disc whose lower half is cut by stripes,
+    /// wider towards the horizon, sinking.
+    fn paint_sun(&self, mesh: &mut Mesh, sun: Pos2, r: f32, colours: palette::VisualPalette) {
+        const SLICE: f32 = 0.5;
+        const FEATHER: f32 = 0.7;
+        let kick = self.beat.kick();
+        let halo = r * (1.75 + 0.35 * kick);
+        let warm = colours.at(0.45, 0.5).lerp_to_gamma(colours.at(1.0, 0.85), 0.35);
+        ellipse(mesh, sun, vec2(halo * 1.25, halo), glow(warm, 0.42 + 0.25 * kick, colours.is_dark()));
+        let (top, foot) = (colours.at(1.0, 0.85), colours.at(0.45, 0.0));
+        let pitch = (r * STRIPES).max(3.0);
+        let sunk = (self.flown / STRIPE_ROWS).fract() * pitch;
+        let mut y = sun.y - r;
+        while y < sun.y {
+            let y1 = (y + SLICE).min(sun.y);
+            let up = sun.y - (y + y1) / 2.0;
+            let t = 1.0 - up / r;
+            let lower = t - 0.5;
+            let whole = if lower > 0.0 {
+                // How far over the stripe's foot, in points; its edges soft.
+                let into = (up + sunk) % pitch;
+                let gap = pitch * (0.1 + 0.9 * lower);
+                (into - gap).min(pitch - into + 0.5).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if whole > 0.0 {
+                let half = (r * r - up * up).max(0.0).sqrt();
+                let c = top.lerp_to_gamma(foot, t).gamma_multiply(whole);
+                mesh.add_colored_rect(Rect::from_min_max(pos2(sun.x - half, y), pos2(sun.x + half, y1)), c);
+                for side in [-1.0, 1.0] {
+                    let (a, b) = (sun.x + side * half, sun.x + side * (half + FEATHER));
+                    quad(
+                        mesh,
+                        [pos2(a, y), pos2(b, y), pos2(b, y1), pos2(a, y1)],
+                        [c, Color32::TRANSPARENT, Color32::TRANSPARENT, c],
+                    );
+                }
+            }
+            y = y1;
+        }
+    }
+}
+
+/// A palm `size` points high on `foot`, leaning over the road from its
+/// `side`: a dark `body` with a `rim` of light.
+fn palm(mesh: &mut Mesh, foot: Pos2, size: f32, side: f32, body: Color32, rim: Color32) {
+    const STEPS: usize = 6;
+    if size < 1.5 {
+        return;
+    }
+    let line = 0.25 + 0.007 * size;
+    let share = |i: usize| i as f32 / STEPS as f32;
+    let trunk: Vec<Pos2> = (0..=STEPS)
+        .map(|i| {
+            let t = share(i);
+            foot + vec2(-side * 0.16 * size * t * t, -size * t)
+        })
+        .collect();
+    ribbon(mesh, &trunk, |i| size * (0.03 - 0.014 * share(i)), |_, _| body, false);
+    // The light on the side to the sun.
+    let lit: Vec<Pos2> = trunk
+        .iter()
+        .enumerate()
+        .map(|(i, p)| *p + vec2(-side * size * (0.03 - 0.014 * share(i)), 0.0))
+        .collect();
+    ribbon(mesh, &lit, |_| line, |i, _| rim.gamma_multiply(0.3 + 0.6 * share(i)), false);
+    let crown = trunk[STEPS];
+    // The leaves: out and up, then hanging; the ones behind first.
+    for (angle, long) in [
+        (-1.95f32, 0.34),
+        (-1.2, 0.34),
+        (-2.6, 0.44),
+        (-0.55, 0.44),
+        (-3.2, 0.44),
+        (0.05, 0.44),
+        (-3.75, 0.32),
+        (0.6, 0.32),
+    ] {
+        let (way, long) = (Vec2::angled(angle), long * size);
+        let leaf: Vec<Pos2> = (0..=STEPS)
+            .map(|i| {
+                let t = share(i);
+                crown + way * long * t + vec2(0.0, 0.62 * long * t * t)
+            })
+            .collect();
+        let half = |i: usize| 0.05 * size * (std::f32::consts::PI * (0.12 + 0.88 * share(i))).sin().max(0.0);
+        ribbon(mesh, &leaf, half, |_, _| body, false);
+        ribbon(mesh, &leaf, |_| line, |i, _| rim.gamma_multiply(1.0 - 0.6 * share(i)), false);
+    }
+}
+
+/// The car ahead from behind, its wheels on `at`, `half` its half width:
+/// low and wide, a strip of tail lights across it, flaring on a `kick`,
+/// and their light on the road.
+fn car(mesh: &mut Mesh, at: Pos2, half: f32, kick: f32, colours: palette::VisualPalette, ground: Color32) {
+    let dark = colours.is_dark();
+    let p = |x: f32, y: f32| at + vec2(x * half, -y * half);
+    let red = colours.at(0.45, 0.5);
+    let edge = colours.at(0.85, 0.0);
+    let paint = |tint: f32| ground.lerp_to_gamma(colours.at(0.0, 0.5), tint);
+    ellipse(mesh, p(0.0, 0.0), vec2(1.7, 0.42) * half, glow(red, 0.35 + 0.5 * kick, dark));
+    // The wheels, the body, the cabin with its window.
+    for side in [-1.0, 1.0] {
+        quad(mesh, [p(side * 0.92, 0.2), p(side * 0.6, 0.2), p(side * 0.6, 0.0), p(side * 0.92, 0.0)], [paint(if dark { 0.15 } else { 0.9 }); 4]);
+    }
+    let shape = [
+        (0.62, 0.52),
+        (0.44, 0.8),
+        (-0.44, 0.8),
+        (-0.62, 0.52),
+        (-0.97, 0.46),
+        (-1.0, 0.13),
+        (1.0, 0.13),
+        (0.97, 0.46),
+    ];
+    quad(mesh, [p(-0.97, 0.46), p(0.97, 0.46), p(1.0, 0.13), p(-1.0, 0.13)], [paint(0.75), paint(0.75), paint(0.4), paint(0.4)]);
+    quad(mesh, [p(-0.62, 0.52), p(0.62, 0.52), p(0.97, 0.46), p(-0.97, 0.46)], [paint(0.95); 4]);
+    quad(mesh, [p(-0.44, 0.8), p(0.44, 0.8), p(0.62, 0.52), p(-0.62, 0.52)], [paint(0.6); 4]);
+    let sky = ground.lerp_to_gamma(colours.at(1.0, 0.5), 0.45);
+    quad(
+        mesh,
+        [p(-0.38, 0.75), p(0.38, 0.75), p(0.5, 0.56), p(-0.5, 0.56)],
+        [sky, sky, paint(0.5), paint(0.5)],
+    );
+    let mut outline: Vec<Pos2> = shape.iter().map(|&(x, y)| p(x, y)).collect();
+    outline.push(outline[0]);
+    ribbon(mesh, &outline, |_| 0.35, |_, _| edge.gamma_multiply(0.75), false);
+    // The lights.
+    let bright = red.lerp_to_gamma(colours.peak(0.5), 0.25 + 0.6 * kick);
+    for side in [-1.0, 1.0] {
+        let strip = [p(side * 0.88, 0.33), p(side * 0.2, 0.33)];
+        ribbon(mesh, &strip, |_| half * (0.2 + 0.2 * kick), |_, _| glow(red, 0.5 + 0.5 * kick, dark), true);
+        ribbon(mesh, &strip, |_| half * 0.045, |_, _| bright, false);
+        ellipse(mesh, p(side * 0.7, 0.33), vec2(0.6, 0.35) * half * (1.0 + kick), glow(red, 0.35 + 0.55 * kick, dark));
     }
 }
 
@@ -475,6 +786,9 @@ mod tests {
         }
         assert_eq!(s.accents.len(), s.rows.len());
         assert_eq!(s.accents.iter().filter(|&&a| a).count(), 1);
+        // Palms stand on the row of the beat.
+        let beat = s.accents.iter().position(|&a| a).unwrap();
+        assert!(s.palms.len() == s.rows.len() && s.palms[beat]);
         // The wave: half way across after 0.3 s, gone after a beat and its width.
         for _ in 0..11 {
             s.feed(Some((level.clone(), 0.02)), 0.02);
@@ -490,6 +804,32 @@ mod tests {
             s.feed(Some((level.clone(), 0.02)), 0.02);
         }
         assert!((s.row_s - ROW_S).abs() < 0.002);
+    }
+
+    #[test]
+    fn palms_line_the_road_and_a_star_falls_on_a_beat() {
+        let mut s = Synthwave::new();
+        let level = vec![0.3; BANDS];
+        for _ in 0..200 {
+            s.feed(Some((level.clone(), 0.02)), 0.02);
+        }
+        // No tempo: a pair every `PALM_ROWS`.
+        let planted: Vec<usize> = (0..ROWS).filter(|&j| s.palms[j]).collect();
+        assert!(planted.len() >= 3 && planted.windows(2).all(|w| w[1] - w[0] == PALM_ROWS), "{planted:?}");
+        // A strong beat after a while: a star falls, then is gone; not
+        // another at the next beat.
+        s.unfallen = FALLS_EVERY_S + 1.0;
+        s.beat.pulse.struck = Some(0.9);
+        s.feed(Some((level.clone(), 0.02)), 0.02);
+        assert!(s.falling.is_some());
+        s.beat.pulse.struck = None;
+        for _ in 0..50 {
+            s.feed(Some((level.clone(), 0.02)), 0.02);
+        }
+        assert!(s.falling.is_none());
+        s.beat.pulse.struck = Some(0.9);
+        s.feed(Some((level, 0.02)), 0.02);
+        assert!(s.falling.is_none());
     }
 
     #[test]
