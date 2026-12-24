@@ -482,15 +482,16 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffe0dc, 0xffdcf0, 0xf0dcff, 0xdce4ff, 0xd8f6ff, 0xdcfff0],
             by_level: false,
         },
-        // Acid neon: mint at the bass, lime, lemon at the treble (moonlit
-        // ice the user found out of place; embers and a neon of coral to
-        // violet were tried after it, and the user came back to this one).
+        // Turquoise at the bass, mint, fresh green at the treble. (An acid
+        // neon of mint, lime and lemon before, which the user had come back
+        // to after moonlit ice, embers and a neon of coral to violet; its
+        // lemon end, dim on the quiet treble, was a muddy olive.)
         Visual::Ridges => Scheme {
             rows: &[
-                (0.0, &[0x0a4a3a, 0x1e5a14, 0x4a5a0a]),
-                (1.0, &[0x3dffc0, 0x8aff5a, 0xe6ff4d]),
+                (0.0, &[0x06404a, 0x0a4a3a, 0x1e5a14]),
+                (1.0, &[0x2ee6ff, 0x3dffb0, 0xa0ff5a]),
             ],
-            peak: &[0xe0fff4, 0xeeffe0, 0xfcffe0],
+            peak: &[0xe0fbff, 0xe0fff4, 0xf0ffe0],
             by_level: false,
         },
         // Dusk: coral bass in front, orange, gold at the back.

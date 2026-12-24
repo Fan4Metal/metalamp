@@ -1,6 +1,6 @@
 //! What the scenes share in drawing: a small random generator (xorshift,
 //! no dependency), levels between bands (`level_at`) and the lights
-//! and shapes the scenes paint with (`glow`, `ribbon`, `ellipse`, `ring`,
+//! and shapes the scenes paint with (`glow`, `ribbon`, `haze`, `ellipse`, `ring`,
 //! `blob`, `quad`).
 
 use egui::{Color32, Mesh, Pos2, Vec2, vec2};
@@ -148,6 +148,29 @@ pub fn ribbon(
         let a = base + across * i;
         let b = a + across;
         for k in 0..across - 1 {
+            mesh.add_triangle(a + k, a + k + 1, b + k + 1);
+            mesh.add_triangle(a + k, b + k + 1, b + k);
+        }
+    }
+}
+
+/// A soft light `half` points above and below a line running to the right:
+/// a `ribbon` that wide folds over itself at the line's sharp turns and
+/// leaves bright spurs there.
+pub fn haze(mesh: &mut Mesh, line: &[Pos2], half: f32, colour: impl Fn(usize, Pos2) -> Color32) {
+    let base = mesh.vertices.len() as u32;
+    let last = line.len().saturating_sub(1);
+    for (i, &p) in line.iter().enumerate() {
+        let way = line[(i + 1).min(last)] - line[i.saturating_sub(1)];
+        // As thick across a steep piece as across a level one, to a point.
+        let tall = half * (way.length() / way.x.max(1e-3)).min(2.0);
+        mesh.colored_vertex(p - vec2(0.0, tall), Color32::TRANSPARENT);
+        mesh.colored_vertex(p, colour(i, p));
+        mesh.colored_vertex(p + vec2(0.0, tall), Color32::TRANSPARENT);
+    }
+    for i in 0..last as u32 {
+        let (a, b) = (base + 3 * i, base + 3 * (i + 1));
+        for k in 0..2 {
             mesh.add_triangle(a + k, a + k + 1, b + k + 1);
             mesh.add_triangle(a + k, b + k + 1, b + k);
         }

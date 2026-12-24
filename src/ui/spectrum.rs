@@ -10,7 +10,7 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, pos2, vec2};
 use crate::audio::analysis::spectrum::{self as analysis, Fft};
 pub use crate::audio::analysis::spectrum::N;
 use crate::palette::{self, VisualPalette};
-use super::draw::{ellipse, glow, quad, ribbon};
+use super::draw::{ellipse, glow, haze, quad, ribbon};
 use super::scene::{Beat, Scene, Sound};
 use crate::settings::Visual;
 
@@ -413,7 +413,7 @@ impl Analyzer {
         let thin = if dark { 1.0 } else { 0.45 };
         let size = (rect.height() / 90.0).min(1.0);
         for (half, alpha) in [(8.0 + 9.0 * kick, 0.2 + 0.14 * kick), (3.0, 0.45)] {
-            haze(&mut mesh, &line, half * size, |p| glow(tube(p), alpha * thin, dark));
+            haze(&mut mesh, &line, half * size, |_, p| glow(tube(p), alpha * thin, dark));
         }
         // The peaks a thin line in the tube's colour (pale tints of it read
         // as grey).
@@ -480,29 +480,6 @@ fn held(age: f32) -> f32 {
 /// A bar's height for its band's `level`.
 fn spread(level: f32) -> f32 {
     level.max(0.0).powf(SPREAD)
-}
-
-/// A soft light `half` points above and below a line running to the right:
-/// a `ribbon` that wide folds over itself at the line's sharp turns and
-/// leaves bright spurs there.
-fn haze(mesh: &mut Mesh, line: &[Pos2], half: f32, colour: impl Fn(Pos2) -> Color32) {
-    let base = mesh.vertices.len() as u32;
-    let last = line.len().saturating_sub(1);
-    for (i, &p) in line.iter().enumerate() {
-        let way = line[(i + 1).min(last)] - line[i.saturating_sub(1)];
-        // As thick across a steep piece as across a level one, to a point.
-        let tall = half * (way.length() / way.x.max(1e-3)).min(2.0);
-        mesh.colored_vertex(p - vec2(0.0, tall), Color32::TRANSPARENT);
-        mesh.colored_vertex(p, colour(p));
-        mesh.colored_vertex(p + vec2(0.0, tall), Color32::TRANSPARENT);
-    }
-    for i in 0..last as u32 {
-        let (a, b) = (base + 3 * i, base + 3 * (i + 1));
-        for k in 0..2 {
-            mesh.add_triangle(a + k, a + k + 1, b + k + 1);
-            mesh.add_triangle(a + k, b + k + 1, b + k);
-        }
-    }
 }
 
 /// A Catmull-Rom spline through `points` (left to right), four points a
@@ -688,7 +665,7 @@ mod tests {
     fn a_soft_light_never_folds() {
         let line = [pos2(0.0, 50.0), pos2(1.0, 5.0), pos2(2.0, 60.0), pos2(3.0, 50.0)];
         let mut mesh = Mesh::default();
-        haze(&mut mesh, &line, 8.0, |_| Color32::WHITE);
+        haze(&mut mesh, &line, 8.0, |_, _| Color32::WHITE);
         for (row, p) in mesh.vertices.chunks(3).zip(line) {
             assert!(row.iter().all(|v| v.pos.x == p.x));
             assert!(row[0].pos.y <= p.y - 8.0 && row[0].pos.y >= p.y - 16.0);

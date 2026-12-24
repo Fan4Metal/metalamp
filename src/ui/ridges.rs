@@ -1,35 +1,43 @@
 //! Ridges: the spectrum's levels across the display every `RIDGE_S`, the
 //! newest line in front at the bottom and the older ones behind it,
-//! higher, narrower and fainter, each hiding what is behind it, as the
-//! cover of "Unknown Pleasures". The lines glide on to their next places
-//! as the sound is heard; paused, they stand; stopped, silent lines push
-//! them out.
+//! higher, narrower, closer to one another and fainter, each hiding what
+//! is behind it, as the cover of "Unknown Pleasures", but lit: slopes
+//! with a side in the light and one in the shadow, and a beat's light
+//! running over the crests to the horizon. The lines glide on to their
+//! next places as the sound is heard; paused, they stand; stopped, silent
+//! lines push them out.
 
 use std::collections::VecDeque;
 
-use egui::epaint::PathStroke;
 use egui::{Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2};
 
-use super::draw::{level_at, smoothed};
-use super::scene::{Roll, Scene, Sound};
+use super::draw::{glow, haze, level_at, quad, ribbon, smoothed};
+use super::scene::{Beat, Roll, Scene, Sound};
 use crate::palette;
 use crate::settings::Visual;
 
 /// The ridges: a line every `RIDGE_S`, points across every `RIDGE_PITCH`,
 /// a line every `RIDGE_SPACING` points of height; the front line's height
-/// as a share of the display's, the levels raised to `RIDGE_POWER` (music
-/// fills the upper half of the analyzer's range), the share of the width
-/// at each end that slopes down to the base line, and how much narrower,
-/// lower and fainter the line furthest back is.
+/// as a share of the display's and the share all of them stand on; the
+/// share of the width at each end that slopes down to the base line, how
+/// much narrower and fainter the line furthest back is, and how far the
+/// land goes (the more, the closer the far lines stand to one another).
 const RIDGE_S: f32 = 0.05;
 const RIDGE_PITCH: f32 = 4.0;
 const RIDGE_SPACING: f32 = 4.5;
-const RIDGE_HEIGHT: f32 = 0.5;
-const RIDGE_POWER: f32 = 2.0;
+const RIDGE_HEIGHT: f32 = 0.62;
+const RIDGE_ROOM: f32 = 0.52;
 const RIDGE_EDGE: f32 = 0.12;
-const RIDGE_NARROWER: f32 = 0.3;
-const RIDGE_LOWER: f32 = 0.35;
-const RIDGE_FAINTER: f32 = 0.75;
+const RIDGE_NARROWER: f32 = 0.26;
+const RIDGE_FAINTER: f32 = 0.7;
+const RIDGE_FAR: f32 = 1.2;
+
+/// A beat's light runs over the crests from the front to the horizon in
+/// `WAVE_S`, `WAVE_WIDE` of the way long, and lights the sky there, which
+/// goes dark in `SKY_S`.
+const WAVE_S: f32 = 0.55;
+const WAVE_WIDE: f32 = 0.13;
+const SKY_S: f32 = 0.5;
 
 #[derive(Default)]
 pub struct Ridges {
@@ -41,12 +49,63 @@ pub struct Ridges {
     pub live: Vec<f32>,
     pub moved: f32,
     pub roll: Roll,
+    beat: Beat,
+    /// The lights running to the horizon: how far (0: the front, 1: the
+    /// horizon) and how strong; and the light of the sky.
+    waves: Vec<(f32, f32)>,
+    sky: f32,
+}
+
+/// How far up its room a line stands `depth` of the way back (0: the
+/// front, 1: the horizon), in perspective.
+fn risen(depth: f32) -> f32 {
+    (1.0 - 1.0 / (1.0 + RIDGE_FAR * depth)) * (1.0 + RIDGE_FAR) / RIDGE_FAR
+}
+
+/// The heights of a line's `levels` (0..1): what stands out of its
+/// neighbourhood stands higher, so dense music is a range of peaks, not
+/// one plateau.
+fn relief(levels: &[f32]) -> Vec<f32> {
+    let n = levels.len();
+    let reach = (n / 12).max(2);
+    let mut sums = vec![0.0; n + 1];
+    for (i, &l) in levels.iter().enumerate() {
+        sums[i + 1] = sums[i] + l.clamp(0.0, 1.0);
+    }
+    (0..n)
+        .map(|i| {
+            let (from, to) = (i.saturating_sub(reach), (i + reach + 1).min(n));
+            let about = (sums[to] - sums[from]) / (to - from) as f32;
+            let l = levels[i].clamp(0.0, 1.0);
+            let h = 0.6 * l * l + 2.6 * l * (l - about);
+            // Down to the plain in a curve, not cut off by it.
+            let h = 0.5 * (h + (h * h + 0.03 * l * l).sqrt());
+            let u = i as f32 / (n - 1).max(1) as f32;
+            let edge = (u.min(1.0 - u) / RIDGE_EDGE).min(1.0);
+            // Bent towards the top, never cut off flat.
+            (1.0 - (-1.35 * h).exp()) * edge * edge * (3.0 - 2.0 * edge)
+        })
+        .collect()
+}
+
+/// `line` with a point more between each two, on the curve through them.
+fn finer(line: &[f32]) -> Vec<f32> {
+    let n = line.len();
+    let mut out = Vec::with_capacity(2 * n);
+    for i in 0..n {
+        out.push(line[i]);
+        if i + 1 < n {
+            let (a, b) = (line[i.saturating_sub(1)], line[(i + 2).min(n - 1)]);
+            out.push(((9.0 * (line[i] + line[i + 1]) - a - b) / 16.0).max(0.0));
+        }
+    }
+    out
 }
 
 impl Ridges {
-    /// The ridges, the oldest line first: each fills the room down to its
-    /// base line with the display's ground, hiding the lines behind it,
-    /// then draws its line.
+    /// The sky over the horizon, then the ridges, the oldest line first:
+    /// each a slope lit from its left, down to its base line, hiding the
+    /// lines behind it, with its crest over it.
     pub fn paint(&self, painter: &Painter, rect: Rect) {
         let Some(points) = self.lines.back().map(Vec::len) else {
             return;
@@ -56,12 +115,13 @@ impl Ridges {
         }
         let lines = ridge_lines(rect.height());
         let n = self.lines.len();
-        let height = rect.height() * RIDGE_HEIGHT;
-        let spacing = (rect.height() - height - 2.0) / (lines - 1).max(1) as f32;
+        let (height, room) = (rect.height() * RIDGE_HEIGHT, rect.height() * RIDGE_ROOM);
         let ground = palette::list_bg();
         let colours = palette::visual_for(Visual::Ridges);
-        let cx = rect.center().x;
+        let dark = colours.is_dark();
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+        let mut mesh = Mesh::default();
+        self.paint_sky(&mut mesh, rect, rect.bottom() - 1.0 - room);
         // Each line a share of the way on to its next place, so they glide
         // up between the lines kept; in front the line heard now, coming
         // up from under the bottom into the front place.
@@ -75,57 +135,165 @@ impl Ridges {
             .chain(live.map(|line| (moved - 1.0, line)));
         let mut previous: Option<&Vec<f32>> = None;
         for (age, line) in all {
-            let depth = (age / (lines - 1).max(1) as f32).clamp(0.0, 1.0);
-            let base = rect.bottom() - 1.0 - spacing * age;
-            let width = rect.width() * (1.0 - RIDGE_NARROWER * depth);
-            let tall = height * (1.0 - RIDGE_LOWER * depth);
+            let depth = (age / (lines - 1).max(1) as f32).min(1.0);
+            let back = depth.max(0.0);
+            let near = 1.0 / (1.0 + RIDGE_FAR * depth);
+            let base = rect.bottom() - 1.0 - room * risen(depth);
+            let width = rect.width() * (1.0 - RIDGE_NARROWER * risen(back));
+            let tall = height * (0.3 + 0.7 * near);
+            let left = rect.center().x - width / 2.0;
             // The oldest fades as it goes.
-            let leaving = (lines as f32 - age).clamp(0.0, 1.0);
-            let shown: Vec<Pos2> = line
+            let fade = (1.0 - RIDGE_FAINTER * back) * (lines as f32 - age).clamp(0.0, 1.0);
+            let mut heights = relief(line);
+            // The near ones are seen well enough to be smooth.
+            if near > 0.62 {
+                heights = finer(&heights);
+            }
+            let last = heights.len() - 1;
+            let crest: Vec<Pos2> = heights
                 .iter()
                 .enumerate()
-                .map(|(j, &level)| {
-                    let u = j as f32 / (points - 1) as f32;
-                    let edge = (u.min(1.0 - u) / RIDGE_EDGE).min(1.0);
-                    let taper = edge * edge * (3.0 - 2.0 * edge);
-                    let h = level.clamp(0.0, 1.0).powf(RIDGE_POWER) * taper;
-                    pos2(cx + (u - 0.5) * width, base - tall * h)
-                })
+                .map(|(j, h)| pos2(left + width * j as f32 / last as f32, base - tall * h))
                 .collect();
-            let mut mesh = Mesh::default();
-            for w in shown.windows(2) {
-                let (a, b) = (w[0], w[1]);
-                let i = mesh.vertices.len() as u32;
-                // A point under the base line: the line behind does not
-                // show through the seam.
-                for p in [a, b, pos2(b.x, base + 1.0), pos2(a.x, base + 1.0)] {
-                    mesh.colored_vertex(p, ground);
-                }
-                mesh.add_triangle(i, i + 1, i + 2);
-                mesh.add_triangle(i, i + 2, i + 3);
-            }
-            painter.add(mesh);
-            let fade = (1.0 - RIDGE_FAINTER * depth) * leaving;
-            let left = cx - width / 2.0;
             // The attack belongs to this pair of rows, so its highlight
             // recedes with the peak when newer audio enters the history.
-            let attacks: Vec<f32> = previous.into_iter().flat_map(|older| {
-                line.iter().zip(older).map(|(now, then)| {
-                    ((now - then - 0.035) * 7.0).clamp(0.0, 1.0)
+            let attacks: Vec<f32> = previous
+                .into_iter()
+                .flat_map(|older| {
+                    line.iter()
+                        .zip(older)
+                        .map(|(now, then)| ((now - then - 0.035) * 7.0).clamp(0.0, 1.0))
                 })
-            }).collect();
+                .collect();
             previous = Some(line);
-            painter.add(Shape::line(
-                shown,
-                PathStroke::new_uv(1.2, move |_, p| {
-                    let level = ((base - p.y) / tall.max(1.0)).clamp(0.0, 1.0).sqrt();
-                    let place = ((p.x - left) / width).clamp(0.0, 1.0);
-                    let accent = level_at(&attacks, place) * (1.0 - 0.55 * depth);
-                    colours.at(level.max(0.3), place)
-                        .lerp_to_gamma(colours.peak(place), accent)
-                        .gamma_multiply(fade)
-                }),
-            ));
+            let wave = self.wave(back);
+            // The crest's colour and light at its points: what lies flat
+            // is dim, a peak bright, a struck one and the wave's pale.
+            let lights: Vec<_> = heights
+                .iter()
+                .enumerate()
+                .map(|(j, h)| {
+                    let place = j as f32 / last as f32;
+                    let up = h.sqrt();
+                    let struck = level_at(&attacks, place) * (1.0 - 0.55 * back);
+                    let wave = wave * (0.25 + up).min(1.0);
+                    let lit = (0.24 + 1.15 * up + 0.5 * struck + 0.6 * wave).min(1.0);
+                    let pale = (0.85 * struck + 0.5 * wave).min(1.0);
+                    let c = colours
+                        .at((1.1 * up).clamp(0.35, 1.0), place)
+                        .lerp_to_gamma(colours.peak(place), pale);
+                    (c, lit * fade)
+                })
+                .collect();
+            // The slope: the side to the left in the light, the other in
+            // the shadow, both down to the ground's dark at the base.
+            let first = mesh.vertices.len() as u32;
+            let foot = base + 1.0;
+            // The way the slope faces, over a few points about: the light
+            // turns into the shadow round a peak, not at an edge.
+            let reach = if last >= points { 5 } else { 2 };
+            for (j, &p) in crest.iter().enumerate() {
+                let (a, b) = (crest[j.saturating_sub(reach)], crest[(j + reach).min(last)]);
+                let steep = (a.y - b.y) / (b.x - a.x).max(1e-3);
+                let side = 0.5 + 0.5 * (steep * 1.8).clamp(-1.0, 1.0);
+                // In its own colour, struck or not: a pale slope is grey.
+                let lit = lights[j].1;
+                let c = colours.at(1.0, j as f32 / last as f32);
+                let up = heights[j].sqrt();
+                let shine = ((0.05 + (0.12 + 0.95 * side * side + 0.3 * wave) * up) * lit).min(0.7);
+                let middle = pos2(p.x, p.y + (foot - p.y) * 0.55);
+                mesh.colored_vertex(p, ground.lerp_to_gamma(c, shine));
+                mesh.colored_vertex(middle, ground.lerp_to_gamma(c, 0.35 * shine));
+                mesh.colored_vertex(pos2(p.x, foot), ground);
+            }
+            for j in 0..last as u32 {
+                let (a, b) = (first + 3 * j, first + 3 * (j + 1));
+                for k in 0..2 {
+                    mesh.add_triangle(a + k, a + k + 1, b + k + 1);
+                    mesh.add_triangle(a + k, b + k + 1, b + k);
+                }
+            }
+            if near > 0.5 && dark {
+                haze(&mut mesh, &crest, 5.0 * near, |j, _| {
+                    let (c, lit) = lights[j];
+                    glow(c, (0.3 * heights[j] + 0.25 * wave) * lit, dark)
+                });
+            }
+            let half = 0.25 + 0.4 * near;
+            ribbon(
+                &mut mesh,
+                &crest,
+                |j| half * (0.7 + 0.5 * heights[j]),
+                |j, _| lights[j].0.gamma_multiply(lights[j].1),
+                false,
+            );
+        }
+        painter.add(Shape::mesh(mesh));
+    }
+
+    /// The beats' light on the crests `depth` of the way back.
+    fn wave(&self, depth: f32) -> f32 {
+        self.waves
+            .iter()
+            .map(|&(at, strength)| {
+                let off = (depth - at) / WAVE_WIDE;
+                strength * (-off * off).exp() * (1.0 - 0.3 * at.max(0.0))
+            })
+            .sum::<f32>()
+            .min(1.0)
+    }
+
+    /// The light of the sky over the `horizon`: a little of the sound that
+    /// goes there, and the beats that got there.
+    fn paint_sky(&self, mesh: &mut Mesh, rect: Rect, horizon: f32) {
+        const PIECES: usize = 24;
+        let Some(gone) = self.lines.front() else {
+            return;
+        };
+        let colours = palette::visual_for(Visual::Ridges);
+        let dark = colours.is_dark();
+        let up = (horizon - rect.top()) * 0.95;
+        let at = |i: usize| {
+            let u = i as f32 / PIECES as f32;
+            let edge = (u.min(1.0 - u) * 2.6).min(1.0);
+            let edge = edge * edge * (3.0 - 2.0 * edge);
+            let light = 0.12 * level_at(gone, u) + 0.3 * self.sky;
+            (rect.left() + rect.width() * u, colours.at(0.75, u), light * edge)
+        };
+        for i in 0..PIECES {
+            let ((x0, c0, l0), (x1, c1, l1)) = (at(i), at(i + 1));
+            // Fading as light does: quickly, then slowly.
+            let (mut y, mut share) = (horizon + 8.0, 0.0);
+            for (to, next) in [(0.0, 1.0), (0.35, 0.4), (0.7, 0.1), (1.0, 0.0)] {
+                let above = horizon - up * to;
+                quad(
+                    mesh,
+                    [pos2(x0, y), pos2(x1, y), pos2(x1, above), pos2(x0, above)],
+                    [
+                        glow(c0, l0 * share, dark),
+                        glow(c1, l1 * share, dark),
+                        glow(c1, l1 * next, dark),
+                        glow(c0, l0 * next, dark),
+                    ],
+                );
+                (y, share) = (above, next);
+            }
+        }
+    }
+
+    /// Moves the beats' light on by `dt` seconds.
+    fn shine(&mut self, dt: f32) {
+        self.sky *= (-dt / SKY_S).exp();
+        for wave in &mut self.waves {
+            let before = wave.0;
+            wave.0 += dt / WAVE_S;
+            if before < 1.0 && wave.0 >= 1.0 {
+                self.sky = self.sky.max(wave.1);
+            }
+        }
+        self.waves.retain(|w| w.0 < 1.0 + 2.0 * WAVE_WIDE);
+        if let Some(strength) = self.beat.struck() {
+            self.waves.push((-WAVE_WIDE, strength.clamp(0.0, 1.0)));
         }
     }
 }
@@ -134,6 +302,9 @@ impl Scene for Ridges {
     fn hear(&mut self, sound: &Sound, size: Vec2) {
         let (rate, new, dt) = (sound.clock.rate, sound.clock.new, sound.clock.dt);
         let cap = ridge_lines(size.y);
+        self.beat.hear(sound);
+        self.beat.follow(sound.heard.is_some(), sound.clock.elapsed());
+        self.shine(sound.clock.elapsed());
         let points = ((size.x / RIDGE_PITCH) as usize).clamp(24, 160);
         if self.lines.front().is_some_and(|l| l.len() != points) {
             self.lines.clear();
@@ -161,6 +332,8 @@ impl Scene for Ridges {
             None => {
                 self.lines.clear();
                 self.live.clear();
+                self.waves.clear();
+                self.sky = 0.0;
                 self.moved = 0.0;
             }
         }
@@ -178,4 +351,51 @@ impl Scene for Ridges {
 /// How many ridges a display `height` points high shows.
 pub fn ridge_lines(height: f32) -> usize {
     ((height / RIDGE_SPACING) as usize).clamp(6, 32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peaks_stand_out_of_dense_music() {
+        // A plateau with a peak a little over it, as dense music is.
+        let mut levels = vec![0.6; 100];
+        levels[50] = 0.8;
+        let h = relief(&levels);
+        assert!(h[50] > 1.8 * h[30], "{} {}", h[50], h[30]);
+        assert!(h.iter().all(|h| (0.0..1.0).contains(h)));
+        assert_eq!((h[0], h[99]), (0.0, 0.0));
+        // Silence is the plain, the loudest still under the top.
+        assert!(relief(&[0.0; 40]).iter().all(|&h| h == 0.0));
+        assert!(relief(&[1.0; 40]).iter().all(|&h| h < 1.0));
+        // The points between keep those they stand between.
+        let fine = finer(&h);
+        assert_eq!(fine.len(), 199);
+        assert_eq!(fine[100], h[50]);
+    }
+
+    #[test]
+    fn a_beat_runs_to_the_horizon_and_lights_the_sky() {
+        let mut r = Ridges::default();
+        r.beat.pulse.struck = Some(1.0);
+        r.shine(0.01);
+        r.beat.pulse.struck = None;
+        r.shine(0.2);
+        let front = r.wave(0.0);
+        assert!(r.wave(0.25) > 0.5 && front < 0.3, "{} {front}", r.wave(0.25));
+        assert_eq!(r.sky, 0.0);
+        for _ in 0..5 {
+            r.shine(0.1);
+        }
+        assert!(r.sky > 0.5, "{}", r.sky);
+        for _ in 0..30 {
+            r.shine(0.1);
+        }
+        assert!(r.waves.is_empty() && r.sky < 0.05);
+        // Perspective: the front at the bottom, the horizon at the top,
+        // the far lines closer to one another.
+        assert!(risen(0.0) == 0.0 && (risen(1.0) - 1.0).abs() < 1e-5);
+        assert!(risen(0.1) > 1.5 * (risen(1.0) - risen(0.9)));
+    }
 }
