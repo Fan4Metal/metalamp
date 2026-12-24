@@ -28,7 +28,7 @@ use std::collections::VecDeque;
 use egui::epaint::PathStroke;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
-use super::draw::{Rng, ellipse, glow, quad, ribbon, smoothed};
+use super::draw::{Rng, blob, ellipse, glow, quad, ribbon, smoothed};
 use super::scene::{Beat, Scene, Sound};
 use crate::palette;
 
@@ -437,11 +437,13 @@ impl Synthwave {
         }
         if rect.height() >= CAR_FROM {
             let mut mesh = Mesh::default();
-            let half = (rect.height() * 0.2).min(rect.width() * 0.05);
+            let half = (rect.height() * 0.25).min(rect.width() * 0.06);
             // Over the bumps of the road.
             let bump = (self.flown * std::f32::consts::TAU / 4.0).sin() * 0.25 + kick * 0.6;
-            let at = pos2(cx, rect.bottom() - rect.height() * 0.045 - bump);
-            car(&mut mesh, at, half, kick, colours, ground);
+            // From side to side of its lane, slowly.
+            let sway = (self.flown * std::f32::consts::TAU / 128.0).sin() * 0.16 * half;
+            let at = pos2(cx + sway, rect.bottom() - rect.height() * 0.045 - bump);
+            car(&mut mesh, at, half, kick, colours);
             painter.add(mesh);
         }
     }
@@ -605,50 +607,160 @@ fn palm(mesh: &mut Mesh, foot: Pos2, size: f32, side: f32, body: Color32, rim: C
     }
 }
 
-/// The car ahead from behind, its wheels on `at`, `half` its half width:
-/// low and wide, a strip of tail lights across it, flaring on a `kick`,
-/// and their light on the road.
-fn car(mesh: &mut Mesh, at: Pos2, half: f32, kick: f32, colours: palette::VisualPalette, ground: Color32) {
+/// A panel of the car, `rows` of it from the top: how high, its half
+/// width, its colour in the middle and at the sides, blended between.
+fn panel(mesh: &mut Mesh, p: &impl Fn(f32, f32) -> Pos2, rows: &[(f32, f32, Color32, Color32)]) {
+    const ACROSS: [f32; 5] = [-1.0, -0.72, 0.0, 0.72, 1.0];
+    for w in rows.windows(2) {
+        for x in ACROSS.windows(2) {
+            let corner = |row: (f32, f32, Color32, Color32), x: f32| {
+                let c = row.2.lerp_to_gamma(row.3, x.abs().powi(2));
+                (p(x * row.1, row.0), c)
+            };
+            let c = [corner(w[0], x[0]), corner(w[0], x[1]), corner(w[1], x[1]), corner(w[1], x[0])];
+            quad(mesh, c.map(|c| c.0), c.map(|c| c.1));
+        }
+    }
+}
+
+/// The car ahead, a low wide coupe of the eighties seen from behind and a
+/// little above, its wheels on `at`, `half` its half width: the sky and
+/// the sun on its roof and deck, louvres over the rear window, slatted
+/// tail lights across it, flaring on a `kick` as its exhausts flash, and
+/// their light on the road.
+fn car(mesh: &mut Mesh, at: Pos2, half: f32, kick: f32, colours: palette::VisualPalette) {
     let dark = colours.is_dark();
     let p = |x: f32, y: f32| at + vec2(x * half, -y * half);
+    // Its paint, black for the rubber and the grilles, and what lights it.
     let red = colours.at(0.45, 0.5);
-    let edge = colours.at(0.85, 0.0);
-    let paint = |tint: f32| ground.lerp_to_gamma(colours.at(0.0, 0.5), tint);
-    ellipse(mesh, p(0.0, 0.0), vec2(1.7, 0.42) * half, glow(red, 0.35 + 0.5 * kick, dark));
-    // The wheels, the body, the cabin with its window.
+    let sunlight = red.lerp_to_gamma(colours.at(1.0, 0.85), 0.55);
+    let black = Color32::from_rgb(9, 7, 14);
+    let violet = black.lerp_to_gamma(colours.at(0.0, 0.5), 0.75);
+    let coat = |light: f32| violet.lerp_to_gamma(red, light);
+    let gloss = |light: f32| coat(0.35).lerp_to_gamma(sunlight, light);
+
+    // Its shadow, and the tail lights on the road behind it.
+    ellipse(mesh, p(0.0, 0.04), vec2(1.35, 0.3) * half, black.gamma_multiply(0.85));
+    ellipse(mesh, p(0.0, -0.06), vec2(1.7, 0.36) * half, glow(red, 0.3 + 0.55 * kick, dark));
+
+    // The wheels: wide, round at the road, a little light on their edge.
     for side in [-1.0, 1.0] {
-        quad(mesh, [p(side * 0.92, 0.2), p(side * 0.6, 0.2), p(side * 0.6, 0.0), p(side * 0.92, 0.0)], [paint(if dark { 0.15 } else { 0.9 }); 4]);
+        let x = side * 0.78;
+        quad(mesh, [p(x - 0.17, 0.36), p(x + 0.17, 0.36), p(x + 0.17, 0.08), p(x - 0.17, 0.08)], [black; 4]);
+        blob(mesh, p(x, 0.08), vec2(0.17, 0.085) * half, 0.0, black);
+        let tread = [p(side * 0.94, 0.3), p(side * 0.945, 0.1), p(side * 0.925, 0.05)];
+        ribbon(mesh, &tread, |_| 0.25, |_, _| coat(0.5).gamma_multiply(0.7), false);
     }
-    let shape = [
-        (0.62, 0.52),
-        (0.44, 0.8),
-        (-0.44, 0.8),
-        (-0.62, 0.52),
-        (-0.97, 0.46),
-        (-1.0, 0.13),
-        (1.0, 0.13),
-        (0.97, 0.46),
+
+    // The cabin: its pillars, the roof with the sky on it, the window.
+    panel(mesh, &p, &[
+        (0.94, 0.30, gloss(0.75), gloss(0.4)),
+        (0.925, 0.40, gloss(0.62), gloss(0.25)),
+        (0.88, 0.455, gloss(0.35), coat(0.3)),
+        (0.835, 0.485, coat(0.3), coat(0.15)),
+        (0.7, 0.60, coat(0.2), coat(0.12)),
+        (0.58, 0.74, coat(0.25), coat(0.2)),
+    ]);
+    let glass = |t: f32| black.lerp_to_gamma(violet, 0.4).lerp_to_gamma(sunlight, t);
+    panel(mesh, &p, &[
+        (0.825, 0.42, glass(0.42), glass(0.16)),
+        (0.74, 0.485, glass(0.16), glass(0.06)),
+        (0.605, 0.585, glass(0.04), glass(0.02)),
+    ]);
+    for y in [0.785f32, 0.735, 0.685, 0.635] {
+        let w = 0.45 + (0.785 - y) * 0.75;
+        ribbon(mesh, &[p(-w, y), p(w, y)], |_| 0.011 * half, |_, _| black.gamma_multiply(0.9), false);
+        ribbon(mesh, &[p(-w, y + 0.018), p(w, y + 0.018)], |_| 0.12, |_, _| gloss(0.3).gamma_multiply(0.7), false);
+    }
+    // The mirrors.
+    for side in [-1.0, 1.0] {
+        blob(mesh, p(side * 0.715, 0.655), vec2(0.075, 0.042) * half, 0.0, coat(0.3));
+    }
+
+    // The body: the deck with the sun on it, over the wheels to the sides,
+    // and the tail, darker towards the road.
+    panel(mesh, &p, &[
+        (0.605, 0.70, coat(0.3), coat(0.25)),
+        (0.59, 0.86, gloss(0.35), coat(0.45)),
+        (0.555, 0.95, gloss(0.6), coat(0.5)),
+        (0.525, 0.985, gloss(0.8), coat(0.55)),
+        (0.51, 0.995, coat(0.28), coat(0.3)),
+        (0.44, 1.0, coat(0.18), coat(0.2)),
+        (0.3, 1.0, coat(0.16), coat(0.14)),
+        (0.27, 0.985, coat(0.42), coat(0.26)),
+        (0.21, 0.965, coat(0.14), coat(0.1)),
+        (0.15, 0.9, black, black),
+        (0.1, 0.78, black, black),
+    ]);
+    // The tail: a black grille across it, the lights behind its slats.
+    panel(mesh, &p, &[(0.485, 0.92, black, black), (0.32, 0.93, black, black)]);
+    let hot = red.lerp_to_gamma(colours.peak(0.5), 0.3 + 0.6 * kick);
+    for side in [-1.0, 1.0] {
+        let lamp = |x: f32, light: f32| {
+            let c = black.lerp_to_gamma(red, 0.55 + 0.45 * light).lerp_to_gamma(hot, light);
+            (side * x, c)
+        };
+        let across = [lamp(0.3, 0.25), lamp(0.42, 0.75), lamp(0.66, 1.0), lamp(0.9, 0.7)];
+        for w in across.windows(2) {
+            let ((x0, a), (x1, b)) = (w[0], w[1]);
+            quad(mesh, [p(x0, 0.465), p(x1, 0.465), p(x1, 0.34), p(x0, 0.34)], [a, b, b, a]);
+        }
+    }
+    for y in [0.426f32, 0.38] {
+        // Thin, or they put the lights out.
+        let (slat, clear) = (black.gamma_multiply(0.6), Color32::TRANSPARENT);
+        let thick = 0.016;
+        quad(mesh, [p(-0.91, y + thick), p(0.91, y + thick), p(0.91, y), p(-0.91, y)], [clear, clear, slat, slat]);
+        quad(mesh, [p(-0.91, y), p(0.91, y), p(0.91, y - thick), p(-0.91, y - thick)], [slat, slat, clear, clear]);
+    }
+    for side in [-1.0, 1.0] {
+        let light = vec2(0.55 + 0.35 * kick, 0.26 + 0.24 * kick) * half;
+        ellipse(mesh, p(side * 0.66, 0.4), light, glow(red, 0.4 + 0.5 * kick, dark));
+    }
+    // The plate, and the exhausts, flashing on a beat.
+    let plate = coat(0.55).lerp_to_gamma(colours.peak(0.5), 0.55);
+    quad(mesh, [p(-0.15, 0.285), p(0.15, 0.285), p(0.15, 0.2), p(-0.15, 0.2)], [plate; 4]);
+    ribbon(mesh, &[p(-0.11, 0.242), p(0.11, 0.242)], |_| 0.1, |_, _| violet.gamma_multiply(0.6), false);
+    for x in [-0.46f32, -0.36, 0.36, 0.46] {
+        blob(mesh, p(x, 0.14), Vec2::splat(0.034 * half), 0.0, coat(0.75));
+        blob(mesh, p(x, 0.14), Vec2::splat(0.02 * half), 0.0, black.lerp_to_gamma(sunlight, kick));
+        ellipse(mesh, p(x, 0.13), Vec2::splat(0.13 * half), glow(sunlight, 0.8 * kick * kick, dark));
+    }
+
+    // The sun ahead of it draws its outline.
+    let side = [
+        (0.94f32, 0.0f32),
+        (0.94, 0.30),
+        (0.925, 0.40),
+        (0.88, 0.455),
+        (0.835, 0.485),
+        (0.7, 0.60),
+        (0.615, 0.70),
+        (0.59, 0.86),
+        (0.555, 0.95),
+        (0.51, 0.995),
+        (0.44, 1.0),
+        (0.3, 1.0),
+        (0.21, 0.965),
     ];
-    quad(mesh, [p(-0.97, 0.46), p(0.97, 0.46), p(1.0, 0.13), p(-1.0, 0.13)], [paint(0.75), paint(0.75), paint(0.4), paint(0.4)]);
-    quad(mesh, [p(-0.62, 0.52), p(0.62, 0.52), p(0.97, 0.46), p(-0.97, 0.46)], [paint(0.95); 4]);
-    quad(mesh, [p(-0.44, 0.8), p(0.44, 0.8), p(0.62, 0.52), p(-0.62, 0.52)], [paint(0.6); 4]);
-    let sky = ground.lerp_to_gamma(colours.at(1.0, 0.5), 0.45);
-    quad(
+    let outline: Vec<Pos2> = side
+        .iter()
+        .rev()
+        .map(|&(y, x)| p(-x, y))
+        .chain(side.iter().skip(1).map(|&(y, x)| p(x, y)))
+        .collect();
+    let rim = colours.at(0.85, 0.0);
+    ribbon(
         mesh,
-        [p(-0.38, 0.75), p(0.38, 0.75), p(0.5, 0.56), p(-0.5, 0.56)],
-        [sky, sky, paint(0.5), paint(0.5)],
+        &outline,
+        |_| 0.3,
+        |_, q| {
+            let up = ((at.y - q.y) / half - 0.2) / 0.74;
+            let light = if dark { 0.35 + 0.6 * up } else { 0.8 };
+            rim.lerp_to_gamma(sunlight, (up * 1.2).clamp(0.0, 1.0)).gamma_multiply(light.clamp(0.0, 1.0))
+        },
+        false,
     );
-    let mut outline: Vec<Pos2> = shape.iter().map(|&(x, y)| p(x, y)).collect();
-    outline.push(outline[0]);
-    ribbon(mesh, &outline, |_| 0.35, |_, _| edge.gamma_multiply(0.75), false);
-    // The lights.
-    let bright = red.lerp_to_gamma(colours.peak(0.5), 0.25 + 0.6 * kick);
-    for side in [-1.0, 1.0] {
-        let strip = [p(side * 0.88, 0.33), p(side * 0.2, 0.33)];
-        ribbon(mesh, &strip, |_| half * (0.2 + 0.2 * kick), |_, _| glow(red, 0.5 + 0.5 * kick, dark), true);
-        ribbon(mesh, &strip, |_| half * 0.045, |_, _| bright, false);
-        ellipse(mesh, p(side * 0.7, 0.33), vec2(0.6, 0.35) * half * (1.0 + kick), glow(red, 0.35 + 0.55 * kick, dark));
-    }
 }
 
 /// A row's height `d` from the middle (0) to the side (1): its bands
