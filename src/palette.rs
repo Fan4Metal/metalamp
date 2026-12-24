@@ -494,13 +494,14 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xe0fbff, 0xe0fff4, 0xf0ffe0],
             by_level: false,
         },
-        // Dusk: coral bass in front, orange, gold at the back.
+        // Silk: coral bass in front, magenta, violet at the back (coral,
+        // orange and gold before; the gold, dim at the back, was olive).
         Visual::Strata => Scheme {
             rows: &[
-                (0.0, &[0x4a0e36, 0x52200c, 0x4c4410]),
-                (1.0, &[0xff5b7f, 0xffa040, 0xffe46a]),
+                (0.0, &[0x4a0e26, 0x4a0e46, 0x2a1460]),
+                (1.0, &[0xff5a6e, 0xff4fae, 0xaa7aff]),
             ],
-            peak: &[0xffe0e8, 0xffecd6, 0xfff8d8],
+            peak: &[0xffe0e4, 0xffdcf0, 0xeee4ff],
             by_level: false,
         },
         // A thermal camera's: violet, crimson, orange, pale yellow.
