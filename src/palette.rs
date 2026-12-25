@@ -616,13 +616,13 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xdcffe9, 0xd9fffa, 0xe8e0ff, 0xffdcf0],
             by_level: false,
         },
-        // Silk: rose in the middle (the bass), violet, teal at the sides.
+        // Silk: rose in the middle (the bass), violet, blue at the sides.
         Visual::Cloth => Scheme {
             rows: &[
-                (0.0, &[0x4a1040, 0x2a1a5e, 0x0a3a4a]),
-                (1.0, &[0xff5ab4, 0x9a7aff, 0x3ae8e0]),
+                (0.0, &[0x4a1040, 0x2a1a5e, 0x0c2c56]),
+                (1.0, &[0xff4fae, 0x9268ff, 0x3f9cff]),
             ],
-            peak: &[0xffe0f2, 0xece6ff, 0xdcfffb],
+            peak: &[0xffe0f2, 0xece6ff, 0xdceeff],
             by_level: false,
         },
         // A pond at night: deep blue on the bass, aqua, lilac on the treble.
