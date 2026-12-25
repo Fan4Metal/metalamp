@@ -266,16 +266,23 @@ pub(crate) mod tests {
 
     /// What a frame of each visualization costs in a full bar's display,
     /// filled: the feed, the painting and egui's tessellation. Run with
-    /// `cargo test --release paint_costs -- --ignored --nocapture`.
+    /// `cargo test --release paint_costs -- --ignored --nocapture`;
+    /// `METALAMP_SAMPLE=<file>` for its sound in place of steady tones, in
+    /// which the scenes of beats and notes stay nearly empty.
     #[test]
     #[ignore]
     fn paint_costs() {
         use std::time::{Duration, Instant};
-        let rate = 48000;
+        let file = std::env::var_os("METALAMP_SAMPLE").map(|_| real_file_stereo());
+        let rate = file.as_ref().map_or(48000, |f| f.2);
+        let step = u64::from(rate / 50);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(760.0, 118.0));
         // Many bands lit: sines across the range, a little noise.
         let mut seed = 1u32;
         let sound = |offset: usize, seed: &mut u32| -> Vec<f32> {
+            if let Some((mono, ..)) = &file {
+                return mono[offset..offset + FETCH].to_vec();
+            }
             (offset..offset + FETCH)
                 .map(|i| {
                     *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -295,7 +302,7 @@ pub(crate) mod tests {
             let mut end = 10_000u64;
             // Filled: a few seconds of frames at 50 a second.
             for _ in 0..300 {
-                end += 960;
+                end += step;
                 let s = sound(end as usize, &mut seed);
                 // The scene must advance by 20 ms even in this tight
                 // loop; otherwise fire and fireworks stay nearly empty.
@@ -322,7 +329,7 @@ pub(crate) mod tests {
             let (mut feed, mut paint, mut tess) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
             let (mut vertices, frames) = (0, 100);
             for _ in 0..frames {
-                end += 960;
+                end += step;
                 let s = sound(end as usize, &mut seed);
                 v.last = Instant::now() - Duration::from_millis(20);
                 let t = Instant::now();
@@ -345,17 +352,19 @@ pub(crate) mod tests {
                 let t = Instant::now();
                 let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
                 tess += t.elapsed();
-                vertices = prims
-                    .iter()
-                    .map(|p| match &p.primitive {
-                        egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
-                        _ => 0,
-                    })
-                    .sum();
+                vertices = vertices.max(
+                    prims
+                        .iter()
+                        .map(|p| match &p.primitive {
+                            egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
+                            _ => 0,
+                        })
+                        .sum(),
+                );
             }
             let ms = |d: Duration| d.as_secs_f64() * 1000.0 / frames as f64;
             println!(
-                "{:<12} feed {:.3} ms, paint {:.3} ms, tessellate {:.3} ms, {} vertices",
+                "{:<12} feed {:.3} ms, paint {:.3} ms, tessellate {:.3} ms, {} vertices at most",
                 format!("{visual:?}"),
                 ms(feed),
                 ms(paint),
