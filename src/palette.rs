@@ -575,11 +575,11 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xf0f6ff],
             by_level: false,
         },
-        // Psychedelic: pink, blue, mint.
+        // Psychedelic: rose, violet, blue, aqua.
         Visual::Vortex => Scheme {
             rows: &[
-                (0.0, &[0x40082a, 0x14205a, 0x06402e]),
-                (1.0, &[0xff4fa8, 0x6f7dff, 0x2effc4]),
+                (0.0, &[0x4a0a30, 0x2c1260, 0x10225e, 0x063a4a]),
+                (1.0, &[0xff4f9e, 0xb45cff, 0x4f74ff, 0x48ccff]),
             ],
             peak: &[0xffffff],
             by_level: false,

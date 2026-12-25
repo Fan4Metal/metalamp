@@ -1,27 +1,31 @@
 //! Vortex: a picture with feedback, as Winamp's MilkDrop and Geiss drew
 //! theirs. Each frame the picture before is drawn again moved as the scene
 //! in play says (grown from the middle, faster towards the edges or the
-//! middle, stretched, turned steadily, drifted, rippled with the bass,
-//! stirred by running sines), and dimmed; then the
-//! sound heard now is drawn in the scene's shape (`Shape`: the wave on a
-//! carrier across the middle, two of them, a ring, MilkDrop's XY spiral,
-//! the wave against itself a moment later, rays from the middle) in
-//! the display's colours, brighter the louder. So every wave leaves trails
-//! that fly, swirl and fade. The picture shown may have an echo of itself
+//! middle, stretched, turned steadily, wound up about the middle, drifted,
+//! rippled with the bass, stirred by running sines), and dimmed; then the
+//! sound heard now is drawn in the scene's shape (`Shape`: the arms of a
+//! vortex, the wave on a carrier across the middle, two of them, rings
+//! flying out of a tunnel, a kaleidoscope's strings, rays from the middle)
+//! in the display's colours, brighter the louder. So every wave leaves
+//! trails that fly, swirl and fade. The round scenes are laid out in a
+//! space `ROUND` times as wide as high and stretched over the display, a
+//! whirl seen at a slant. The picture shown may have an echo of itself
 //! mixed in, zoomed and mirrored (MilkDrop's video echo), which makes it
-//! symmetric. The scenes (`SCENES`) follow one another: the first is the
-//! vortex as it was; after `SCENE_LEAST` of sound another comes on a beat,
-//! after `SCENE_MOST` anyway, in a random order of its own each time (a
-//! shuffled round of the others: each shown before any comes again, never
-//! the same one twice running; the clock's seed, so not the same order at
-//! every start, which looked like the scenes going in turn), blended
-//! over `BLEND_S` (every number of the two mixed, both shapes drawn, both
-//! echoes shown). On each beat (a sharp rise in the bass) the
-//! picture is thrown outwards faster and the wave flares, drawn towards
-//! white. The move is worked out at the corners of cells of `CELL` pixels
-//! and spread between them, as MilkDrop's mesh. The picture is a buffer of
-//! at most `PIXELS` pixels (premultiplied colour and coverage, floats so
-//! the dimming does not stall at a dark grey as it would in bytes), shown
+//! symmetric, or be folded into the sectors of a kaleidoscope. The scenes
+//! (`SCENES`) follow one another: the first is the vortex; after
+//! `SCENE_LEAST` of sound another comes on a beat, after `SCENE_MOST`
+//! anyway, in a random order of its own each time (a shuffled round of the
+//! others: each shown before any comes again, never the same one twice
+//! running; the clock's seed, so not the same order at every start, which
+//! looked like the scenes going in turn), blended over `BLEND_S` (every
+//! number of the two mixed, both shapes drawn, both echoes shown). On each
+//! beat (a sharp rise in the bass) the picture is thrown outwards faster,
+//! the wave flares, drawn towards white, and sparks are flung out ahead of
+//! the picture, leaving streaks on it. The move is worked out at the
+//! corners of cells of `CELL` pixels and spread between them, as MilkDrop's
+//! mesh. The picture is a buffer of at most `PIXELS` pixels (premultiplied
+//! colour and coverage, floats so the dimming does not stall at a dark grey
+//! as it would in bytes), shown (`developed`) with a glow about its lights
 //! as a texture stretched over the display with linear filtering. Paused,
 //! it stands; stopped, it moves on and fades until nothing is left.
 //!
@@ -73,32 +77,72 @@ const CARRIER_HZ: f32 = 0.8;
 /// The line's swing as a share of the half height, and the light it
 /// leaves at full level.
 const WAVE_HEIGHT: f32 = 0.4;
-const GAIN: f32 = 0.8;
-/// The ring's radius and swing, in half heights.
-const RING: f32 = 0.55;
-const RING_SWING: f32 = 0.3;
-/// The shapes drawn from the samples one after another: at most so many
-/// points, the later sample this share of the wave on, and the light a
-/// pixel of the way leaves (of a step of up to `RUN` pixels; a longer
-/// leap leaves no more, spread along it, as a beam's).
-const POINTS: usize = 600;
-const LATER: f32 = 0.03;
+const GAIN: f32 = 1.0;
+/// A round scene is laid out in a space so many half heights to the side,
+/// stretched over the display (never squeezed): round, it kept to the
+/// middle third of a display six times as wide as high; stretched, it is
+/// a whirl seen at a slant.
+const ROUND: f32 = 2.4;
+/// The whirl is half as fast this far from the middle.
+const WHIRL_R: f32 = 0.45;
+/// The tunnel's rings: one on each beat and one every `RING_S` without,
+/// from `RING_FROM` out till past the display's corners (`RING_TO`), of
+/// so many points, swinging with the wave of its birth by so much of its
+/// radius; the light of one born without a beat and at the strongest.
+const RING_S: f32 = 0.42;
+const RING_FROM: f32 = 0.07;
+const RING_TO: f32 = 2.8;
+const RING_POINTS: usize = 144;
+const RING_SWING: f32 = 0.16;
+const RING_LIGHT: f32 = 0.5;
+const RING_BEAT: f32 = 1.3;
+/// Two rings are born at least this far apart.
+const RING_GAP_S: f32 = 0.16;
+/// The light a pixel of a stroke leaves (of a step of up to `RUN` pixels;
+/// a longer leap leaves no more, spread along it, as a beam's).
 const STEP_LIGHT: f32 = 0.3;
 const RUN: f32 = 3.0;
-/// The loop: its half size, its orbit's half width and height (half
-/// heights), and its turn and orbit's in radians a second (in the middle
-/// and still, a slow bass drew it over itself into a blot). The spiral
-/// leaves half the light of the other shapes, drawn over itself more.
-const LOOP_SIZE: f32 = 0.45;
-const LOOP_ORBIT: Vec2 = Vec2::new(1.3, 0.45);
-const LOOP_TURN: f32 = 0.8;
-/// The rays: so many, from so far out (half heights) and so long at the
-/// peak (the square root of a share of it: between the kicks the peaks
-/// are small), and the light a pixel of them leaves.
-const RAYS: usize = 40;
+/// The vortex's arms: so many, from the eye's edge out to so far, wound
+/// so many radians for each e-fold out, turning so many a second, and
+/// swinging with the wave by so much of the radius.
+const ARMS: usize = 3;
+const EYE: f32 = 0.09;
+const ARM_TO: f32 = 1.9;
+const ARM_WIND: f32 = 1.5;
+const ARM_TURN: f32 = 1.3;
+const ARM_SWING: f32 = 0.2;
+/// The kaleidoscope: so many sectors, each mirrored in itself, and twice
+/// as many strings from the middle out, one always in the sector shown,
+/// swinging with the wave by so many radians and turning.
+const SECTORS: usize = 6;
+const PETAL_SWING: f32 = 0.3;
+const PETAL_TURN: f32 = 0.35;
+/// The rays: so many, from so far out and so long at the peak (the square
+/// root of a share of it: between the kicks the peaks are small), and the
+/// light a pixel of them leaves.
+const RAYS: usize = 28;
 const RAY_FROM: f32 = 0.12;
-const RAY_LONG: f32 = 0.9;
-const RAY_LIGHT: f32 = 0.6;
+const RAY_LONG: f32 = 1.1;
+const RAY_LIGHT: f32 = 0.36;
+/// A whirl bends the rays into blades: only so many, by so many radians
+/// for each e-fold out and each radian a second of it, turning with it.
+const BLADES: usize = 9;
+const RAY_BEND: f32 = 0.9;
+/// A beat flings so many sparks at its strongest, each for `SPARK_S`,
+/// moving so many times as fast as the picture (so it draws a streak on
+/// it) and so bright; at most `MOST_SPARKS` at once.
+const SPARKS: f32 = 26.0;
+const SPARK_S: f32 = 1.1;
+const SPARK_AHEAD: f32 = 1.9;
+/// It grows no slower than this, or a still scene would have dots.
+const SPARK_LEAST: f32 = 0.7;
+const SPARK_LIGHT: f32 = 0.6;
+const MOST_SPARKS: usize = 90;
+/// The glow about the lights: the picture shrunk so many times, blurred
+/// `BLUR` of those pixels each way twice, this much of it added.
+const SHRINK: usize = 4;
+const BLUR: usize = 2;
+const BLOOM: f32 = 0.7;
 /// The samples are drawn as shares of their peak, which falls by e in
 /// `PEAK_S`, from `PEAK_LEAST` up.
 const PEAK_S: f32 = 1.0;
@@ -117,14 +161,13 @@ enum Shape {
     /// The left channel's wave over the middle, the right's under it, on
     /// carriers mirrored.
     Lines,
-    /// A ring about the middle, its radius swinging with the wave.
+    /// Rings flying out, each the wave of its birth.
     Ring,
-    /// MilkDrop's XY spiral: the radius from a sample of the right, the
-    /// angle from a later one of the left.
-    Spiral,
-    /// The left against the right a moment later: loops, as an
-    /// oscilloscope's XY mode draws.
-    Loop,
+    /// The vortex's arms, wound out of its eye, swinging with the wave.
+    Arms,
+    /// Strings from the middle out, swinging with the wave: the
+    /// kaleidoscope's petals.
+    Petals,
     /// Rays from the middle, each as long as the peak of its stretch of
     /// the wave, turning slowly.
     Rays,
@@ -140,6 +183,9 @@ enum Mirror {
     Down,
     /// Both: half a turn.
     Both,
+    /// A kaleidoscope: one of `SECTORS` sectors in all of them, every
+    /// other one mirrored.
+    Fold,
 }
 
 /// How the picture moves and what is drawn on it. The middle stays put
@@ -149,6 +195,8 @@ enum Mirror {
 #[derive(Clone, Copy, Debug)]
 struct Scene {
     shape: Shape,
+    /// Stretched over the display (1), or as wide as high (0).
+    wide: f32,
     /// The picture grows this share a second...
     zoom: f32,
     /// ...times this at the edge and its inverse in the middle (MilkDrop's
@@ -159,6 +207,9 @@ struct Scene {
     /// The turn, in radians a second (anticlockwise on the screen when
     /// over 0).
     swirl: f32,
+    /// More turn about the middle, half of it at `WHIRL_R`: it winds what
+    /// is drawn into a spiral.
+    whirl: f32,
     /// The picture moves so many half heights a second.
     drift: Vec2,
     /// The ripple and the stir, in half heights a second.
@@ -167,7 +218,8 @@ struct Scene {
     /// The light halves this often.
     half_s: f32,
     /// The echo mixed into the picture shown, its zoom (at least 1: a
-    /// smaller one shows the picture's edges as a frame) and its turn.
+    /// smaller one shows the picture's edges as a frame) and its turn. A
+    /// `Fold` is no echo but the whole picture (1).
     echo: f32,
     echo_zoom: f32,
     mirror: Mirror,
@@ -175,13 +227,15 @@ struct Scene {
     hue: f32,
 }
 
-/// The vortex as it was before the scenes, held steady.
+/// The wave across, as the vortex was before the scenes, held steady.
 const CLASSIC: Scene = Scene {
     shape: Shape::Line,
+    wide: 0.0,
     zoom: 0.7,
     edge: 1.0,
     stretch: Vec2::ZERO,
     swirl: 0.12,
+    whirl: 0.0,
     drift: Vec2::ZERO,
     ripple: 0.3,
     stir: 0.0,
@@ -192,29 +246,48 @@ const CLASSIC: Scene = Scene {
     hue: 0.0,
 };
 
-const SCENES: [Scene; 8] = [
+const SCENES: [Scene; 9] = [
+    // The vortex: arms wound out of an eye, the middle turning faster
+    // than the edges.
+    Scene {
+        shape: Shape::Arms,
+        wide: 1.0,
+        zoom: 0.8,
+        edge: 1.2,
+        swirl: 0.15,
+        whirl: 1.6,
+        ripple: 0.0,
+        half_s: 0.4,
+        hue: 0.04,
+        ..CLASSIC
+    },
     CLASSIC,
-    // A tunnel: rings flying out, faster at the edges.
+    // A tunnel: rings flying out, faster at the edges, each of a colour of
+    // its own.
     Scene {
         shape: Shape::Ring,
-        zoom: 1.0,
-        edge: 1.5,
+        wide: 1.0,
+        zoom: 1.1,
+        edge: 1.4,
         swirl: 0.1,
         ripple: 0.0,
-        half_s: 0.3,
+        half_s: 0.28,
         hue: 0.03,
         ..CLASSIC
     },
-    // A spiral turning one way as it flies out, its top and bottom alike.
+    // A butterfly: two vortices turning against each other, left and
+    // right alike.
     Scene {
-        shape: Shape::Spiral,
-        zoom: 0.6,
+        shape: Shape::Arms,
+        wide: 1.0,
+        zoom: 0.9,
         edge: 1.3,
-        swirl: 0.5,
+        swirl: 0.3,
         ripple: 0.0,
         half_s: 0.35,
         echo: 0.5,
-        mirror: Mirror::Down,
+        mirror: Mirror::Across,
+        hue: 0.05,
         ..CLASSIC
     },
     // Smoke: two waves flying out wide, rising a little and stirred.
@@ -229,24 +302,26 @@ const SCENES: [Scene; 8] = [
         half_s: 0.45,
         ..CLASSIC
     },
-    // A kaleidoscope: loops bulging out of the middle, left and right
-    // alike.
+    // A kaleidoscope.
     Scene {
-        shape: Shape::Loop,
-        zoom: 0.6,
-        edge: 0.8,
-        swirl: -0.25,
+        shape: Shape::Petals,
+        wide: 1.0,
+        zoom: 0.7,
+        edge: 1.1,
+        swirl: 0.2,
         ripple: 0.0,
-        half_s: 0.35,
-        echo: 0.5,
-        mirror: Mirror::Across,
+        half_s: 0.22,
+        echo: 1.0,
+        mirror: Mirror::Fold,
+        hue: 0.06,
         ..CLASSIC
     },
     // A starburst, with a larger echo of it about it.
     Scene {
         shape: Shape::Rays,
-        zoom: 0.9,
-        edge: 1.6,
+        wide: 1.0,
+        zoom: 1.2,
+        edge: 1.5,
         swirl: 0.1,
         ripple: 0.0,
         stir: 0.1,
@@ -256,18 +331,21 @@ const SCENES: [Scene; 8] = [
         hue: 0.05,
         ..CLASSIC
     },
-    // A whirlpool: rings flying out and turning, half a turn of it over
-    // itself.
+    // A whirlpool: the rays wound up like a turbine's blades, half a turn
+    // of it over itself.
     Scene {
-        shape: Shape::Ring,
-        zoom: 0.7,
-        edge: 1.5,
-        swirl: -0.8,
+        shape: Shape::Rays,
+        wide: 1.0,
+        zoom: 0.9,
+        edge: 1.4,
+        swirl: -0.2,
+        whirl: -1.3,
         ripple: 0.0,
-        half_s: 0.45,
+        half_s: 0.25,
         echo: 0.35,
         echo_zoom: 1.25,
         mirror: Mirror::Both,
+        hue: 0.12,
         ..CLASSIC
     },
     // A corridor: the two waves flying out to both sides, faster across
@@ -293,10 +371,12 @@ impl Scene {
         let v = |a: Vec2, b: Vec2| a + (b - a) * t;
         Scene {
             shape: self.shape,
+            wide: m(self.wide, other.wide),
             zoom: m(self.zoom, other.zoom),
             edge: m(self.edge, other.edge),
             stretch: v(self.stretch, other.stretch),
             swirl: m(self.swirl, other.swirl),
+            whirl: m(self.whirl, other.whirl),
             drift: v(self.drift, other.drift),
             ripple: m(self.ripple, other.ripple),
             stir: m(self.stir, other.stir),
@@ -307,6 +387,46 @@ impl Scene {
             hue: m(self.hue, other.hue),
         }
     }
+
+    /// How many times as wide as high the scene is laid out in a display
+    /// of this aspect.
+    fn lens(&self, aspect: f32) -> f32 {
+        1.0 + ((aspect / ROUND).max(1.0) - 1.0) * self.wide
+    }
+
+    /// The turn a second `r` from the middle.
+    fn turn(&self, r: f32) -> f32 {
+        self.swirl + self.whirl / (1.0 + (r / WHIRL_R).powi(2))
+    }
+
+    /// The growth a second (`zoom`, with the beat in it) `r` from the
+    /// middle of a picture reaching `reach`.
+    fn grow(&self, zoom: f32, r: f32, reach: f32) -> f32 {
+        zoom * (self.edge.max(0.01).ln() * (2.0 * (r / reach).min(1.0) - 1.0)).exp()
+    }
+}
+
+/// A ring of the tunnel: its radius, the wave of its birth (closed),
+/// its colour's place, its turn and its light.
+#[derive(Clone, Debug)]
+struct Ring {
+    r: f32,
+    wave: Vec<f32>,
+    place: f32,
+    spin: f32,
+    light: f32,
+}
+
+/// A spark flung out by a beat: where it is (half heights from the
+/// middle, on the screen), its colour's place and the seconds it has
+/// flown.
+#[derive(Clone, Copy, Debug)]
+struct Spark {
+    at: Vec2,
+    place: f32,
+    age: f32,
+    /// How long it lives and how bright it is, of the most.
+    share: f32,
 }
 
 /// The sound heard now: the last `WAVE_S` of it (mono) and their side
@@ -340,13 +460,14 @@ struct Ink {
 }
 
 impl Ink {
-    /// The colour of a point at `place` (0 to 1 across the display), whose
-    /// sample swings `swing`.
+    /// The colour of a point at `place` (0 to 1 across the display, or
+    /// along a round shape), whose sample swings `swing`.
     fn rgb(&self, swing: f32, place: f32) -> [f32; 3] {
         let level = if self.colours.by_level() {
             swing.abs().min(1.0)
         } else {
-            self.light
+            // Not down to the dark shades: faint already, they were grey.
+            0.5 + 0.5 * self.light
         };
         // Run on and back, so the colours never jump.
         let x = (place * 0.5 + self.hue).rem_euclid(1.0);
@@ -393,6 +514,14 @@ pub struct Vortex {
     round: Vec<usize>,
     /// The echoes shown, of the two scenes.
     echoes: [Echo; 2],
+    sparks: Vec<Spark>,
+    rings: Vec<Ring>,
+    /// The seconds since the last ring.
+    ringless: f32,
+    /// Where each pixel of the kaleidoscope takes its colour from, for the
+    /// picture of `folded` pixels.
+    fold: Vec<[f32; 2]>,
+    folded: (usize, usize),
     texture: Option<TextureHandle>,
     /// The picture changed since the texture was set, and the ground it
     /// was set over.
@@ -433,6 +562,11 @@ impl Vortex {
             rng: Rng::from_clock(),
             round: Vec::new(),
             echoes: [none; 2],
+            sparks: Vec::new(),
+            rings: Vec::new(),
+            ringless: RING_S,
+            fold: Vec::new(),
+            folded: (0, 0),
             texture: None,
             changed: false,
             ground: Color32::TRANSPARENT,
@@ -449,6 +583,7 @@ impl Vortex {
             self.height = h;
             self.pixels = vec![[0.0; 4]; w * h];
             self.scratch = self.pixels.clone();
+            self.sparks.clear();
             self.lit = false;
             self.changed = true;
         }
@@ -488,15 +623,25 @@ impl Vortex {
             zoom: s.echo_zoom,
             mirror: s.mirror,
         });
+        if self.echoes.iter().any(|e| e.mirror == Mirror::Fold && e.share > 0.0) {
+            self.lay_fold();
+        }
         self.warp(dt, &look);
+        if heard.is_some()
+            && let Some(strength) = self.beat.struck()
+        {
+            self.fling(strength, &look);
+        }
+        self.fly(dt, &look);
         if let Some(sound) = heard {
             let peak = sound.wave.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             self.peak = peak.max(self.peak * (-dt / PEAK_S).exp()).max(PEAK_LEAST);
+            self.ring(sound.wave, dt, &look);
             if t < 1.0 {
-                self.draw(from.shape, sound, 1.0 - t);
+                self.draw(&from, sound, 1.0 - t);
             }
             if t > 0.0 {
-                self.draw(to.shape, sound, t);
+                self.draw(&to, sound, t);
             }
         }
         self.changed = true;
@@ -551,11 +696,11 @@ impl Vortex {
         let half = h as f32 / 2.0;
         let t = self.time;
         let (cx, cy) = self.middle();
-        let reach = (w as f32 / h as f32).sqrt();
-        let zoom = look.zoom + KICK_ZOOM * self.beat.kick() - self.breath;
-        let ln_edge = look.edge.max(0.01).ln();
-        let turn = -look.swirl * dt;
-        let (sn, cs) = turn.sin_cos();
+        let aspect = w as f32 / h as f32;
+        let lens = look.lens(aspect);
+        let across = half * lens;
+        let reach = (aspect / lens).sqrt();
+        let zoom = self.zoom(look);
         let ripple = look.ripple * (0.3 + 0.7 * self.beat.pulse.bass) * dt;
         let stir = look.stir * dt;
         let drift = look.drift * dt;
@@ -564,11 +709,12 @@ impl Vortex {
         for gy in 0..ny {
             let py = ((gy * CELL) as f32 + 0.5 - cy) / half;
             for gx in 0..nx {
-                let px = ((gx * CELL) as f32 + 0.5 - cx) / half;
+                let px = ((gx * CELL) as f32 + 0.5 - cx) / across;
                 let rx = px + ripple * (py * RIPPLE_K + t * RIPPLE_HZ * TAU).sin();
                 let ry = py + ripple * (px * RIPPLE_K * 0.7 + t * RIPPLE_HZ * 1.3 * TAU).sin();
-                let r = ((px * px + py * py).sqrt() / reach).min(1.0);
-                let grow = zoom * (ln_edge * (2.0 * r - 1.0)).exp();
+                let r = (px * px + py * py).sqrt();
+                let grow = look.grow(zoom, r, reach);
+                let (sn, cs) = (-look.turn(r) * dt).sin_cos();
                 let mut sx = (rx * cs - ry * sn) * (-(grow + look.stretch.x) * dt).exp();
                 let mut sy = (rx * sn + ry * cs) * (-(grow + look.stretch.y) * dt).exp();
                 if stir > 0.0 {
@@ -577,7 +723,7 @@ impl Vortex {
                     sy += stir * uy;
                 }
                 self.mesh.push([
-                    (sx - drift.x) * half + cx - 0.5,
+                    (sx - drift.x) * across + cx - 0.5,
                     (sy - drift.y) * half + cy - 0.5,
                 ]);
             }
@@ -622,23 +768,170 @@ impl Vortex {
         self.lit = lit;
     }
 
-    /// The sound as `shape`, its light `share` of the whole (two shapes
-    /// share it while the scenes blend).
-    fn draw(&mut self, shape: Shape, sound: Sound<'_>, share: f32) {
+    /// The growth a second with the beat in it.
+    fn zoom(&self, look: &Scene) -> f32 {
+        look.zoom + KICK_ZOOM * self.beat.kick() - self.breath
+    }
+
+    /// The kaleidoscope's map: the angle about the middle folded into half
+    /// a sector, in the round scenes' space.
+    fn lay_fold(&mut self) {
+        let (w, h) = (self.width, self.height);
+        if self.folded == (w, h) {
+            return;
+        }
+        self.folded = (w, h);
+        let half = h as f32 / 2.0;
+        let (cx, cy) = self.middle();
+        let across = half * (w as f32 / h as f32 / ROUND).max(1.0);
+        let sector = TAU / SECTORS as f32;
+        self.fold.clear();
+        for y in 0..h {
+            for x in 0..w {
+                let p = Vec2::new((x as f32 + 0.5 - cx) / across, (y as f32 + 0.5 - cy) / half);
+                let a = (p.angle() + sector / 2.0).rem_euclid(sector) - sector / 2.0;
+                let q = Vec2::angled(a.abs()) * p.length();
+                self.fold.push([q.x * across + cx - 0.5, q.y * half + cy - 0.5]);
+            }
+        }
+    }
+
+    /// The tunnel's rings moved on with the picture, and another born on a
+    /// beat or once the last is far enough.
+    fn ring(&mut self, wave: &[f32], dt: f32, look: &Scene) {
+        let plays = [self.from, self.scene].map(|i| SCENES[i].shape == Shape::Ring);
+        if wave.is_empty() || plays == [false; 2] || (!plays[1] && self.blend >= 1.0) {
+            self.rings.clear();
+            self.ringless = RING_S;
+            return;
+        }
+        let aspect = self.width as f32 / self.height as f32;
+        let reach = (aspect / look.lens(aspect)).sqrt();
+        let zoom = self.zoom(look);
+        for ring in &mut self.rings {
+            ring.r *= (look.grow(zoom, ring.r, reach) * dt).exp();
+            ring.spin += look.turn(ring.r) * dt;
+        }
+        self.rings.retain(|r| r.r < RING_TO);
+        self.ringless += dt;
+        let struck = self.beat.struck().filter(|_| self.ringless >= RING_GAP_S);
+        if struck.is_none() && self.ringless < RING_S {
+            return;
+        }
+        self.ringless = 0.0;
+        let n = wave.len();
+        // The last tenth of the wave blends into its start, so the ring
+        // closes; the samples of a point averaged, or metal tears it.
+        let at = |f: f32| {
+            let i = ((f * n as f32) as usize).min(n - 1);
+            let part = &wave[i..(i + (n / 50).max(1)).min(n)];
+            part.iter().sum::<f32>() / part.len() as f32 / self.peak
+        };
+        let wave = (0..RING_POINTS)
+            .map(|i| {
+                let f = i as f32 / RING_POINTS as f32;
+                let k = 0.5 - 0.5 * (PI * (f / 0.15).min(1.0)).cos();
+                at((f + 1.0) / 1.15) * (1.0 - k) + at(f / 1.15) * k
+            })
+            .collect();
+        self.rings.push(Ring {
+            r: RING_FROM,
+            wave,
+            place: self.rng.unit(),
+            spin: TAU * self.rng.unit(),
+            light: RING_LIGHT + RING_BEAT * struck.unwrap_or(0.0),
+        });
+    }
+
+    /// Sparks flung out by a beat of `strength`: from about the eye of a
+    /// round scene, else from about the middle all across.
+    fn fling(&mut self, strength: f32, look: &Scene) {
+        let aspect = self.width as f32 / self.height as f32;
+        let lens = look.lens(aspect);
+        // Fewer where there is little room for them.
+        let room = (self.height as f32 / 80.0).min(1.0);
+        let most = (SPARKS * strength.clamp(0.3, 1.0) * room) as usize;
+        for _ in 0..most.min(MOST_SPARKS.saturating_sub(self.sparks.len())) {
+            let a = TAU * self.rng.unit();
+            let r = self.rng.between(0.12, 0.5);
+            let across = lens * (1.0 - look.wide) * aspect * self.rng.between(-0.9, 0.9);
+            self.sparks.push(Spark {
+                at: Vec2::new(a.cos() * r * lens + across, a.sin() * r),
+                place: self.rng.unit(),
+                age: 0.0,
+                share: self.rng.between(0.5, 1.0),
+            });
+        }
+    }
+
+    /// The sparks moved on ahead of the picture and drawn on it, each a
+    /// streak as long as its way.
+    fn fly(&mut self, dt: f32, look: &Scene) {
+        if self.sparks.is_empty() {
+            return;
+        }
+        let (w, h) = (self.width, self.height);
+        let half = h as f32 / 2.0;
+        let (cx, cy) = self.middle();
+        let aspect = w as f32 / h as f32;
+        let lens = look.lens(aspect);
+        let reach = (aspect / lens).sqrt();
+        let zoom = self.zoom(look);
+        let ink = Ink {
+            flare: 0.25,
+            light: 1.0,
+            weight: SPARK_LIGHT,
+            ..self.ink(1.0)
+        };
+        let mut sparks = std::mem::take(&mut self.sparks);
+        for s in &mut sparks {
+            let from = s.at;
+            let p = Vec2::new(s.at.x / lens, s.at.y);
+            let r = p.length();
+            let grow = look.grow(zoom, r, reach).max(SPARK_LEAST);
+            let grow = (look.stretch + Vec2::splat(grow)) * SPARK_AHEAD * dt;
+            let (sn, cs) = (look.turn(r) * SPARK_AHEAD * dt).sin_cos();
+            let q = Vec2::new(p.x * cs - p.y * sn, p.x * sn + p.y * cs) 
+                * Vec2::new(grow.x.exp(), grow.y.exp());
+            s.at = Vec2::new(q.x * lens, q.y);
+            s.age += dt;
+            let left = (1.0 - s.age / (SPARK_S * s.share)).max(0.0);
+            let ink = Ink {
+                weight: ink.weight * left.sqrt() * s.share,
+                ..ink
+            };
+            let way = [from, s.at].map(|p| (cx + p.x * half, cy + p.y * half, 1.0, s.place));
+            self.stroke(&way, &ink, 1.0);
+        }
+        sparks.retain(|s| {
+            s.age < SPARK_S * s.share && s.at.y.abs() < 1.1 && s.at.x.abs() < aspect * 1.05
+        });
+        self.sparks = sparks;
+        self.lit = true;
+    }
+
+    /// What the sound is drawn with now, its light `share` of the whole.
+    fn ink(&self, share: f32) -> Ink {
+        let light = ((self.beat.pulse.level - 0.1) / 0.8).clamp(0.0, 1.0);
+        Ink {
+            colours: palette::visual_for(crate::settings::Visual::Vortex),
+            bright: palette::text_bright(),
+            flare: self.beat.kick() * 0.3,
+            light,
+            weight: GAIN * (0.25 + 0.75 * light) * share,
+            hue: self.hue,
+        }
+    }
+
+    /// The sound as `look`'s shape, its light `share` of the whole (two
+    /// shapes share it while the scenes blend).
+    fn draw(&mut self, look: &Scene, sound: Sound<'_>, share: f32) {
         let (w, h) = (self.width, self.height);
         let wave = sound.wave;
         if wave.is_empty() || w < 2 {
             return;
         }
-        let light = ((self.beat.pulse.level - 0.1) / 0.8).clamp(0.0, 1.0);
-        let ink = Ink {
-            colours: palette::visual_for(crate::settings::Visual::Vortex),
-            bright: palette::text_bright(),
-            flare: self.beat.kick() * 0.6,
-            light,
-            weight: GAIN * (0.25 + 0.75 * light) * share,
-            hue: self.hue,
-        };
+        let ink = self.ink(share);
         let mid = h as f32 / 2.0;
         // The channels, as shares of their peak.
         let norm = 1.0 / self.peak;
@@ -647,9 +940,18 @@ impl Vortex {
         let right = |i: usize| (wave[i] - side.map_or(0.0, |s| s[i])) * norm;
         let (cx, cy) = self.middle();
         let half = mid;
+        let across = half * look.lens(w as f32 / h as f32);
         let n = wave.len();
-        let later = ((n as f32 * LATER) as usize).clamp(1, n - 1);
-        match shape {
+        // The wave at `f` (0 to 1 of it), the samples within `span` of the
+        // wave averaged: at each point's own sample, metal tore a round
+        // shape to shreds.
+        let soft = |f: f32, span: f32| {
+            let from = ((f - span / 2.0).max(0.0) * n as f32) as usize;
+            let to = (((f + span / 2.0) * n as f32) as usize).clamp(from + 1, n.max(from + 1));
+            let (from, to) = (from.min(n - 1), to.min(n));
+            wave[from..to].iter().sum::<f32>() / (to - from) as f32 * norm
+        };
+        match look.shape {
             Shape::Line => {
                 self.line(|i| wave[i], n, mid, 1.0, WAVE_HEIGHT * mid, &ink);
             }
@@ -663,83 +965,111 @@ impl Vortex {
                 self.line(|i| right(i) * 0.5, n, mid * 1.4, -1.0, swing, &ink);
             }
             Shape::Ring => {
-                let points = ((TAU * RING * half) as usize).clamp(48, 720);
-                // A tenth more samples than points: the first tenth blends
-                // into the samples past the end, so the ring closes.
-                let span = points + points / 10;
-                let at =
-                    |i: usize| left(i * (n - 1) / span) * 0.5 + right(i * (n - 1) / span) * 0.5;
-                let spin = self.time * 0.2;
-                let ring: Vec<_> = (0..=points)
-                    .map(|i| {
-                        let i = i % points;
-                        let mut s = at(i);
-                        if i < points / 10 {
-                            let k = 0.5 - 0.5 * (PI * i as f32 / (points / 10) as f32).cos();
-                            s = at(i + points) * (1.0 - k) + s * k;
-                        }
-                        let r = RING + RING_SWING * s;
-                        let a = TAU * i as f32 / points as f32 + spin;
-                        (cx + r * a.cos() * half, cy + r * a.sin() * half, s)
-                    })
-                    .collect();
-                self.stroke(&ring, &ink, 1.0);
+                let rings = std::mem::take(&mut self.rings);
+                for ring in &rings {
+                    let line: Vec<_> = (0..=RING_POINTS)
+                        .map(|i| {
+                            let s = ring.wave[i % RING_POINTS];
+                            let f = i as f32 / RING_POINTS as f32;
+                            let r = ring.r * (1.0 + RING_SWING * s);
+                            let a = TAU * f + ring.spin;
+                            // A shade or two about the ring's own.
+                            let place = ring.place + 0.35 * (2.0 * f - 1.0).abs();
+                            (cx + r * a.cos() * across, cy + r * a.sin() * half, s, place)
+                        })
+                        .collect();
+                    // Out of the dark in the middle; outside, where it
+                    // passes a pixel sooner, more light at once.
+                    let light = ring.light * ((ring.r / 0.3).min(1.0) * (0.35 + 0.4 * ring.r));
+                    self.stroke(&line, &ink, light);
+                }
+                self.rings = rings;
+            }
+            Shape::Arms => {
+                let long = (ARM_TO / EYE).ln();
+                let steps = ((ARM_TO * across * 0.8) as usize).clamp(24, 400);
+                let spin = self.time * ARM_TURN;
+                for k in 0..ARMS {
+                    let share = k as f32 / ARMS as f32;
+                    let arm: Vec<_> = (0..=steps)
+                        .map(|j| {
+                            let f = j as f32 / steps as f32;
+                            // Evenly along it, more or less, not in the
+                            // angle: the outer turns are the long ones.
+                            let r = EYE + (ARM_TO - EYE) * f.powf(1.4);
+                            let u = (r / EYE).ln();
+                            let s = soft((share + f / ARMS as f32).min(1.0), 0.006);
+                            let r = r * (1.0 + ARM_SWING * s);
+                            let a = spin + TAU * share - ARM_WIND * u;
+                            let place = 1.3 * share + 0.6 * u / long;
+                            (cx + r * a.cos() * across, cy + r * a.sin() * half, s, place)
+                        })
+                        .collect();
+                    // Fading outwards.
+                    for (i, part) in arm.chunks(16).enumerate() {
+                        let from = i * 16;
+                        let f = from as f32 / steps as f32;
+                        let end = (from + part.len()).min(steps);
+                        self.stroke(&arm[from..=end], &ink, STEP_LIGHT * 4.0 * (1.0 - 0.7 * f));
+                    }
+                }
+            }
+            Shape::Petals => {
+                let strings = SECTORS * 2;
+                let long = w as f32 / 2.0 / across;
+                let steps = ((long * across * 0.7) as usize).clamp(16, 300);
+                let spin = self.time * PETAL_TURN;
+                for k in 0..strings {
+                    let share = k as f32 / strings as f32;
+                    let string: Vec<_> = (0..=steps)
+                        .map(|j| {
+                            let f = j as f32 / steps as f32;
+                            let r = 0.04 + long * f;
+                            // Each the whole wave: they are one string seen
+                            // in the mirrors.
+                            let s = soft(f, 0.015);
+                            let a = TAU * share + spin + PETAL_SWING * s + 0.5 * f;
+                            (cx + r * a.cos() * across, cy + r * a.sin() * half, s, f)
+                        })
+                        .collect();
+                    // Fainter where they all meet: a white blot there.
+                    for (i, part) in string.chunks(8).enumerate() {
+                        let from = i * 8;
+                        let f = (from + 4) as f32 / steps as f32;
+                        let end = (from + part.len()).min(steps);
+                        let light = STEP_LIGHT * 2.3 * (0.12 + f * 2.5).min(1.0);
+                        self.stroke(&string[from..=end], &ink, light);
+                    }
+                }
             }
             Shape::Rays => {
                 // Each ray a stretch of the wave, as long as its peak.
-                let spin = self.time * 0.3;
-                let stretch = (n / RAYS).max(1);
-                for k in 0..RAYS {
-                    let from = (k * n / RAYS).min(n - 1);
+                let blades = look.whirl != 0.0;
+                let rays = if blades { BLADES } else { RAYS };
+                let turn = if blades { look.whirl * 0.8 } else { 0.3 };
+                let light = if blades { RAY_LIGHT * 1.8 } else { RAY_LIGHT };
+                let spin = self.time * turn;
+                let stretch = (n / rays).max(1);
+                for k in 0..rays {
+                    let from = (k * n / rays).min(n - 1);
                     let peak = (from..(from + stretch).min(n))
                         .map(|i| left(i).abs().max(right(i).abs()))
                         .fold(0.0f32, f32::max)
                         .min(1.5);
-                    let a = TAU * k as f32 / RAYS as f32 + spin;
-                    let (sn, cs) = a.sin_cos();
+                    let share = k as f32 / rays as f32;
                     let (r0, r1) = (RAY_FROM, RAY_FROM + RAY_LONG * peak.sqrt());
-                    let steps = (((r1 - r0) * half / 2.0) as usize).max(1);
+                    let steps = (((r1 - r0) * across / 4.0) as usize).max(1);
                     let ray: Vec<_> = (0..=steps)
                         .map(|j| {
                             let r = r0 + (r1 - r0) * j as f32 / steps as f32;
-                            (cx + r * cs * half, cy + r * sn * half, peak)
+                            let place = (2.0 * share - 1.0).abs();
+                            let bend = RAY_BEND * look.whirl * (r / r0).ln();
+                            let (sn, cs) = (TAU * share + spin - bend).sin_cos();
+                            (cx + r * cs * across, cy + r * sn * half, peak, place)
                         })
                         .collect();
-                    self.stroke(&ray, &ink, RAY_LIGHT);
+                    self.stroke(&ray, &ink, light);
                 }
-            }
-            Shape::Spiral | Shape::Loop => {
-                let count = (n - later).min(POINTS);
-                let spin = self.time * 2.3;
-                let turn = (self.time * LOOP_TURN).sin_cos();
-                let points: Vec<_> = (0..count)
-                    .map(|k| {
-                        let i = k * (n - later) / count;
-                        let (l, r, ll, rl) = (left(i), right(i), left(i + later), right(i + later));
-                        let (x, y) = match shape {
-                            Shape::Spiral => {
-                                let radius = 0.53 + 0.43 * r * 0.5;
-                                let a = ll * 1.57 + spin;
-                                (radius * a.cos(), radius * a.sin())
-                            }
-                            _ => {
-                                // Turning on an orbit round the middle.
-                                let (x, y) = (l * LOOP_SIZE, rl * LOOP_SIZE);
-                                (
-                                    x * turn.1 - y * turn.0 + LOOP_ORBIT.x * turn.1,
-                                    x * turn.0 + y * turn.1 + LOOP_ORBIT.y * turn.0,
-                                )
-                            }
-                        };
-                        (cx + x * half, cy + y * half, l * 0.5)
-                    })
-                    .collect();
-                let light = if shape == Shape::Spiral {
-                    STEP_LIGHT / 2.0
-                } else {
-                    STEP_LIGHT
-                };
-                self.stroke(&points, &ink, light);
             }
         }
         self.lit = true;
@@ -779,15 +1109,15 @@ impl Vortex {
     }
 
     /// Lines through `points` (x and y in pixels, the sample's swing, the
-    /// colours by the place across), a pixel of them leaving `light` times the
-    /// ink's weight, a step longer than `RUN` no more than one of it.
-    fn stroke(&mut self, points: &[(f32, f32, f32)], ink: &Ink, light: f32) {
+    /// colour's place), a pixel of them leaving `light` times the ink's
+    /// weight, a step longer than `RUN` no more than one of it.
+    fn stroke(&mut self, points: &[(f32, f32, f32, f32)], ink: &Ink, light: f32) {
         let (w, h) = (self.width, self.height);
         let most = (w + h) as f32;
         for pair in points.windows(2) {
-            let (x0, y0, _) = pair[0];
-            let (x1, y1, s) = pair[1];
-            let rgb = ink.rgb(s, (x1 / w as f32).clamp(0.0, 1.0));
+            let (x0, y0, _, _) = pair[0];
+            let (x1, y1, s, place) = pair[1];
+            let rgb = ink.rgb(s, place);
             let span = (x1 - x0).abs().max((y1 - y0).abs()).min(most);
             let steps = (span.ceil() as usize).max(1);
             let k = ink.weight * light * span.min(RUN) / steps as f32;
@@ -832,8 +1162,13 @@ impl Vortex {
                     if matches!(e.mirror, Mirror::Down | Mirror::Both) {
                         fy = (h - 1) as f32 - fy;
                     }
-                    let ex = (fx + 0.5 - mx) / e.zoom + mx - 0.5;
-                    let ey = (fy + 0.5 - my) / e.zoom + my - 0.5;
+                    let mut ex = (fx + 0.5 - mx) / e.zoom + mx - 0.5;
+                    let mut ey = (fy + 0.5 - my) / e.zoom + my - 0.5;
+                    if e.mirror == Mirror::Fold
+                        && let Some(&[x, y]) = self.fold.get(y * w + x)
+                    {
+                        (ex, ey) = (x, y);
+                    }
                     let q = sample(&self.pixels, w, h, ex, ey);
                     for (c, q) in p.iter_mut().zip(q) {
                         *c += q * e.share;
@@ -852,21 +1187,7 @@ impl Vortex {
         }
         let ground = palette::list_bg();
         if self.changed || self.texture.is_none() || self.ground != ground {
-            // Over the ground; light past full coverage keeps its colour.
-            let mut image = ColorImage::filled([w, h], ground);
-            for (out, p) in image.pixels.iter_mut().zip(self.shown().iter()) {
-                if p[3] <= 0.0 {
-                    continue;
-                }
-                let f = 1.0 / p[3].max(1.0);
-                let a = p[3].min(1.0);
-                let c = |i: usize, g: u8| {
-                    (f32::from(g) * (1.0 - a) + p[i] * f * 255.0)
-                        .round()
-                        .clamp(0.0, 255.0) as u8
-                };
-                *out = Color32::from_rgb(c(0, ground.r()), c(1, ground.g()), c(2, ground.b()));
-            }
+            let image = developed(&self.shown(), w, h, ground, palette::text_bright());
             match &mut self.texture {
                 Some(t) => t.set(image, TextureOptions::LINEAR),
                 None => {
@@ -883,6 +1204,97 @@ impl Vortex {
         if let Some(t) = &self.texture {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             painter.image(t.id(), rect, uv, Color32::WHITE);
+        }
+    }
+}
+
+/// The picture `shown` as it is seen over `ground`: with a glow about its
+/// lights, dense light covering the ground by and by and turning to
+/// `bright` (cut off at full, it lay in flat blots).
+fn developed(
+    shown: &[[f32; 4]],
+    w: usize,
+    h: usize,
+    ground: Color32,
+    bright: Color32,
+) -> ColorImage {
+    let mut image = ColorImage::filled([w, h], ground);
+    let (bloom, bw, bh) = bloomed(shown, w, h);
+    let of = |c: Color32| [c.r(), c.g(), c.b()].map(f32::from);
+    let (ground, bright) = (of(ground), of(bright));
+    // Where a pixel lies between those of the glow.
+    let between = |i: usize, n: usize| {
+        let f = ((i as f32 + 0.5) / SHRINK as f32 - 0.5).clamp(0.0, (n - 1) as f32);
+        let i = f as usize;
+        (i, (i + 1).min(n - 1), f - i as f32)
+    };
+    let columns: Vec<_> = (0..w).map(|x| between(x, bw)).collect();
+    let mut row = vec![[0.0f32; 4]; bw];
+    for (y, (out, line)) in image.pixels.chunks_mut(w).zip(shown.chunks(w)).enumerate() {
+        let (above, below, t) = between(y, bh);
+        for (x, r) in row.iter_mut().enumerate() {
+            let (a, b) = (bloom[above * bw + x], bloom[below * bw + x]);
+            *r = std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * t) * BLOOM);
+        }
+        for ((out, p), &(l, r, t)) in out.iter_mut().zip(line).zip(&columns) {
+            let (a, b) = (row[l], row[r]);
+            let p: [f32; 4] = std::array::from_fn(|i| p[i] + a[i] + (b[i] - a[i]) * t);
+            let light = p[3];
+            if light <= 0.002 {
+                continue;
+            }
+            // About 1 - e^-1.5l.
+            let x = 1.5 * light;
+            let cover = 1.0 - 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x);
+            let hot = ((light - 0.9) / 3.0).clamp(0.0, 0.75);
+            let c = |i: usize| {
+                let own = p[i] / light * 255.0;
+                let own = own + (bright[i] - own) * hot;
+                (ground[i] + (own - ground[i]) * cover + 0.5).clamp(0.0, 255.0) as u8
+            };
+            *out = Color32::from_rgb(c(0), c(1), c(2));
+        }
+    }
+    image
+}
+
+/// The picture shrunk `SHRINK` times and blurred, and its width and
+/// height.
+fn bloomed(shown: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize) {
+    let (bw, bh) = (w.div_ceil(SHRINK), h.div_ceil(SHRINK));
+    let mut small = vec![[0.0f32; 4]; bw * bh];
+    for (y, line) in shown.chunks(w).enumerate() {
+        let out = &mut small[y / SHRINK * bw..][..bw];
+        for (p, out) in line.chunks(SHRINK).zip(out) {
+            for p in p {
+                for (o, p) in out.iter_mut().zip(p) {
+                    *o += p / (SHRINK * SHRINK) as f32;
+                }
+            }
+        }
+    }
+    let mut other = small.clone();
+    for _ in 0..2 {
+        blur(&small, &mut other, bw, bh, 1, bw);
+        blur(&other, &mut small, bh, bw, bw, 1);
+    }
+    (small, bw, bh)
+}
+
+/// `from` averaged over `BLUR` either way along its lines of `n`, `step`
+/// apart, `lines` of them `next` apart; nothing outside it.
+fn blur(from: &[[f32; 4]], to: &mut [[f32; 4]], n: usize, lines: usize, step: usize, next: usize) {
+    let part = 1.0 / (2 * BLUR + 1) as f32;
+    for line in 0..lines {
+        let at = |i: usize| line * next + i * step;
+        for i in 0..n {
+            let mut sum = [0.0f32; 4];
+            for j in i.saturating_sub(BLUR)..=(i + BLUR).min(n - 1) {
+                for (s, p) in sum.iter_mut().zip(&from[at(j)]) {
+                    *s += p;
+                }
+            }
+            to[at(i)] = sum.map(|s| s * part);
         }
     }
 }
@@ -1022,6 +1434,7 @@ mod tests {
     #[test]
     fn a_wave_leaves_a_trail_that_fades_out() {
         let mut v = Vortex::new();
+        v.play_scene(1);
         let size = vec2(200.0, 60.0);
         let flat = vec![0.0; 1000];
         // Nothing new heard: nothing drawn.
@@ -1093,11 +1506,12 @@ mod tests {
         for (i, scene) in SCENES.iter().enumerate() {
             // A smaller echo would frame the picture with its edges.
             assert!(scene.echo_zoom >= 1.0, "scene {i}");
-            assert!((0.0..=0.5).contains(&scene.echo), "scene {i}");
+            let whole = scene.mirror == Mirror::Fold;
+            assert!((0.0..=0.5).contains(&scene.echo) || whole, "scene {i}");
             let mut v = Vortex::new();
             v.scene = i;
             v.from = i;
-            for _ in 0..50 {
+            for _ in 0..100 {
                 let s = Sound {
                     wave: &wave,
                     side: Some(&side),
@@ -1246,6 +1660,71 @@ mod tests {
         assert_eq!(smooth(0.0), 0.0);
         assert_eq!(smooth(1.0), 1.0);
         assert!((smooth(0.5) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_kaleidoscope_has_one_sector_in_all() {
+        let mut v = Vortex::new();
+        let size = vec2(300.0, 100.0);
+        v.play_scene(SCENES.iter().position(|s| s.mirror == Mirror::Fold).unwrap());
+        let wave = tone(1000, 5.0, 0.5);
+        for _ in 0..30 {
+            v.feed(sound(&wave), true, 0.02, size);
+        }
+        let shown = v.shown().into_owned();
+        let (w, h) = (v.width, v.height);
+        let light: f32 = shown.iter().map(|p| p[3]).sum();
+        assert!(light > 10.0, "{light}");
+        // Left and right, top and bottom alike.
+        for y in 0..h {
+            for x in 0..w {
+                let p = shown[y * w + x];
+                for q in [shown[y * w + w - 1 - x], shown[(h - 1 - y) * w + x]] {
+                    assert!((p[3] - q[3]).abs() < 0.02, "({x}, {y}): {p:?} {q:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_beat_sends_a_ring_and_sparks() {
+        let mut v = Vortex::new();
+        let size = vec2(300.0, 100.0);
+        v.play_scene(SCENES.iter().position(|s| s.shape == Shape::Ring).unwrap());
+        let wave = tone(1000, 5.0, 0.5);
+        for _ in 0..15 {
+            v.feed(sound(&wave), true, 0.02, size);
+        }
+        assert!(v.rings.len() == 1 && v.sparks.is_empty());
+        v.beat.pulse = Pulse::beat(0.9);
+        v.feed(sound(&wave), true, 0.02, size);
+        assert_eq!(v.rings.len(), 2);
+        assert!(v.rings[1].light > v.rings[0].light && v.rings[0].r > v.rings[1].r);
+        assert!(!v.sparks.is_empty());
+        let far = |v: &Vortex| v.sparks.iter().map(|s| s.at.length()).sum::<f32>();
+        let before = far(&v);
+        v.beat.pulse = Pulse::default();
+        v.feed(sound(&wave), true, 0.02, size);
+        assert!(far(&v) > before);
+        // They burn out, and the rings fly past the corners.
+        for _ in 0..400 {
+            v.feed(sound(&wave), true, 0.02, size);
+        }
+        assert!(v.sparks.is_empty());
+        assert!(v.rings.len() < 20 && v.rings.iter().all(|r| r.r < RING_TO));
+    }
+
+    /// Dense light keeps shades: it does not cover the ground alike.
+    #[test]
+    fn dense_light_is_no_flat_blot() {
+        let ground = Color32::from_rgb(20, 20, 24);
+        let seen = |l: f32| {
+            let p = [[0.2 * l, 0.4 * l, 1.0 * l, l]; 64];
+            developed(&p, 8, 8, ground, Color32::WHITE).pixels[27]
+        };
+        assert_eq!(developed(&[[0.0; 4]; 64], 8, 8, ground, Color32::WHITE).pixels[27], ground);
+        let shades = [0.05, 0.2, 0.6, 1.2, 2.4].map(|l| seen(l).g());
+        assert!(shades.windows(2).all(|s| s[1] > s[0] + 5), "{shades:?}");
     }
 
     #[test]

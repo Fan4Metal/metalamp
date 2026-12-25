@@ -781,8 +781,9 @@ pub(crate) mod tests {
 
     /// Two frames of each of the vortex's scenes fed `music`, drawn by
     /// hand into a PNG sheet: `METALAMP_FRAMES=<file.png> cargo test
-    /// --release vortex_scenes -- --ignored` (`METALAMP_THEME=light` for
-    /// the light theme).
+    /// vortex_scenes -- --ignored` (`METALAMP_THEME=light` for the light
+    /// theme, `METALAMP_DISPLAY=narrow` for the narrow bar's display,
+    /// `METALAMP_SAMPLE=<file>` for its sound).
     #[test]
     #[ignore]
     fn vortex_scenes() {
@@ -794,21 +795,32 @@ pub(crate) mod tests {
                 ..Default::default()
             });
         }
-        let rate = 48_000;
-        let size = Vec2::new(760.0, 118.0);
+        let (sound, side, rate) = if std::env::var_os("METALAMP_SAMPLE").is_some() {
+            real_file_stereo()
+        } else {
+            let s: Vec<f32> = (0..FETCH + 960 * 301).map(music).collect();
+            // A little of the bass on one side only.
+            let side = s.iter().map(|x| x * 0.2).collect();
+            (s, side, 48_000)
+        };
+        let step = rate as usize / 50;
+        let size = match std::env::var("METALAMP_DISPLAY").as_deref() {
+            Ok("narrow") => Vec2::new(164.0, 36.0),
+            _ => Vec2::new(760.0, 118.0),
+        };
         let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
         let mut renderer = crate::ui::raster::Renderer::new(2.0);
+        renderer.smooth = true;
         let mut frames = Vec::new();
         for scene in 0..Vortex::SCENES {
             let mut v = Visualizer::new();
-            let mut end = FETCH as u64;
+            let mut end = FETCH;
             for frame in 0..=300 {
-                end += 960;
-                let s: Vec<f32> = (end as usize - FETCH..end as usize).map(music).collect();
-                // A little of the bass on one side only.
-                let side: Vec<f32> = s.iter().map(|x| x * 0.2).collect();
+                end += step;
+                let (s, d) = (&sound[end - FETCH..end], &side[end - FETCH..end]);
                 v.last = Instant::now() - Duration::from_millis(20);
-                v.feed(Visual::Vortex, Some((&s, Heard { rate, end })), Some(&side), Some(size));
+                let heard = Heard { rate, end: end as u64 };
+                v.feed(Visual::Vortex, Some((s, heard)), Some(d), Some(size));
                 if frame == 0 {
                     v.scene_as::<Vortex>().unwrap().play_scene(scene);
                 }
