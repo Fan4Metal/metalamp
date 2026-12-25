@@ -29,7 +29,7 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
-use super::draw::{Rng, ellipse, glow, quad, ribbon};
+use super::draw::{Rng, ellipse, glow, quad, ribbon, spot};
 use crate::palette;
 use crate::settings::Visual;
 
@@ -1200,22 +1200,6 @@ fn tail(mesh: &mut Mesh, points: &[Pos2], width: f32, colour: impl Fn(usize) -> 
         |i, _| colour(i).gamma_multiply(share(i).powf(1.3)),
         true,
     );
-}
-
-/// A small round light: an `ellipse` of fewer sides, for the many stars.
-fn spot(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
-    const SIDES: u32 = 8;
-    if colour == Color32::TRANSPARENT {
-        return;
-    }
-    let radius = radius.max(0.8);
-    let base = mesh.vertices.len() as u32;
-    mesh.colored_vertex(centre, colour);
-    for i in 0..SIDES {
-        let way = Vec2::angled(TAU * i as f32 / SIDES as f32);
-        mesh.colored_vertex(centre + way * radius, Color32::TRANSPARENT);
-        mesh.add_triangle(base, base + 1 + i, base + 1 + (i + 1) % SIDES);
-    }
 }
 
 impl Scene for Fireworks {

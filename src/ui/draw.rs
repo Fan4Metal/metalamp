@@ -1,7 +1,7 @@
 //! What the scenes share in drawing: a small random generator (xorshift,
 //! no dependency), levels between bands (`level_at`) and the lights
-//! and shapes the scenes paint with (`glow`, `ribbon`, `haze`, `ellipse`, `ring`,
-//! `blob`, `quad`).
+//! and shapes the scenes paint with (`glow`, `ribbon`, `haze`, `ellipse`, `spot`,
+//! `ring`, `blob`, `quad`).
 
 use egui::{Color32, Mesh, Pos2, Vec2, vec2};
 use std::f32::consts::TAU;
@@ -191,6 +191,22 @@ pub fn ellipse(mesh: &mut Mesh, centre: Pos2, radii: Vec2, colour: Color32) {
             centre + vec2(a.cos() * radii.x, a.sin() * radii.y),
             Color32::TRANSPARENT,
         );
+        mesh.add_triangle(base, base + 1 + i, base + 1 + (i + 1) % SIDES);
+    }
+}
+
+/// A small round light: an `ellipse` of fewer sides, for the many stars.
+pub fn spot(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
+    const SIDES: u32 = 8;
+    if colour == Color32::TRANSPARENT {
+        return;
+    }
+    let radius = radius.max(0.8);
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(centre, colour);
+    for i in 0..SIDES {
+        let way = Vec2::angled(TAU * i as f32 / SIDES as f32);
+        mesh.colored_vertex(centre + way * radius, Color32::TRANSPARENT);
         mesh.add_triangle(base, base + 1 + i, base + 1 + (i + 1) % SIDES);
     }
 }

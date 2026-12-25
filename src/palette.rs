@@ -607,13 +607,13 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffe2e6, 0xfff2d2, 0xe0ffea, 0xdcefff, 0xf2e0ff],
             by_level: false,
         },
-        // The aurora's own: green, teal, violet higher up.
+        // The aurora's own: green, teal, violet and rose higher up.
         Visual::Aurora => Scheme {
             rows: &[
-                (0.0, &[0x0a4a2a, 0x0a4646, 0x2e1452]),
-                (1.0, &[0x4dff9a, 0x3ff0e0, 0xc27cff]),
+                (0.0, &[0x0a4a2a, 0x0a4646, 0x2a1660, 0x4a1040]),
+                (1.0, &[0x48ff9c, 0x38ecdc, 0x9a78ff, 0xff64c0]),
             ],
-            peak: &[0xdcffe9, 0xd9fffa, 0xf0e0ff],
+            peak: &[0xdcffe9, 0xd9fffa, 0xe8e0ff, 0xffdcf0],
             by_level: false,
         },
         // Silk: rose in the middle (the bass), violet, teal at the sides.
