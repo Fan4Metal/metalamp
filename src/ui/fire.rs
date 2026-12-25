@@ -17,7 +17,7 @@
 //! column the heat of the analyzer's band at its place across (the bass on
 //! the left: how loud it is, and how far over its own recent course, so
 //! the flames leap with the music rather than stand at its loudness), with
-//! hot spots and travelling ripples that break it into tongues, going from
+//! streaks (`FUEL`: hot threads in the flames) and travelling ripples that break it into tongues, going from
 //! the last frame's level to this one's over the frame's steps. Beats
 //! speed up the rise and reduce cooling, throwing the flames higher.
 //!
@@ -28,7 +28,13 @@
 //! display, a shock ring, a burst of heat that billows up as flames,
 //! burning fragments thrown out in arcs (small balls, their trails
 //! flames too) and sparks. Embers rise from the flames all the while, as
-//! many as the sound is loud, swaying, cooling from white to red.
+//! many as the sound is loud, swaying and carried about by the swirl,
+//! cooling to red, a bent streak behind each; a note starting cracks a coal
+//! under its band, and a spray of sparks flies up (`crackle`).
+//!
+//! Along the bottom lies a bed of coals (`coal_bed`), dark lumps whose
+//! cracks glow with the bands over them and cool slowly after them; over
+//! the flames, on a dark theme, rises a little smoke lit by them.
 //!
 //! Shown as a texture over the display, the heat in the visualization's
 //! colours, the hottest drawn towards white; on a dark theme a blurred
@@ -50,6 +56,7 @@ use std::f32::consts::TAU;
 
 use super::scene::{Beat, Scene, Sound};
 use super::draw::{Rng, ellipse, glow, level_at, ribbon, ring};
+use crate::audio::analysis::{Needs, OnsetLayout};
 use crate::palette;
 
 /// The bands of the levels fed.
@@ -69,6 +76,9 @@ const RISE: usize = 2;
 const COOL_ACROSS: usize = 3;
 const COOL_DOWN: usize = 6;
 const COOL_CONTRAST: f32 = 2.0;
+/// The cooling of heat near nothing, and how much less that of full heat.
+const COOL_EDGE: f32 = 1.5;
+const COOL_CORE: f32 = 0.95;
 /// A finer octave of it, `FINE_SHARE` of the cooling: ragged edges and
 /// thin wisps breaking off the tongues.
 const FINE_ACROSS: usize = 1;
@@ -83,10 +93,38 @@ const SWIRL_ACROSS: usize = 6;
 const SWIRL_DOWN: usize = 10;
 const SWIRL: f32 = 0.7;
 const SWIRL_RISE: f32 = 0.55;
+/// The fuel: streaks `FUEL_ACROSS` by `FUEL_DOWN` pixels in the source's
+/// heat, hotter and cooler by `FUEL` of it, that rise with the flames as
+/// the hot threads in them; each pixel of it by chance, as it was, left a
+/// base of coarse grains and flames of one colour inside.
+const FUEL_ACROSS: usize = 1;
+const FUEL_DOWN: usize = 7;
+const FUEL: f32 = 0.3;
+/// The heat is shown as much hotter or cooler than its surroundings as it
+/// is, this much more: the threads and the dark hollows between.
+const CONTRAST: f32 = 0.9;
+/// The coals along the bottom, this much of the height and at most so many
+/// pixels, none in a display lower than `COALS_FROM`: their seams glow
+/// with the bands' heat over them, catching in `COAL_WARM_S` and cooling
+/// in `COAL_COOL_S`; the bed comes in `BED_IN_S` and goes in `BED_OUT_S`
+/// once nothing burns.
+const COALS: f32 = 0.13;
+const COALS_MOST: f32 = 20.0;
+const COALS_FROM: usize = 50;
+const COAL_WARM_S: f32 = 0.08;
+const COAL_COOL_S: f32 = 1.4;
+const BED_IN_S: f32 = 0.3;
+const BED_OUT_S: f32 = 2.2;
+/// The smoke, lit by the flames (dark grounds only): in blocks of `BLOOM`
+/// pixels, rising `SMOKE_RISE` heights a second, thinning by e in
+/// `SMOKE_S`, `SMOKE_LIGHT` of the light at its thickest.
+const SMOKE_RISE: f32 = 0.55;
+const SMOKE_S: f32 = 0.9;
+const SMOKE_LIGHT: f32 = 0.24;
 /// The glow about the flames on a dark ground: the heat in pixels of
 /// `BLOOM` by `BLOOM` blurred, added at `BLOOM_LIGHT`.
 const BLOOM: usize = 4;
-const BLOOM_LIGHT: f32 = 0.35;
+const BLOOM_LIGHT: f32 = 0.4;
 /// The places across the colours are worked out for, once per palette.
 const PLACES: usize = 32;
 /// On a light ground the colours go no higher than this level.
@@ -105,6 +143,11 @@ const POWER: f32 = 0.65;
 const KICK_HEAT: f32 = 0.35;
 /// The source's heat falls the whole way in this long.
 const FALL_S: f32 = 0.15;
+/// It rises the whole way in up to `CATCH_S`, and falls in 0.6 to 1.4 of
+/// `FALL_S`, each place (patches of `CATCH_ACROSS` pixels) at its own
+/// pace: all at once, a band's leap rose as a flat-topped slab.
+const CATCH_S: f32 = 0.06;
+const CATCH_ACROSS: usize = 4;
 /// Each band's level against its own recent course: its mean and mean
 /// deviation over `FOLLOW_S` (the deviation at least `LEAST_SWING`); a
 /// level at the mean gives `AT_MEAN` of the band's heat, each deviation
@@ -152,6 +195,16 @@ const FRAGMENT_SPEED: (f32, f32) = (0.9, 1.8);
 const FRAGMENT_FALL: f32 = 2.4;
 /// Sparks thrown by a burst, as many again for the strongest.
 const BURST_SPARKS: f32 = 16.0;
+/// A note starting in one of `CRACKLES` stretches of the bands, at least
+/// `CRACKLE_GAP_S` after its last, cracks a coal there: a spray of sparks,
+/// up to so many more for the strongest.
+const CRACKLES: usize = 12;
+const CRACKLE_GAP_S: f32 = 0.18;
+const CRACKLE_SPARKS: (f32, f32) = (3.0, 6.0);
+/// A spark keeps where it was `TRAIL` times, `TRAIL_S` apart: the streak
+/// behind it bends as it flew.
+const TRAIL: usize = 5;
+const TRAIL_S: f32 = 0.014;
 /// Embers rising from the flames: `EMBERS` a second with the whole source
 /// at full heat,
 /// `BEAT_EMBERS` more on a beat; at most `MOST_SPARKS` sparks at once.
@@ -214,6 +267,9 @@ struct Blast {
 
 struct Spark {
     at: Pos2,
+    /// Where it was, the latest first, and the time since the latest.
+    trail: [Pos2; TRAIL],
+    since: f32,
     speed: Vec2,
     age: f32,
     life: f32,
@@ -225,6 +281,16 @@ struct Spark {
     sway: f32,
     seed: f32,
     size: f32,
+}
+
+/// A pixel of the bed of coals: how much of it is coal, how much a seam
+/// between two, how readily its coal glows and when it breathes.
+#[derive(Clone, Copy, Default)]
+struct Coal {
+    cover: f32,
+    seam: f32,
+    glows: f32,
+    phase: f32,
 }
 
 pub struct Fire {
@@ -242,6 +308,23 @@ pub struct Fire {
     /// 1), and how far it has risen.
     swirl: Vec<f32>,
     swirl_scroll: f32,
+    /// The fuel's streaks (`width` × `cool_rows`, a mean of 0 and a
+    /// spread of 1).
+    fuel: Vec<f32>,
+    /// The bed of coals, its lowest rows; each column's glow; and how much
+    /// of the bed there is (0: none).
+    coals: Vec<Coal>,
+    glow: Vec<f32>,
+    bed: f32,
+    /// The heat in blocks of `BLOOM` pixels (their mean), the smoke in the
+    /// same blocks and the room its next frame is made in.
+    blocks: Vec<f32>,
+    smoke: Vec<f32>,
+    drift: Vec<f32>,
+    /// The notes started in each of `CRACKLES` stretches of the bands, set
+    /// before each feed; the seconds since each cracked last.
+    pub starts: Vec<f32>,
+    since_crackle: [f32; CRACKLES],
     width: usize,
     height: usize,
     /// The colours by place and heat, and the palette and ground they are
@@ -252,6 +335,8 @@ pub struct Fire {
     /// frame, it rose as a band every frame's steps high).
     source: Vec<f32>,
     was: Vec<f32>,
+    /// How slowly each column catches, 0 to 1 (`CATCH_S`).
+    catch: Vec<f32>,
     /// Each band's mean level and mean deviation (`FOLLOW_S`), and its heat
     /// this frame.
     mean: Vec<f32>,
@@ -298,11 +383,21 @@ impl Fire {
             scroll: 0,
             swirl: Vec::new(),
             swirl_scroll: 0.0,
+            fuel: Vec::new(),
+            coals: Vec::new(),
+            glow: Vec::new(),
+            bed: 0.0,
+            blocks: Vec::new(),
+            smoke: Vec::new(),
+            drift: Vec::new(),
+            starts: Vec::new(),
+            since_crackle: [CRACKLE_GAP_S; CRACKLES],
             width: 0,
             height: 0,
             lut: Vec::new(),
             source: Vec::new(),
             was: Vec::new(),
+            catch: Vec::new(),
             mean: Vec::new(),
             swing: Vec::new(),
             bands: Vec::new(),
@@ -338,8 +433,20 @@ impl Fire {
             self.scroll = 0;
             self.swirl = swirl_map(&mut self.rng, w, self.cool_rows);
             self.swirl_scroll = 0.0;
+            self.fuel = streaks(&mut self.rng, w, self.cool_rows, FUEL_ACROSS, FUEL_DOWN);
+            self.coals = coal_bed(&mut self.rng, w, h);
+            self.glow = vec![0.0; w];
+            self.bed = 0.0;
+            self.blocks = vec![0.0; w.div_ceil(BLOOM) * h.div_ceil(BLOOM)];
+            self.smoke = self.blocks.clone();
+            self.drift = self.blocks.clone();
             self.source = vec![0.0; w];
             self.was = vec![0.0; w];
+            self.catch = streaks(&mut self.rng, w, 8, CATCH_ACROSS, 1);
+            self.catch.truncate(w);
+            for c in &mut self.catch {
+                *c = (0.5 + 0.4 * *c).clamp(0.0, 1.0);
+            }
             self.lit = false;
             self.changed = true;
             self.balls.clear();
@@ -360,10 +467,16 @@ impl Fire {
                 let heat = level_at(&self.bands, x as f32 / (w - 1) as f32);
                 (heat + kick * heat.sqrt()).min(1.0)
             });
-            *s = wanted.max(*s - dt / FALL_S).max(0.0);
+            let slow = self.catch[x];
+            let rise = dt / (CATCH_S * slow).max(1e-3);
+            let fall = dt / (FALL_S * (0.6 + 0.8 * slow));
+            *s = wanted.clamp((*s - fall).max(0.0), *s + rise);
         }
+        self.smoulder(dt);
         self.fly(dt);
+        self.crackle(dt);
         self.since_ball += dt;
+        let room = self.room() * (w as f32 / 400.0).min(1.0);
         if let Some(strength) = struck.filter(|_| self.source.iter().any(|&s| s > 0.05)) {
             if strength >= BALL_FROM && self.since_ball >= BALL_GAP_S {
                 self.since_ball = 0.0;
@@ -372,11 +485,11 @@ impl Fire {
                     self.launch(strength * 0.8);
                 }
             }
-            self.throw_embers(BEAT_EMBERS * strength);
+            self.throw_embers(BEAT_EMBERS * strength * room);
         }
         let burning = self.source.iter().sum::<f32>() / w as f32;
         let gather = if locked { GATHER_EMBERS * r.phase * r.phase * burning.sqrt() } else { 0.0 };
-        self.embers_owed += (EMBERS * burning + gather) * dt;
+        self.embers_owed += (EMBERS * burning + gather) * room * dt;
         let embers = self.embers_owed.floor();
         self.embers_owed -= embers;
         self.throw_embers(embers);
@@ -393,7 +506,112 @@ impl Fire {
         for i in 0..steps {
             self.step(1.0 / hz, (i + 1) as f32 / steps as f32);
         }
+        self.gather();
+        self.smoke(dt);
         self.changed |= steps > 0;
+    }
+
+    /// How many of the sparks there is room for: as many in a low or a
+    /// narrow display, they were a snow.
+    fn room(&self) -> f32 {
+        (self.height as f32 / 80.0).min(1.0)
+    }
+
+    /// The coals' glow after the source's heat over them, and the bed.
+    fn smoulder(&mut self, dt: f32) {
+        let mut burning = false;
+        for (g, &s) in self.glow.iter_mut().zip(&self.source) {
+            burning |= s > 0.05;
+            let over = if s > *g { COAL_WARM_S } else { COAL_COOL_S };
+            *g += (s - *g) * (1.0 - (-dt / over).exp());
+        }
+        let was = self.bed;
+        self.bed = if burning { was + dt / BED_IN_S } else { was - dt / BED_OUT_S }.clamp(0.0, 1.0);
+        self.changed |= was > 0.0 || self.bed > 0.0;
+    }
+
+    /// The notes started crack coals: sprays of sparks up from them.
+    fn crackle(&mut self, dt: f32) {
+        let mut starts = std::mem::take(&mut self.starts);
+        starts.resize(CRACKLES, 0.0);
+        let (w, h) = (self.width as f32, self.height as f32);
+        for (g, strength) in starts.into_iter().enumerate() {
+            self.since_crackle[g] += dt;
+            if strength <= 0.0 || self.since_crackle[g] < CRACKLE_GAP_S {
+                continue;
+            }
+            let x = (g as f32 + self.rng.between(0.1, 0.9)) / CRACKLES as f32 * w;
+            if self.source[(x as usize).min(self.width - 1)] < 0.05 {
+                continue;
+            }
+            self.since_crackle[g] = 0.0;
+            let n = (CRACKLE_SPARKS.0 + CRACKLE_SPARKS.1 * strength.min(1.0)) * self.room();
+            let lean = self.rng.between(-0.35, 0.35);
+            for _ in 0..n as usize {
+                let a = lean + self.rng.between(-0.75, 0.75);
+                let speed = self.rng.between(0.9, 3.2) * h * (0.7 + 0.4 * strength.min(1.0));
+                let (size, life) = (self.rng.between(0.5, 1.0), self.rng.between(0.4, 0.95));
+                self.sparks.push(Spark {
+                    life,
+                    fall: 2.0 * h,
+                    drag: 1.4,
+                    sway: 0.15 * h,
+                    seed: self.rng.unit() * TAU,
+                    size,
+                    ..Spark::new(pos2(x + 6.0 * a.sin(), h * 0.94), vec2(a.sin(), -a.cos()) * speed)
+                });
+            }
+        }
+        self.cap_sparks();
+    }
+
+    /// The heat gathered into blocks.
+    fn gather(&mut self) {
+        let (w, bw) = (self.width, self.width.div_ceil(BLOOM));
+        self.blocks.fill(0.0);
+        for (y, row) in self.heat.chunks(w).enumerate() {
+            let out = &mut self.blocks[y / BLOOM * bw..][..bw];
+            for (part, o) in row.chunks(BLOOM).zip(out) {
+                *o += part.iter().sum::<f32>() / part.len() as f32;
+            }
+        }
+        for (y, row) in self.blocks.chunks_mut(bw).enumerate() {
+            let rows = (self.height - y * BLOOM).min(BLOOM) as f32;
+            for v in row {
+                *v /= rows;
+            }
+        }
+    }
+
+    /// The smoke moved on: up, curling as the flames do, off the flames'
+    /// cooler parts.
+    fn smoke(&mut self, dt: f32) {
+        let (w, h) = (self.width, self.height);
+        let (bw, bh) = (w.div_ceil(BLOOM), h.div_ceil(BLOOM));
+        let up = SMOKE_RISE * h as f32 / BLOOM as f32 * dt;
+        let left = (-dt / SMOKE_S).exp();
+        for y in 0..bh {
+            // The swirl's rows as wide apart as the smoke's, rising slower.
+            let row = (y * BLOOM * 2 + self.swirl_scroll as usize) % self.cool_rows;
+            let swirl = &self.swirl[row * w..][..w];
+            let fy = (y as f32 + up).min((bh - 1) as f32);
+            let (y0, ty) = (fy as usize, fy.fract());
+            let y1 = (y0 + 1).min(bh - 1);
+            for x in 0..bw {
+                let s = swirl[(x * BLOOM).min(w - 1)];
+                let fx = (x as f32 + s * up * 0.9).clamp(0.0, (bw - 1) as f32);
+                let (x0, tx) = (fx as usize, fx.fract());
+                let x1 = (x0 + 1).min(bw - 1);
+                let at = |x: usize, y: usize| self.smoke[y * bw + x];
+                let over = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+                let under = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+                let heat = self.blocks[y * bw + x];
+                // Off the flames' thin parts, in puffs.
+                let given = 5.0 * heat * (1.0 - heat) * (0.2 + 0.8 * s).max(0.0) * dt;
+                self.drift[y * bw + x] = ((over + (under - over) * ty) * left + given).min(1.0);
+            }
+        }
+        std::mem::swap(&mut self.smoke, &mut self.drift);
     }
 
     /// Each band's heat from its level: how loud it is (over `FROM`), and
@@ -450,11 +668,21 @@ impl Fire {
             b.age += dt;
         }
         self.blasts.retain(|b| b.age < BLAST_S);
+        let (w, rows, scroll) = (self.width, self.cool_rows, self.swirl_scroll as usize);
         for s in &mut self.sparks {
             s.age += dt;
+            s.since += dt;
+            if s.since >= TRAIL_S {
+                s.since = 0.0;
+                s.trail.rotate_right(1);
+                s.trail[0] = s.at;
+            }
             s.speed.y += s.fall * dt;
             s.speed *= (1.0 - s.drag * dt).max(0.0);
-            let sway = (s.age * 5.0 + s.seed).sin() * s.sway;
+            // Its own sway, and carried about by the flames' swirl.
+            let row = (s.at.y.max(0.0) as usize + scroll) % rows;
+            let swirl = self.swirl[row * w + (s.at.x.max(0.0) as usize).min(w - 1)];
+            let sway = ((s.age * 5.0 + s.seed).sin() + 1.2 * swirl) * s.sway;
             s.at += (s.speed + vec2(sway, 0.0)) * dt;
         }
         let (w, h) = (self.width as f32, self.height as f32);
@@ -545,19 +773,17 @@ impl Fire {
                 seed: 0.0,
             });
         }
-        for _ in 0..(BURST_SPARKS * (1.0 + strength)) as usize {
+        for _ in 0..(BURST_SPARKS * (1.0 + strength) * self.room()) as usize {
             let a = self.rng.unit() * TAU;
             let speed = self.rng.between(1.2, 3.6) * h;
             self.sparks.push(Spark {
-                at,
-                speed: vec2(a.cos() * 1.5, a.sin()) * speed,
-                age: 0.0,
-                life: self.rng.between(0.35, 0.8),
+                life: self.rng.between(0.35, 0.9),
                 fall: 1.4 * h,
                 drag: 2.5,
-                sway: 0.0,
-                seed: 0.0,
-                size: self.rng.between(0.8, 1.3),
+                sway: 0.1 * h,
+                seed: self.rng.unit() * TAU,
+                size: self.rng.between(0.7, 1.3),
+                ..Spark::new(at, vec2(a.cos() * 1.5, a.sin()) * speed)
             });
         }
         self.cap_sparks();
@@ -569,19 +795,18 @@ impl Fire {
         for _ in 0..n as usize {
             let x = self.hot_column();
             let heat = self.source[(x as usize).min(self.width - 1)];
+            let at = pos2(x, h * (1.0 - self.rng.between(0.05, 0.35) * (0.5 + heat)));
+            let up = vec2(self.rng.between(-0.3, 0.3) * h, -self.rng.between(0.6, 1.5) * h);
+            // Many small, a few large flakes.
+            let size = 0.45 + 0.9 * self.rng.unit().powi(4);
             self.sparks.push(Spark {
-                at: pos2(x, h * (1.0 - self.rng.between(0.05, 0.35) * (0.5 + heat))),
-                speed: vec2(
-                    self.rng.between(-0.3, 0.3) * h,
-                    -self.rng.between(0.6, 1.5) * h,
-                ),
-                age: 0.0,
-                life: self.rng.between(0.7, 1.6),
+                life: self.rng.between(0.7, 1.8),
                 fall: -0.3 * h,
                 drag: 0.8,
-                sway: self.rng.between(0.2, 0.6) * h,
+                sway: self.rng.between(0.15, 0.4) * h,
                 seed: self.rng.unit() * TAU,
-                size: self.rng.between(0.5, 1.0),
+                size,
+                ..Spark::new(at, up)
             });
         }
         self.cap_sparks();
@@ -654,14 +879,16 @@ impl Fire {
             let rise = 1.0 - from as f32 / h as f32;
             let cooling = cooling * (0.4 + 1.2 * rise);
             for x in 0..w {
-                let v = 0.4 * here[x + 1]
-                    + 0.12 * (here[x] + here[x + 2])
+                let v = 0.5 * here[x + 1]
+                    + 0.07 * (here[x] + here[x + 2])
                     + 0.18 * (nearer[x + 1] + below[x + 1]);
-                out[x] = (v - cool[x] * cooling).max(0.0);
+                // The cooler faster: the edges burn away, the tongues taper.
+                out[x] = (v - cool[x] * cooling * (COOL_EDGE - COOL_CORE * v)).max(0.0);
             }
         }
         std::mem::swap(&mut self.heat, &mut self.next);
-        for x in 0..w {
+        let streaks = &self.fuel[self.scroll * w..][..w];
+        for (x, streak) in streaks.iter().enumerate() {
             // Coherent patches of hot and cool fuel travel across the
             // base. Even sustained notes produce growing and shrinking
             // tongues, with fine flicker only over that larger motion.
@@ -672,10 +899,10 @@ impl Fire {
             let broad = 0.6 * (place * 0.28 - self.time * 6.0).sin()
                 + 0.4 * (place * 0.113 + self.time * 2.3).sin();
             let fine = (place * 0.72 + self.time * 13.0 + broad * 1.4).sin();
-            // Hot spots in the fuel, pixel by pixel: the base is not one
-            // even band, nor is a beat's heat.
+            // Streaks in the fuel: the base is not one even band, nor is a
+            // beat's heat.
             let fuel = self.was[x] + (self.source[x] - self.was[x]) * along;
-            let flicker = (0.8 + 0.3 * broad + 0.18 * fine) * self.rng.between(0.6, 1.2);
+            let flicker = (0.8 + 0.3 * broad + 0.18 * fine) * (0.95 + FUEL * streak).max(0.4);
             let v = (fuel * flicker).min(1.0);
             for y in h - RISE..h {
                 self.heat[y * w + x] = v;
@@ -695,6 +922,7 @@ impl Fire {
             || !self.balls.is_empty()
             || !self.blasts.is_empty()
             || !self.sparks.is_empty()
+            || self.bed > 0.0
     }
 
     pub fn paint(&mut self, painter: &Painter, rect: Rect) {
@@ -716,13 +944,29 @@ impl Fire {
         if self.changed || self.texture.is_none() || self.drawn != Some((colours, ground)) {
             let mut image = ColorImage::filled([w, h], ground);
             let across = (PLACES - 1) as f32 / (w - 1).max(1) as f32;
-            for (i, out) in image.pixels.iter_mut().enumerate() {
-                let v = self.heat[i];
-                if v <= 0.01 {
-                    continue;
+            let (bw, bh) = (w.div_ceil(BLOOM), h.div_ceil(BLOOM));
+            let between = |i: usize, n: usize| {
+                let f = ((i as f32 + 0.5) / BLOOM as f32 - 0.5).clamp(0.0, (n - 1) as f32);
+                (f as usize, (f as usize + 1).min(n - 1), f.fract())
+            };
+            let columns: Vec<_> = (0..w).map(|x| between(x, bw)).collect();
+            for (y, (out, heat)) in image.pixels.chunks_mut(w).zip(self.heat.chunks(w)).enumerate() {
+                let (above, below, t) = between(y, bh);
+                let (above, below) = (&self.blocks[above * bw..][..bw], &self.blocks[below * bw..][..bw]);
+                for (x, (out, &v)) in out.iter_mut().zip(heat).enumerate() {
+                    if v <= 0.01 {
+                        continue;
+                    }
+                    let (l, r, s) = columns[x];
+                    let (a, b) = (above[l] + (above[r] - above[l]) * s, below[l] + (below[r] - below[l]) * s);
+                    let about = a + (b - a) * t;
+                    let v = (v + CONTRAST * (v - about)).clamp(0.0, 1.0);
+                    let place = (x as f32 * across).round() as usize;
+                    *out = self.lut[place * 256 + (v * 255.0) as usize];
                 }
-                let place = ((i % w) as f32 * across).round() as usize;
-                *out = self.lut[place * 256 + (v * 255.0).min(255.0) as usize];
+            }
+            if self.bed > 0.0 {
+                self.lay_coals(&mut image, colours, ground);
             }
             match &mut self.texture {
                 Some(t) => t.set(image, TextureOptions::LINEAR),
@@ -735,7 +979,7 @@ impl Fire {
                 }
             }
             if dark {
-                let image = bloom_image(&self.heat, w, h, colours);
+                let image = bloom_image(&self.blocks, &self.smoke, w, h, colours);
                 match &mut self.bloom {
                     Some(t) => t.set(image, TextureOptions::LINEAR),
                     None => {
@@ -778,7 +1022,7 @@ impl Fire {
             .iter()
             .map(|b| b.strength * (1.0 - b.age / (0.5 * BLAST_S)).max(0.0))
             .fold(0.0, f32::max);
-        let warm = glow(colours.at(0.8, 0.5), (0.12 * burning + 0.1 * flash) * haze, dark);
+        let warm = glow(colours.at(0.55, 0.5), (0.12 * burning + 0.1 * flash) * haze, dark);
         let i = mesh.vertices.len() as u32;
         let top = rect.top() + rect.height() * 0.3 * (1.0 - flash);
         mesh.colored_vertex(pos2(rect.left(), top), Color32::TRANSPARENT);
@@ -811,8 +1055,8 @@ impl Fire {
                 &mut mesh,
                 at,
                 r + reach * out,
-                (1.5 + 3.0 * t) * sy / POINTS,
-                glow(wave, 0.7 * fade * fade * fade * b.strength, dark),
+                (3.0 + 8.0 * t) * sy / POINTS,
+                glow(wave, 0.4 * fade * fade * fade * b.strength, dark),
             );
         }
 
@@ -825,12 +1069,12 @@ impl Fire {
             let at = to_screen(b.at);
             let r = b.radius_now() * sy;
             let p = place(b.at);
-            let (outer, inner) = if b.fragment { (3.0, 0.8) } else { (3.2, 1.0) };
+            let (outer, inner) = if b.fragment { (3.0, 0.7) } else { (3.2, 0.85) };
             ellipse(
                 &mut mesh,
                 at,
                 Vec2::splat(r * outer),
-                glow(colours.at(0.85f32.min(hottest), p), 0.28 * heat * haze, dark),
+                glow(colours.at(0.65f32.min(hottest), p), 0.32 * heat * haze, dark),
             );
             ellipse(
                 &mut mesh,
@@ -844,33 +1088,35 @@ impl Fire {
         // through the colours to their floor, a glow about the hot ones.
         for s in &self.sparks {
             let t = s.age / s.life;
-            let light = (1.0 - t * t) * (1.0 - t).sqrt();
+            // Flickering as it tumbles.
+            let flicker = 0.75 + 0.25 * (s.age * 31.0 + s.seed * 5.0).sin();
+            let light = (1.0 - t * t) * (1.0 - t).sqrt() * flicker * (s.age / 0.05).min(1.0);
             if light <= 0.01 {
                 continue;
             }
             let p = place(s.at);
-            let colour = if t < 0.25 {
-                hot(p, 1.0 - t / 0.25 * 0.6)
+            let colour = if t < 0.2 {
+                colours.at((0.9 - 0.5 * t).min(hottest), p)
             } else {
-                colours.at((1.0 - (t - 0.25) * 0.8).min(hottest), p)
+                colours.at((0.8 - (t - 0.2) * 0.65).min(hottest), p)
             };
             let head = to_screen(s.at);
-            let tail = head - vec2(s.speed.x * sx, s.speed.y * sy) * 0.035;
             let width = s.size * sy / POINTS;
+            let mut way = [head; TRAIL + 1];
+            for (w, &p) in way[1..].iter_mut().zip(&s.trail) {
+                *w = to_screen(p);
+            }
+            let share = |i: usize| 1.0 - i as f32 / TRAIL as f32;
             ribbon(
                 &mut mesh,
-                &[head, tail],
-                |i| if i == 0 { 0.6 * width } else { 0.15 },
-                |i, _| glow(colour, if i == 0 { light } else { 0.0 }, dark),
-                false,
+                &way,
+                |i| width * (0.35 + 0.75 * share(i)),
+                |i, _| glow(colour, 0.9 * light * share(i) * share(i), dark),
+                true,
             );
-            if t < 0.5 {
-                ellipse(
-                    &mut mesh,
-                    head,
-                    Vec2::splat(3.5 * width),
-                    glow(colour, 0.25 * light * haze, dark),
-                );
+            spot(&mut mesh, head, 1.5 * width, glow(colour, light, dark));
+            if t < 0.6 {
+                spot(&mut mesh, head, 5.0 * width, glow(colour, 0.2 * light * haze, dark));
             }
         }
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -883,6 +1129,133 @@ impl Fire {
         }
         painter.add(mesh);
     }
+}
+
+impl Spark {
+    fn new(at: Pos2, speed: Vec2) -> Spark {
+        Spark {
+            at,
+            trail: [at; TRAIL],
+            since: 0.0,
+            speed,
+            age: 0.0,
+            life: 1.0,
+            fall: 0.0,
+            drag: 0.0,
+            sway: 0.0,
+            seed: 0.0,
+            size: 1.0,
+        }
+    }
+}
+
+impl Fire {
+    /// The bed of coals over the flames' foot: dark lumps, the seams
+    /// between them glowing with the heat of the band over them.
+    fn lay_coals(&self, image: &mut ColorImage, colours: palette::VisualPalette, ground: Color32) {
+        let w = self.width;
+        let from = self.height * w - self.coals.len();
+        let dark = colours.is_dark();
+        let coal = ground.lerp_to_gamma(Color32::BLACK, if dark { 0.45 } else { 0.75 });
+        for (i, (out, c)) in image.pixels[from..].iter_mut().zip(&self.coals).enumerate() {
+            if c.cover <= 0.0 {
+                continue;
+            }
+            let x = i % w;
+            let breath = 0.85 + 0.15 * (self.time * 2.3 + c.phase).sin();
+            let heat = self.glow[x].sqrt() * breath;
+            let seam = c.seam * (1.0 + 0.4 * self.beat.kick());
+            let g = (heat * (1.5 * seam + 0.4 * c.glows)).min(1.0);
+            let level = 0.12 + 0.7 * g;
+            let level = if dark { level } else { level.min(LIGHT_TOP) };
+            let hot = colours.at(level, x as f32 / (w - 1).max(1) as f32);
+            let colour = coal.lerp_to_gamma(hot, (1.8 * g).min(1.0));
+            *out = out.lerp_to_gamma(colour, c.cover * self.bed);
+        }
+    }
+}
+
+/// A small round light: an `ellipse` of fewer sides, for the many sparks.
+fn spot(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
+    const SIDES: u32 = 8;
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(centre, colour);
+    for i in 0..SIDES {
+        let way = Vec2::angled(TAU * i as f32 / SIDES as f32);
+        mesh.colored_vertex(centre + way * radius, Color32::TRANSPARENT);
+        mesh.add_triangle(base, base + 1 + i, base + 1 + (i + 1) % SIDES);
+    }
+}
+
+/// The bed of coals for a picture of `w` by `h` pixels: its lowest rows,
+/// lumps of all sizes (cells about scattered points, their edges bent)
+/// heaped unevenly; none where there is no room for it.
+fn coal_bed(rng: &mut Rng, w: usize, h: usize) -> Vec<Coal> {
+    if h < COALS_FROM {
+        return Vec::new();
+    }
+    let rows = (h as f32 * COALS).min(COALS_MOST) as usize;
+    let (pitch, tall) = (rows as f32 * 0.75, rows as f32 * 0.5);
+    let (nx, ny) = ((w as f32 / pitch) as usize + 4, 4);
+    struct Lump {
+        at: Vec2,
+        size: f32,
+        glows: f32,
+        phase: f32,
+    }
+    let lumps: Vec<_> = (0..nx * ny)
+        .map(|i| {
+            let (gx, gy) = ((i % nx) as f32 - 1.0, (i / nx) as f32);
+            Lump {
+                at: vec2(
+                    (gx + rng.between(0.0, 1.0) + 0.5 * (gy % 2.0)) * pitch,
+                    (gy + rng.between(0.2, 1.0)) * tall,
+                ),
+                size: rng.between(0.0, 0.45) * pitch,
+                glows: rng.unit(),
+                phase: rng.unit() * TAU,
+            }
+        })
+        .collect();
+    let bend = streaks(rng, w, rows.max(8), 1, 1);
+    // The heaps: how far under the bed's top the coals begin.
+    let heaps = streaks(rng, w, 8, rows, 1);
+    let mut bed = vec![Coal::default(); w * rows];
+    for (i, c) in bed.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let off = vec2(bend[i], bend[y * w + (x + w / 2) % w]) * 0.7;
+        let p = vec2(x as f32, y as f32) + off;
+        let near = (x as f32 / pitch) as usize;
+        let (mut first, mut second) = ((f32::MAX, 0), (f32::MAX, 0));
+        for gx in near.saturating_sub(1)..(near + 4).min(nx) {
+            for gy in 0..ny {
+                let k = gy * nx + gx;
+                let d = ((p - lumps[k].at) * vec2(1.0, 1.2)).length() - lumps[k].size;
+                if d < first.0 {
+                    second = first;
+                    first = (d, k);
+                } else if d < second.0 {
+                    second = (d, k);
+                }
+            }
+        }
+        let (a, b) = (&lumps[first.1], &lumps[second.1]);
+        let top = rows as f32 * (0.36 + 0.2 * heaps[x]).clamp(0.05, 0.75);
+        // Round lumps on top of the heap, a pixel or two of soft edge.
+        let round = 0.5 * (first.0 + a.size - 0.4 * pitch).max(0.0);
+        let gap = (second.0 - first.0).max(0.0);
+        *c = Coal {
+            cover: ((y as f32 - top - round) / 1.8 + 0.5).clamp(0.0, 1.0),
+            // Brightest in the crack, reddening the lumps' flanks; some
+            // cracks dark, deeper ones hotter.
+            seam: (-gap / 1.7).exp()
+                * (0.1 + 0.9 * (a.glows * b.glows).sqrt())
+                * (0.55 + 0.45 * y as f32 / rows as f32),
+            glows: (a.glows - 0.72).max(0.0) / 0.28,
+            phase: a.phase,
+        };
+    }
+    bed
 }
 
 /// The flames' colour for each of `PLACES` places across and 256 heats:
@@ -950,7 +1323,13 @@ fn cooling_blobs(rng: &mut Rng, w: usize, rows: usize, across: usize, down: usiz
 /// The swirl: noise gathered into wide soft blobs, a mean of 0 and a
 /// spread (root mean square) of 1.
 fn swirl_map(rng: &mut Rng, w: usize, rows: usize) -> Vec<f32> {
-    let mut map = blobs(rng, w, rows, SWIRL_ACROSS, SWIRL_DOWN);
+    streaks(rng, w, rows, SWIRL_ACROSS, SWIRL_DOWN)
+}
+
+/// Noise gathered into blobs `across` by `down` pixels, a mean of 0 and a
+/// spread of 1.
+fn streaks(rng: &mut Rng, w: usize, rows: usize, across: usize, down: usize) -> Vec<f32> {
+    let mut map = blobs(rng, w, rows, across, down);
     let mean = map.iter().sum::<f32>() / map.len() as f32;
     let spread = (map.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / map.len() as f32)
         .sqrt();
@@ -972,22 +1351,20 @@ fn blobs(rng: &mut Rng, w: usize, rows: usize, across: usize, down: usize) -> Ve
     map
 }
 
-/// The glow about the flames: the heat in blocks of `BLOOM` pixels,
-/// spread three times to their neighbours (not wrapping: the hot base would
+/// The glow about the flames: `heat`, in blocks of `BLOOM` pixels, spread
+/// three times to their neighbours (not wrapping: the hot base would
 /// light the top), in the colours' upper part, premultiplied with no
-/// coverage so it is added to what is under it.
-fn bloom_image(heat: &[f32], w: usize, h: usize, colours: palette::VisualPalette) -> ColorImage {
+/// coverage so it is added to what is under it; and the smoke, in the same
+/// blocks, lit from under it.
+fn bloom_image(
+    heat: &[f32],
+    smoke: &[f32],
+    w: usize,
+    h: usize,
+    colours: palette::VisualPalette,
+) -> ColorImage {
     let (bw, bh) = (w.div_ceil(BLOOM), h.div_ceil(BLOOM));
-    let mut blocks = vec![0.0f32; bw * bh];
-    for y in 0..h {
-        for x in 0..w {
-            blocks[(y / BLOOM) * bw + x / BLOOM] += heat[y * w + x];
-        }
-    }
-    let per = (BLOOM * BLOOM) as f32;
-    for v in &mut blocks {
-        *v /= per;
-    }
+    let mut blocks = heat.to_vec();
     let mut tmp = vec![0.0; bw * bh];
     for _ in 0..3 {
         for y in 0..bh {
@@ -1009,10 +1386,25 @@ fn bloom_image(heat: &[f32], w: usize, h: usize, colours: palette::VisualPalette
     let across = 1.0 / (bw - 1).max(1) as f32;
     for (i, out) in image.pixels.iter_mut().enumerate() {
         let v = blocks[i];
+        let place = (i % bw) as f32 * across;
         if v > 0.005 {
-            let c = colours.at(0.75, (i % bw) as f32 * across);
-            *out = glow(c, BLOOM_LIGHT * v.sqrt(), true);
+            *out = glow(colours.at(0.5, place), BLOOM_LIGHT * v.sqrt(), true);
         }
+        // The smoke redder near the fire, greyer above it.
+        let up = 1.0 - (i / bw) as f32 / bh as f32;
+        let grey = Color32::from_gray(150);
+        let lit = glow(
+            colours.at(0.5, place).lerp_to_gamma(grey, 0.35 + 0.45 * up),
+            SMOKE_LIGHT * smoke[i],
+            true,
+        );
+        let add = |a: u8, b: u8| a.saturating_add(b);
+        *out = Color32::from_rgba_premultiplied(
+            add(out.r(), lit.r()),
+            add(out.g(), lit.g()),
+            add(out.b(), lit.b()),
+            0,
+        );
     }
     image
 }
@@ -1069,9 +1461,17 @@ fn pixels_for(size: Vec2) -> (usize, usize) {
 }
 
 impl Scene for Fire {
+    fn needs(&self, _size: Vec2) -> Needs {
+        Needs {
+            onsets: Some(OnsetLayout { bands: BANDS, groups: CRACKLES }),
+            notes: false,
+        }
+    }
+
     fn hear(&mut self, sound: &Sound, size: Vec2) {
         let _ = size;
         self.beat.hear(sound);
+        self.starts = sound.starts(CRACKLES);
         let levels = sound.levels(BANDS);
         self.feed(levels.as_deref(), sound.clock.moved(), sound.clock.dt_heard, size);
     }
@@ -1385,6 +1785,44 @@ mod tests {
                 bar(height[i] * 0.75)
             );
         }
+    }
+
+    #[test]
+    fn a_note_cracks_a_coal_and_the_bed_cools() {
+        let size = vec2(400.0, 100.0);
+        let mut f = Fire::new();
+        let steady = [0.7; BANDS];
+        for _ in 0..60 {
+            f.feed(Some(&steady), true, 0.02, size);
+        }
+        assert_eq!(f.bed, 1.0);
+        assert!(f.glow.iter().all(|&g| g > 0.05));
+        assert!(f.coals.iter().any(|c| c.cover > 0.9 && c.seam > 0.5));
+        let near = |f: &Fire| {
+            let at = 400.0 * 6.5 / CRACKLES as f32;
+            f.sparks.iter().filter(|s| s.age < 0.03 && (s.at.x - at).abs() < 40.0).count()
+        };
+        let before = near(&f);
+        f.starts = vec![0.0; CRACKLES];
+        f.starts[6] = 1.0;
+        f.feed(Some(&steady), true, 0.02, size);
+        assert!(near(&f) >= before + 5, "{before} {}", near(&f));
+        // Its flight is kept behind each.
+        for _ in 0..5 {
+            f.feed(Some(&steady), true, 0.02, size);
+        }
+        assert!(f.sparks.iter().filter(|s| s.age > 0.08).all(|s| s.trail[0].y != s.trail[4].y));
+        // Stopped, the bed goes after the flames.
+        for _ in 0..50 {
+            f.feed(None, true, 0.02, size);
+        }
+        assert!(f.bed > 0.0 && f.bed < 1.0 && f.active());
+        for _ in 0..150 {
+            f.feed(None, true, 0.02, size);
+        }
+        assert!(!f.active());
+        // No room for coals in a low display.
+        assert!(coal_bed(&mut Rng::default(), 200, 36).is_empty());
     }
 
     #[test]
