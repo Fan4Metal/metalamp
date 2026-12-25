@@ -21,7 +21,7 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, vec2};
 use crate::audio::analysis::onset::ONSET_FROM;
 use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
-use super::draw::{Rng, ellipse, glow, ribbon};
+use super::draw::{Rng, ellipse, glow, lerp, ribbon};
 use crate::palette;
 use crate::settings::Visual;
 
@@ -293,10 +293,6 @@ fn glint(mesh: &mut Mesh, p: Pos2, scale: f32, power: f32, tint: Color32, peak: 
     ellipse(mesh, p, vec2(12.0, 10.0) * r, glow(tint, 0.7 * power, dark));
     ellipse(mesh, p, vec2(10.0, 1.6) * r, glow(peak, power, dark));
     ellipse(mesh, p, vec2(3.4, 3.4) * r, peak.gamma_multiply(power.sqrt()));
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
 }
 
 impl Scene for Harp {

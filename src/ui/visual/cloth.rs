@@ -26,7 +26,7 @@ use std::f32::consts::TAU;
 use egui::{Color32, Mesh, Painter, Rect, pos2};
 
 use super::scene::{Beat, Scene, Sound};
-use super::draw::{Rng, glow, level_at, smoothed, spot};
+use super::draw::{Rng, glow, level_at, smoothed, smoothstep, spot};
 use crate::palette;
 use crate::settings::Visual;
 
@@ -478,7 +478,7 @@ impl Silk {
                 .collect(),
             half: [between(lamp), between(other)],
             lamp,
-            lit: smooth(cloth.lit),
+            lit: smoothstep(cloth.lit),
         }
     }
 
@@ -575,11 +575,6 @@ fn unit(v: [f32; 3]) -> [f32; 3] {
 /// towards the viewer (right, up, towards the viewer).
 fn normal(right: f32, near: f32) -> [f32; 3] {
     unit([-right, 1.0, -near])
-}
-
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 impl Scene for Cloth {

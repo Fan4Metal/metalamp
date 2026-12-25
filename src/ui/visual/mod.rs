@@ -9,9 +9,10 @@
 //! (`player_bar::visual_display`).
 
 // What the scenes share: the trait and the sound they hear, the drawing,
-// the notes told apart.
+// the notes told apart, the noises.
 pub mod draw;
 pub mod listener;
+pub mod noise;
 pub mod scene;
 
 // The scenes.

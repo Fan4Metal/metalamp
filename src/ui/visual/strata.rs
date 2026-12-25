@@ -18,7 +18,7 @@ use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
 
-use super::draw::{ellipse, glow, haze, ribbon, smoothed};
+use super::draw::{ellipse, glow, haze, lerp, ribbon, smoothed, smoothstep};
 use super::scene::{Beat, Scene, Sound};
 use crate::palette;
 use crate::settings::Visual;
@@ -348,16 +348,6 @@ impl Strata {
 fn spread(u: f32) -> f32 {
     let t = 1.0 - (u / SPREAD).min(1.0);
     FAN + (1.0 - FAN) * (1.0 - t * t)
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
-/// 0 below 0, 1 above 1, an S between.
-fn smoothstep(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 impl Scene for Strata {

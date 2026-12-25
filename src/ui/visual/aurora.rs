@@ -25,6 +25,7 @@ use std::f32::consts::TAU;
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 
+use super::noise::{crag, noise};
 use super::draw::{Rng, ellipse, glow, level_at, quad, ribbon, smoothed, spot};
 use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
@@ -807,29 +808,6 @@ fn mountain(p: f32) -> f32 {
 /// The forest's height at `p` points across, a share of the display's.
 fn forest(p: f32) -> f32 {
     FOREST * (0.25 + 0.5 * noise(p / 60.0, 41) + 0.45 * crag(p / 2.6, 42))
-}
-
-/// A number in 0..1 of a whole one, always the same.
-fn hashed(i: i32, seed: u32) -> f32 {
-    let mut x = (i as u32).wrapping_mul(0x9e37_79b1) ^ seed.wrapping_mul(0x85eb_ca77);
-    x = (x ^ (x >> 15)).wrapping_mul(0x2c1b_3c6d);
-    x = (x ^ (x >> 12)).wrapping_mul(0x297a_2d39);
-    ((x ^ (x >> 15)) >> 8) as f32 / (1u32 << 24) as f32
-}
-
-/// Smooth noise in 0..1, a bump to a unit of `x`.
-fn noise(x: f32, seed: u32) -> f32 {
-    let i = x.floor();
-    let t = x - i;
-    let (a, b) = (hashed(i as i32, seed), hashed(i as i32 + 1, seed));
-    a + (b - a) * t * t * (3.0 - 2.0 * t)
-}
-
-/// As `noise`, straight between its points: rock.
-fn crag(x: f32, seed: u32) -> f32 {
-    let i = x.floor();
-    let (a, b) = (hashed(i as i32, seed), hashed(i as i32 + 1, seed));
-    a + (b - a) * (x - i)
 }
 
 impl Scene for Aurora {

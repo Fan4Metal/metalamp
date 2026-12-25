@@ -19,8 +19,8 @@ use std::f32::consts::{PI, TAU};
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, vec2};
 
 use super::scene::{Beat, Scene, Sound};
-use super::draw::{Rng, ellipse, glow, level_at, ribbon};
-use super::marble::fbm;
+use super::draw::{Rng, ellipse, glow, level_at, ribbon, smoothstep};
+use super::noise::fbm;
 use crate::palette;
 use crate::settings::Visual;
 
@@ -633,11 +633,6 @@ fn place_of(u: f32, v: f32) -> f32 {
         d = TAU - d;
     }
     d / PI
-}
-
-fn smoothstep(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
 }
 
 /// A small solid diamond at `centre`.

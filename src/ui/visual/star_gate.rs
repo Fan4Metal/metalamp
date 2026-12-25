@@ -19,8 +19,8 @@ use std::f32::consts::{PI, TAU};
 use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use rayon::prelude::*;
 
-use super::draw::level_at;
-use super::marble::fbm;
+use super::draw::{level_at, smoothstep};
+use super::noise::fbm;
 use super::scene::{Beat, Scene, Sound};
 use crate::palette::{self, VisualPalette};
 use crate::settings::Visual;
@@ -391,9 +391,9 @@ impl Stretch {
     fn height(&self, x: f32) -> f32 {
         // Off to the sides a step goes far across: no detail finer than
         // it, else the crests are saws.
-        let fine = 1.0 - smooth((x.abs() / self.depth - 0.6) / 2.4);
+        let fine = 1.0 - smoothstep((x.abs() / self.depth - 0.6) / 2.4);
         let x = x + self.wind;
-        let side = smooth((x.abs() - 0.03) / 0.16);
+        let side = smoothstep((x.abs() - 0.03) / 0.16);
         let level = level_at(&self.levels, (x.abs() * 1.6).min(1.0));
         let coarse = fbm(x * 13.0, self.run * 13.0, 2);
         let noise = if fine > 0.0 {
@@ -463,8 +463,8 @@ impl<'a> Frame<'a> {
             rows: (0.5 * points / ROW).max(5.0),
             columns: (0.5 * points / COLUMN).max(2.5),
             pixel: 2.0 / pixels,
-            open: smooth(gate.acted / OPEN_S),
-            presence: smooth(gate.presence),
+            open: smoothstep(gate.acted / OPEN_S),
+            presence: smoothstep(gate.presence),
             bass: gate.levels[..BANDS / 6].iter().sum::<f32>() / (BANDS / 6) as f32,
             kick: gate.beat.kick(),
             hue: gate.hue,
@@ -546,7 +546,7 @@ impl<'a> Frame<'a> {
             // As far across as along: a line is this much of the depth.
             run: line * (1.0 - LAND_NEAR) / (RATE * LAND_S),
             // Going under as it is passed, else the nearest slope hides all.
-            near: smooth((depth - 0.5 * LAND_FROM) / 0.09),
+            near: smoothstep((depth - 0.5 * LAND_FROM) / 0.09),
         }
     }
 
@@ -601,7 +601,7 @@ impl<'a> Frame<'a> {
             for j in 1..h {
                 let over = column[j - 1].map_or(1.6, |g: Ground| g.depth);
                 if let Some(g) = &mut column[j] {
-                    g.crest = smooth((over / g.depth - 1.12) / 0.5);
+                    g.crest = smoothstep((over / g.depth - 1.12) / 0.5);
                 }
             }
         });
@@ -613,7 +613,7 @@ impl<'a> Frame<'a> {
     fn landscape(&self, p: Vec2, ground: Option<Ground>) -> Light {
         let horizon = HORIZON + p.x * self.lean.y;
         let off = (p.y - horizon).abs();
-        let open = smooth((self.open * 1.3 - off) / 0.25);
+        let open = smoothstep((self.open * 1.3 - off) / 0.25);
         let glow = (-off / (0.14 + 0.2 * self.bass)).exp() * (0.45 + 0.55 * self.bass + 0.4 * self.kick);
         let Some(g) = ground else {
             // The sky: bands closer together towards the horizon.
@@ -632,7 +632,7 @@ impl<'a> Frame<'a> {
         let along = (p.x * g.depth).abs().min(0.62) * 1.6;
         let (level, hue, front) = self.line(age, along);
         // Far off, it goes into the horizon's glow.
-        let far = smooth((g.depth - 0.25) / 0.75);
+        let far = smoothstep((g.depth - 0.25) / 0.75);
         let sweep = 0.6 * front * front;
         if g.height <= 0.0 {
             // The sea: glints lying across it.
@@ -644,7 +644,7 @@ impl<'a> Frame<'a> {
             let round = |x: f64| (1.0 - (2.0 * x as f32 - 1.0).powi(2)).max(0.0);
             let shape = round(down - wave) * round(across - cell);
             let glint = hash(wave as i64, cell as i64);
-            let lit = smooth((glint - 0.72 + 0.35 * level) / 0.15) * shape * (1.0 - far);
+            let lit = smoothstep((glint - 0.72 + 0.35 * level) / 0.15) * shape * (1.0 - far);
             return Light {
                 level: 0.5 + 0.5 * level,
                 place: hue + 0.55,
@@ -707,7 +707,7 @@ impl<'a> Frame<'a> {
                 let net = (TAU * u).cos() * (PI * at * 0.5).cos();
                 let blur = (dense / 11.0).min(1.0);
                 // Wider the louder the band, their rims alone when quiet.
-                let on = smooth((net.abs() - 0.75 + 0.7 * level) / 0.12);
+                let on = smoothstep((net.abs() - 0.75 + 0.7 * level) / 0.12);
                 let rim = 1.0 - ((net.abs() - 0.75 + 0.7 * level) / 0.1).abs().min(1.0);
                 let shape = (0.75 * on + 0.9 * rim) * (0.35 + 0.65 * level.sqrt()) + 0.15 * level;
                 (shape + (0.6 * level - shape) * blur, if net > 0.0 { 0.2 } else { 0.9 })
@@ -717,11 +717,11 @@ impl<'a> Frame<'a> {
         let slit = a * if way == 0 { self.aspect.max(1.0) } else { 1.0 };
         let glow = (-slit / (0.1 + 0.16 * self.bass)).exp() * (0.4 + 0.6 * self.bass + 0.5 * self.kick);
         let core = bell(slit / (0.014 + 0.5 * self.pixel)) * (0.55 + 0.45 * self.bass);
-        let near = 0.5 + 0.5 * smooth(a * 3.0);
+        let near = 0.5 + 0.5 * smoothstep(a * 3.0);
         let body = cut * (0.6 + 0.7 * level) * near * (1.0 + 0.35 * self.kick);
         let sweep = front * front * (0.15 + 0.6 * cut.min(1.0));
         // The act opens from the slit out.
-        let open = smooth((self.open * 1.2 - a) / 0.2);
+        let open = smoothstep((self.open * 1.2 - a) / 0.2);
         Light {
             level: (0.45 + 0.55 * level + 0.3 * glow).min(1.0),
             place: hue + SPREAD * (0.6 * along + 0.4 * tone.min(1.0)),
@@ -747,7 +747,7 @@ impl<'a> Frame<'a> {
         let (level, _, _) = self.line(age + within * long, along);
         // The louder the band, the more of them are lit, and brighter.
         let share = 0.2 + 0.8 * level;
-        let on = smooth((share - lit) / 0.05) * (0.35 + 0.65 * level) * (0.55 + 0.45 * hash(key, 20 + cell as i64));
+        let on = smoothstep((share - lit) / 0.05) * (0.35 + 0.65 * level) * (0.55 + 0.45 * hash(key, 20 + cell as i64));
         // Bright at the head, fading to the tail.
         let head = within * long / (0.7 + dense);
         let tail = (1.0 - within) * long / (0.7 + dense);
@@ -768,23 +768,23 @@ impl<'a> Frame<'a> {
         let shut = self.lids * self.open;
         let edge = if p.x.abs() < length { lid(p.x) * shut } else { lid(p.x) };
         let inside = edge - p.y.abs();
-        let rim = bell(inside / (0.035 + self.pixel)) * smooth((length * 1.1 - p.x.abs()) / 0.4);
+        let rim = bell(inside / (0.035 + self.pixel)) * smoothstep((length * 1.1 - p.x.abs()) / 0.4);
         if inside > 0.0 {
             let r = p.length();
             let pupil = 0.24 + 0.12 * self.bass + 0.06 * self.kick;
-            let shade = smooth(inside / 0.3) * 0.6 + 0.4;
+            let shade = smoothstep(inside / 0.3) * 0.6 + 0.4;
             if r < IRIS {
                 let ring = (r - pupil) / (IRIS - pupil);
                 if ring < 0.0 {
                     // The pupil: the gate's slit mirrored in it.
-                    let glint = bell(p.x / 0.025) * smooth((0.7 * pupil - p.y.abs()) / 0.06);
+                    let glint = bell(p.x / 0.025) * smoothstep((0.7 * pupil - p.y.abs()) / 0.06);
                     let edge = bell(ring / 0.1);
                     return Light {
                         level: 1.0,
                         place: self.hue + 0.5,
                         bright: 0.8 * glint * (0.3 + self.bass) + 0.5 * edge + rim,
                         hot: glint,
-                        black: smooth(-ring / 0.08),
+                        black: smoothstep(-ring / 0.08),
                     };
                 }
                 let angle = p.x.abs().atan2(p.y) / PI;
@@ -795,8 +795,8 @@ impl<'a> Frame<'a> {
                 // Fibres of their own lengths, some from the outer rim.
                 let own = hash(key, 3);
                 let reach = 0.4 + 0.7 * level.max(own * 0.8);
-                let fibre = (1.0 - across * across * 0.8) * smooth((reach - ring) / 0.2 + 0.5);
-                let outer = smooth((1.0 - ring) / 0.12);
+                let fibre = (1.0 - across * across * 0.8) * smoothstep((reach - ring) / 0.2 + 0.5);
+                let outer = smoothstep((1.0 - ring) / 0.12);
                 let collar = bell((ring - 0.28) / 0.1) * 0.35;
                 return Light {
                     level: 0.5 + 0.5 * level,
@@ -815,7 +815,7 @@ impl<'a> Frame<'a> {
             return Light {
                 level: 0.7,
                 place: hue + 0.55,
-                bright: (0.42 + 0.4 * level + 0.15 * vein) * shade * smooth((r - IRIS) / 0.08) + rim,
+                bright: (0.42 + 0.4 * level + 0.15 * vein) * shade * smoothstep((r - IRIS) / 0.08) + rim,
                 hot: 0.0,
                 black: 0.0,
             };
@@ -852,14 +852,14 @@ impl<'a> Frame<'a> {
             let halo = Light {
                 level: 1.0,
                 place: self.hue + 0.1,
-                bright: 0.75 * near * self.presence * smooth(t / 0.1),
+                bright: 0.75 * near * self.presence * smoothstep(t / 0.1),
                 hot: 0.7 * near,
                 black: 0.0,
             };
             // Anti-aliased along the edge.
             return inks.over(under, halo);
         }
-        let solid = smooth(-outside / (1.5 * self.pixel)) * smooth(t / 0.08) * self.presence;
+        let solid = smoothstep(-outside / (1.5 * self.pixel)) * smoothstep(t / 0.08) * self.presence;
         let mut c = under.lerp_to_gamma(inks.black, solid);
         // Stars, spreading as it comes nearer.
         let scale = 26.0 / (1.0 + 1.6 * t * t);
@@ -872,7 +872,7 @@ impl<'a> Frame<'a> {
             );
             let off = (p * scale - cell - at).length() / scale;
             let star = bell(off / (0.012 + 0.5 * self.pixel))
-                * smooth((half - 0.6) / 1.5)
+                * smoothstep((half - 0.6) / 1.5)
                 * hash(i * 7919 + j, 11)
                 * self.presence;
             c = c.lerp_to_gamma(Color32::WHITE, star);
@@ -962,11 +962,6 @@ fn along(hue: f32) -> f32 {
 /// A level over `FROM`, raised to `POWER`.
 fn shaped(level: f32) -> f32 {
     ((level - FROM) / (1.0 - FROM)).clamp(0.0, 1.0).powf(POWER)
-}
-
-fn smooth(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
 }
 
 fn bell(x: f32) -> f32 {

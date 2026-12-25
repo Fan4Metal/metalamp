@@ -22,6 +22,7 @@
 use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use rayon::prelude::*;
 
+use super::noise::fbm;
 use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
 use crate::{palette, settings::Visual};
@@ -607,38 +608,6 @@ fn blur(values: &mut [f32], cols: usize, rows: usize, reach: usize) {
 
 fn bell(x: f32) -> f32 {
     1.0 / (1.0 + x * x)
-}
-
-/// A lattice point's value, -1 to 1.
-fn hash(x: i32, y: i32) -> f32 {
-    let mut h = (x as u32).wrapping_mul(0x27d4_eb2d) ^ (y as u32).wrapping_mul(0x1656_67b1);
-    h = (h ^ (h >> 15)).wrapping_mul(0x85eb_ca6b);
-    h ^= h >> 13;
-    h as f32 * (2.0 / u32::MAX as f32) - 1.0
-}
-
-/// Value noise: the lattice's values blended smoothly.
-fn noise(x: f32, y: f32) -> f32 {
-    let (fx, fy) = (x.floor(), y.floor());
-    let (tx, ty) = (x - fx, y - fy);
-    let (ix, iy) = (fx as i32, fy as i32);
-    let (u, v) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
-    let (a, b) = (hash(ix, iy), hash(ix.wrapping_add(1), iy));
-    let (c, d) = (hash(ix, iy.wrapping_add(1)), hash(ix.wrapping_add(1), iy.wrapping_add(1)));
-    a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v
-}
-
-/// `octaves` of noise, each twice as fine as the last, turned, and half
-/// its weight; about -1 to 1.
-pub(super) fn fbm(mut x: f32, mut y: f32, octaves: usize) -> f32 {
-    let (mut sum, mut weight, mut total) = (0.0, 1.0, 0.0);
-    for _ in 0..octaves {
-        sum += weight * noise(x, y);
-        total += weight;
-        (x, y) = (1.6 * x + 1.2 * y + 17.3, -1.2 * x + 1.6 * y + 3.1);
-        weight *= 0.5;
-    }
-    sum / total
 }
 
 impl Scene for Marble {

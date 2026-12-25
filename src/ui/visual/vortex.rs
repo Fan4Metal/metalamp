@@ -41,7 +41,7 @@ use std::f32::consts::{PI, TAU};
 use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2};
 
 use crate::palette::{self, VisualPalette};
-use super::draw::Rng;
+use super::draw::{Rng, smoothstep};
 use super::scene::{self, Beat};
 
 /// The wave drawn each frame: the last so many seconds heard.
@@ -613,7 +613,7 @@ impl Vortex {
             }
         }
         self.blend = (self.blend + dt / BLEND_S).min(1.0);
-        let t = smooth(self.blend);
+        let t = smoothstep(self.blend);
         let (from, to) = (SCENES[self.from], SCENES[self.scene]);
         let look = from.mix(&to, t);
         self.time += dt;
@@ -1299,12 +1299,6 @@ fn blur(from: &[[f32; 4]], to: &mut [[f32; 4]], n: usize, lines: usize, step: us
     }
 }
 
-/// 0 to 1 eased in and out.
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// The stir at (`px`, `py`) (half heights from the middle) at `t`:
 /// MilkDrop's warp, four sines running across at their own speeds.
 fn stirred(px: f32, py: f32, t: f32) -> (f32, f32) {
@@ -1657,9 +1651,9 @@ mod tests {
         assert_eq!((m.zoom, m.edge, m.half_s), (b.zoom, b.edge, b.half_s));
         let m = a.mix(&b, 0.5);
         assert!((m.zoom - (a.zoom + b.zoom) / 2.0).abs() < 1e-6);
-        assert_eq!(smooth(0.0), 0.0);
-        assert_eq!(smooth(1.0), 1.0);
-        assert!((smooth(0.5) - 0.5).abs() < 1e-6);
+        assert_eq!(smoothstep(0.0), 0.0);
+        assert_eq!(smoothstep(1.0), 1.0);
+        assert!((smoothstep(0.5) - 0.5).abs() < 1e-6);
     }
 
     #[test]

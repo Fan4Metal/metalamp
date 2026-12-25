@@ -81,6 +81,17 @@ impl Rng {
     }
 }
 
+/// From `a` to `b` by `t`, also past either.
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// `t` held within 0..1, leaving 0 and reaching 1 smoothly.
+pub fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// `levels` read at `place` (0: the first, 1: the last), between the two
 /// about it.
 pub fn level_at(levels: &[f32], place: f32) -> f32 {
