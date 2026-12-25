@@ -596,12 +596,13 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xfff8e6],
             by_level: true,
         },
-        // A firework's salts: strontium red, sodium gold, barium green,
-        // copper blue, violet.
+        // A firework's salts, the pinks and blues of them: strontium's rose,
+        // coral, violet, copper's blue, aqua (a rainbow with sodium's gold
+        // and barium's green before).
         Visual::Fireworks => Scheme {
             rows: &[
-                (0.0, &[0x5a0a18, 0x5a3c06, 0x0a4a22, 0x0a2c5a, 0x3a0a5a]),
-                (1.0, &[0xff3b55, 0xffc23a, 0x4dff84, 0x3aa8ff, 0xc464ff]),
+                (0.0, &[0x5a0a18, 0x5a1c10, 0x4a0a4a, 0x260a5a, 0x0a1c5a, 0x063c52]),
+                (1.0, &[0xff3b5f, 0xff7a5a, 0xff4fc8, 0xa45cff, 0x4a86ff, 0x4fe0ff]),
             ],
             peak: &[0xffe2e6, 0xfff2d2, 0xe0ffea, 0xdcefff, 0xf2e0ff],
             by_level: false,

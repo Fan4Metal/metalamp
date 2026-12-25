@@ -7,16 +7,21 @@
 //! shell, or one out of the dark with its trail from the ground when none
 //! is far enough up, and lights the sky (a beat soon after a large one
 //! bursts a waiting rocket small, so the large ones stand out). The shells are
-//! of six kinds (`Shell`): a peony's sphere of stars, a chrysanthemum's
+//! of nine kinds (`Shell`): a peony's sphere of stars, a chrysanthemum's
 //! trailing ones turning to white glitter, a willow's long drooping gold,
-//! a tilted ring, a crackle's stars splitting into flickers, a palm's few
-//! heavy arms; a peony or a chrysanthemum may have a core of a second
-//! colour. The stars are slowed by the air (`drag`), so a shell opens fast
-//! and hangs, and fall; a burst seen from the ground is a sphere's, so
-//! they crowd at its rim. Drawn as tapering trails with a glow and a head,
-//! white-hot at first on a dark theme, the light added to the ground; a
-//! burst leaves a flash and a faint glow of smoke. Paused, they stand;
-//! stopped, the rockets up burst and the last stars go out.
+//! a tilted ring, a sphere with a ring about it, a crackle's stars
+//! splitting into flickers, a crossette's into four, a palm's few heavy
+//! arms dropping embers, white stars that hang and blink; a peony or a
+//! chrysanthemum may have a core of a second colour, and one shell in
+//! three turns another colour on its way. The stars are slowed by the air
+//! (`drag`), so a shell opens fast and hangs, and fall; a burst seen from
+//! the ground is a sphere's, so they crowd at its rim, the far ones
+//! fainter. Drawn as soft round lights with tapering trails, white-hot at
+//! first on a dark theme, the light added to the ground. A burst leaves
+//! smoke (`Puff`) that drifts and is seen by the light of the next ones;
+//! along the bottom stands a town (`town`), dark, its roofs lit by them.
+//! Paused, they stand; stopped, the rockets up burst, the last stars go
+//! out and the smoke thins away.
 
 use std::f32::consts::TAU;
 
@@ -24,7 +29,7 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
-use super::draw::{Rng, glow};
+use super::draw::{Rng, ellipse, glow, quad, ribbon};
 use crate::palette;
 use crate::settings::Visual;
 
@@ -83,10 +88,28 @@ const HOT_S: f32 = 0.12;
 const TWINKLE_HZ: f32 = 24.0;
 /// A chrysanthemum's stars turn to glitter at this share of their life.
 const TURN: f32 = 0.6;
-/// A burst's flash fades in `FLASH_S`, its smoke in `SMOKE_S`, the sky
-/// lit by a beat's in `SKY_S`.
-const FLASH_S: f32 = 0.3;
-const SMOKE_S: f32 = 1.6;
+/// A burst's flash fades in `FLASH_S`, its light on the smoke and the
+/// roofs in `GLARE_S`, the sky lit by a beat's in `SKY_S`.
+const FLASH_S: f32 = 0.22;
+const GLARE_S: f32 = 0.9;
+/// A burst leaves `PUFFS` puffs of smoke (more for a larger one), each
+/// thinning away in `SMOKE_S`, drifting `WIND` heights a second; at most
+/// `MOST_PUFFS`.
+const PUFFS: f32 = 3.0;
+const SMOKE_S: f32 = 3.2;
+const WIND: f32 = 0.2;
+const MOST_PUFFS: usize = 48;
+/// The town along the bottom: none in a display lower than `TOWN_FROM`,
+/// its roofs between these shares of the height, its houses so wide.
+const TOWN_FROM: f32 = 60.0;
+const ROOFS: [f32; 2] = [0.04, 0.15];
+const HOUSES: [f32; 2] = [7.0, 22.0];
+/// A palm's arm drops so many embers a second.
+const SHED: f32 = 40.0;
+/// A crossette's stars split at this share of their life.
+/// The four fly apart at so many heights a second.
+const CROSS_AT: f32 = 0.42;
+const CROSS_SPEED: f32 = 0.95;
 const SKY_S: f32 = 0.25;
 /// A trailing star keeps this many places behind it.
 const TRAIL: usize = 10;
@@ -102,7 +125,7 @@ const REFERENCE_HEIGHT: f32 = 118.0;
 /// The stars this many times their widths: near, not far off (the user
 /// found them far at 1, still small at 1.7 with shells of 0.2–0.8 of the
 /// height and a gravity of 0.9; brought nearer, everything grew alike).
-const NEAR: f32 = 2.5;
+const NEAR: f32 = 2.2;
 
 /// How a shell bursts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +136,12 @@ enum Shell {
     Ring,
     Crackle,
     Palm,
+    /// A peony with a ring of another colour about it.
+    Saturn,
+    /// Few stars with trails, each splitting into four.
+    Crossette,
+    /// White stars that hang and blink.
+    Strobe,
 }
 
 /// How a star is drawn.
@@ -126,6 +155,16 @@ enum Look {
     Ember,
     /// A crackle's flicker, glittering.
     Flicker,
+}
+
+/// What a star does at its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Split {
+    No,
+    /// Into flickers (a crackle's).
+    Flickers,
+    /// Into four stars across (a crossette's).
+    Cross,
 }
 
 #[derive(Clone)]
@@ -148,6 +187,8 @@ struct Spark {
     /// Its place in the colours across, its light (1: full), its width in
     /// points at the reference height.
     place: f32,
+    /// The place it turns to halfway through its life.
+    to: f32,
     light: f32,
     width: f32,
     look: Look,
@@ -155,9 +196,38 @@ struct Spark {
     gold: bool,
     /// Turns to glitter at `TURN` of its life (a chrysanthemum's).
     turns: bool,
-    /// Splits into flickers at its end (a crackle's).
-    splits: bool,
+    splits: Split,
+    /// Drops embers on its way (a palm's).
+    sheds: bool,
     seed: u32,
+}
+
+impl Spark {
+    /// A star at `at` to be made what it is.
+    fn new(at: Pos2, place: f32, seed: u32) -> Spark {
+        Spark {
+            at,
+            speed: Vec2::ZERO,
+            trail: [at; TRAIL],
+            kept: 0,
+            every: 0.03,
+            since: 0.0,
+            age: 0.0,
+            life: 1.0,
+            drag: 2.4,
+            weight: 1.0,
+            place,
+            to: place,
+            light: 1.0,
+            width: 1.3,
+            look: Look::Streak,
+            gold: false,
+            turns: false,
+            splits: Split::No,
+            sheds: false,
+            seed,
+        }
+    }
 }
 
 struct Rocket {
@@ -183,7 +253,7 @@ impl Rocket {
     }
 }
 
-/// A burst's flash and smoke.
+/// A burst's flash.
 struct Flash {
     at: Pos2,
     place: f32,
@@ -194,7 +264,31 @@ struct Flash {
     from_ground: bool,
 }
 
+/// A puff of smoke: a soft round cloud, drifting and spreading.
+struct Puff {
+    at: Pos2,
+    radius: f32,
+    speed: Vec2,
+    age: f32,
+    life: f32,
+}
+
+/// A house of the town: its walls and roof (shares of the display's
+/// width, points above its bottom), the mast on it (0: none), its lit
+/// windows.
+struct House {
+    left: f32,
+    right: f32,
+    tall: f32,
+    /// The roof's ridge above the walls (0: flat).
+    ridge: f32,
+    mast: f32,
+    windows: Vec<(f32, f32)>,
+}
+
 pub struct Fireworks {
+    puffs: Vec<Puff>,
+    town: Vec<House>,
     sparks: Vec<Spark>,
     rockets: Vec<Rocket>,
     flashes: Vec<Flash>,
@@ -227,6 +321,8 @@ impl Default for Fireworks {
 impl Fireworks {
     pub fn new() -> Fireworks {
         Fireworks {
+            puffs: Vec::new(),
+            town: Vec::new(),
             sparks: Vec::new(),
             rockets: Vec::new(),
             flashes: Vec::new(),
@@ -250,11 +346,15 @@ impl Fireworks {
             self.sparks.clear();
             self.rockets.clear();
             self.flashes.clear();
+            self.puffs.clear();
             self.size = Vec2::ZERO;
             return;
         }
         if self.size != size && self.size.x > 0.0 && self.size.y > 0.0 {
             self.rescale(size / self.size);
+        }
+        if self.size != size {
+            self.town = town(size);
         }
         self.size = size;
         if levels.is_some() && !moved {
@@ -286,7 +386,8 @@ impl Fireworks {
                 {
                     let r = self.rockets.swap_remove(i);
                     let shell = self.small_shell(r.place);
-                    self.burst(r.at, r.place, small(strength.max(r.strength)), shell);
+                    let tint = self.tint(r.place);
+                    self.burst(r.at, tint, small(strength.max(r.strength)), shell);
                 }
                 if self.since[g] > LAUNCH_GAP_S && self.rockets.len() < MOST_ROCKETS {
                     self.since[g] = 0.0;
@@ -308,7 +409,14 @@ impl Fireworks {
         for f in &mut self.flashes {
             f.age += dt;
         }
-        self.flashes.retain(|f| f.age < SMOKE_S);
+        self.flashes.retain(|f| f.age < GLARE_S);
+        for p in &mut self.puffs {
+            p.age += dt;
+            p.at += p.speed * dt;
+            p.speed *= (-0.8 * dt).exp();
+            p.speed.x += 0.8 * WIND * size.y * dt;
+        }
+        self.puffs.retain(|p| p.age < p.life);
         self.sky = (self.sky - dt / SKY_S).max(0.0);
         if self.sparks.len() > MOST {
             let over = self.sparks.len() - MOST;
@@ -336,6 +444,11 @@ impl Fireworks {
         for f in &mut self.flashes {
             f.at = at(f.at);
             f.radius *= scale.y;
+        }
+        for p in &mut self.puffs {
+            p.at = at(p.at);
+            p.speed = p.speed * scale;
+            p.radius *= scale.y;
         }
     }
 
@@ -371,7 +484,8 @@ impl Fireworks {
             if let Some(i) = self.highest_up() {
                 let r = self.rockets.swap_remove(i);
                 let shell = self.small_shell(r.place);
-                self.burst(r.at, r.place, small(0.8 * strength), shell);
+                let tint = self.tint(r.place);
+                self.burst(r.at, tint, small(0.8 * strength), shell);
             }
             return;
         }
@@ -381,8 +495,9 @@ impl Fireworks {
         let place = match self.highest_up() {
             Some(i) => {
                 let r = self.rockets.swap_remove(i);
-                self.burst(r.at, r.place, size, shell);
-                r.place
+                let tint = self.tint(r.place);
+                self.burst(r.at, tint, size, shell);
+                tint
             }
             None => {
                 let (w, h) = (self.size.x, self.size.y);
@@ -402,12 +517,20 @@ impl Fireworks {
         {
             let r = self.rockets.swap_remove(i);
             let shell = self.large_shell(strength, treble);
-            self.burst(r.at, r.place, SECOND * size, shell);
+            let tint = self.tint(r.place);
+            self.burst(r.at, tint, SECOND * size, shell);
         }
         if strength >= self.sky {
             self.sky_place = place;
         }
         self.sky = self.sky.max(strength);
+    }
+
+    /// A shell's place in the colours for a rocket's place across: about
+    /// it, often far off (strictly by it, the sky was a rainbow from left
+    /// to right).
+    fn tint(&mut self, place: f32) -> f32 {
+        (place + self.rng.between(-0.3, 0.3)).rem_euclid(1.0)
     }
 
     /// The rocket highest up of those past `RISEN` of their climb.
@@ -460,10 +583,12 @@ impl Fireworks {
         }
         let r = self.rng.unit();
         match r {
-            _ if strength > 0.7 && r < 0.22 => Shell::Willow,
-            _ if r < 0.42 => Shell::Chrysanthemum,
-            _ if r < 0.66 => Shell::Peony,
-            _ if r < 0.84 => Shell::Ring,
+            _ if strength > 0.7 && r < 0.18 => Shell::Willow,
+            _ if r < 0.36 => Shell::Chrysanthemum,
+            _ if r < 0.52 => Shell::Peony,
+            _ if r < 0.68 => Shell::Saturn,
+            _ if r < 0.78 => Shell::Crossette,
+            _ if r < 0.88 => Shell::Ring,
             _ => Shell::Palm,
         }
     }
@@ -477,12 +602,15 @@ impl Fireworks {
             if r < 0.4 { Shell::Ring } else { Shell::Peony }
         } else if place < 0.7 {
             match r {
-                _ if r < 0.45 => Shell::Chrysanthemum,
-                _ if r < 0.8 => Shell::Peony,
+                _ if r < 0.4 => Shell::Chrysanthemum,
+                _ if r < 0.65 => Shell::Peony,
+                _ if r < 0.82 => Shell::Crossette,
                 _ => Shell::Palm,
             }
-        } else if r < 0.7 {
+        } else if r < 0.45 {
             Shell::Crackle
+        } else if r < 0.75 {
+            Shell::Strobe
         } else {
             Shell::Chrysanthemum
         }
@@ -495,30 +623,29 @@ impl Fireworks {
         let count = |base: f32| (base * (0.6 + 0.8 * size)) as usize;
         match shell {
             Shell::Ring => {
-                let n = count(36.0);
                 let tilt = self.rng.between(0.25, 1.0);
-                let turn = self.rng.unit() * TAU;
-                let (sin, cos) = turn.sin_cos();
-                for k in 0..n {
-                    let a = TAU * k as f32 / n as f32;
-                    let v = vec2(a.cos(), a.sin() * tilt);
-                    let v = vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
-                    let v = v * self.rng.between(0.97, 1.0);
-                    self.star(shell, at, v, radius, place);
-                }
+                self.hoop(at, radius, count(40.0), tilt, place);
             }
+            Shell::Saturn => {
+                self.sphere(Shell::Peony, at, radius * 0.6, count(40.0), place);
+                let other = (place + self.rng.between(0.3, 0.6)).fract();
+                let tilt = self.rng.between(0.2, 0.4);
+                self.hoop(at, radius, count(36.0), tilt, other);
+            }
+            Shell::Crossette => self.sphere(shell, at, radius, count(14.0), place),
+            Shell::Strobe => self.sphere(shell, at, radius, count(40.0), place),
             Shell::Palm => {
                 let n = 6 + self.rng.between(0.0, 3.99) as usize;
                 self.sphere(shell, at, radius, n, place);
             }
-            Shell::Willow => self.sphere(shell, at, radius, count(44.0), place),
+            Shell::Willow => self.sphere(shell, at, radius, count(50.0), place),
             Shell::Crackle => self.sphere(shell, at, radius, count(40.0), place),
             Shell::Peony | Shell::Chrysanthemum => {
-                self.sphere(shell, at, radius, count(56.0), place);
+                self.sphere(shell, at, radius, count(66.0), place);
                 if self.rng.unit() < 0.4 {
                     // A core of another colour, further on along the colours.
                     let other = (place + self.rng.between(0.3, 0.6)).fract();
-                    self.sphere(Shell::Peony, at, radius * 0.45, count(18.0), other);
+                    self.sphere(Shell::Peony, at, radius * 0.45, count(20.0), other);
                 }
             }
         }
@@ -530,47 +657,87 @@ impl Fireworks {
             age: 0.0,
             from_ground: false,
         });
+        for _ in 0..(PUFFS * (0.6 + size)) as usize {
+            let a = self.rng.unit() * TAU;
+            let off = vec2(a.cos(), a.sin()) * radius * self.rng.between(0.1, 0.55);
+            self.puffs.push(Puff {
+                at: at + off,
+                radius: radius * self.rng.between(0.3, 0.55),
+                speed: off * 0.6,
+                age: 0.0,
+                life: SMOKE_S * self.rng.between(0.6, 1.0),
+            });
+        }
+        if self.puffs.len() > MOST_PUFFS {
+            let over = self.puffs.len() - MOST_PUFFS;
+            self.puffs.drain(..over);
+        }
         self.recent.rotate_right(1);
         self.recent[0] = at.x / w;
+    }
+
+    /// A ring of `n` stars at `at`, seen at a slant (`tilt`: 1 from its
+    /// front, 0 from its edge).
+    fn hoop(&mut self, at: Pos2, radius: f32, n: usize, tilt: f32, place: f32) {
+        let (sin, cos) = (self.rng.unit() * TAU).sin_cos();
+        for k in 0..n {
+            let a = TAU * k as f32 / n as f32;
+            let v = vec2(a.cos(), a.sin() * tilt);
+            let v = vec2(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+            let v = v * self.rng.between(0.97, 1.0);
+            self.star(Shell::Ring, at, v, radius, place);
+        }
     }
 
     /// `n` stars all round at `at`, as a sphere's seen from the ground:
     /// crowding at the rim.
     fn sphere(&mut self, shell: Shell, at: Pos2, radius: f32, n: usize, place: f32) {
         let turn = self.rng.unit() * TAU;
+        // One shell in three turns another colour on its way.
+        let to = if self.rng.unit() < 0.35 {
+            (place + self.rng.between(0.25, 0.5)).fract()
+        } else {
+            place
+        };
         for k in 0..n {
             let a = turn + TAU * (k as f32 + self.rng.between(-0.3, 0.3)) / n as f32;
             let across = self.rng.between(-1.0, 1.0);
             let reach = (1.0 - across * across).sqrt() * self.rng.between(0.92, 1.0);
             self.star(shell, at, vec2(a.cos(), a.sin()) * reach, radius, place);
+            if let Some(s) = self.sparks.last_mut() {
+                s.to = to;
+                // The far side of the sphere fainter, its stars smaller.
+                s.light *= 0.72 + 0.28 * across;
+                s.width *= 0.88 + 0.18 * across;
+            }
         }
     }
 
     /// A star of `shell` flying `way` (1: to the shell's radius).
     fn star(&mut self, shell: Shell, at: Pos2, way: Vec2, radius: f32, place: f32) {
-        let mut s = Spark {
-            at,
-            speed: Vec2::ZERO,
-            trail: [at; TRAIL],
-            kept: 0,
-            every: 0.03,
-            since: 0.0,
-            age: 0.0,
-            life: 1.0,
-            drag: 2.4,
-            weight: 1.0,
-            place,
-            light: 1.0,
-            width: 1.3,
-            look: Look::Streak,
-            gold: false,
-            turns: false,
-            splits: false,
-            seed: self.rng.next() as u32,
-        };
+        let mut s = Spark::new(at, place, self.rng.next() as u32);
         let mut reach = 1.0;
         match shell {
-            Shell::Peony => s.life = self.rng.between(1.0, 1.45),
+            Shell::Peony | Shell::Saturn => {
+                s.look = Look::Trail;
+                s.every = 0.012;
+                s.life = self.rng.between(1.0, 1.5);
+            }
+            Shell::Crossette => {
+                s.look = Look::Trail;
+                s.every = 0.026;
+                s.life = self.rng.between(1.15, 1.25);
+                s.width = 1.6;
+                s.splits = Split::Cross;
+            }
+            Shell::Strobe => {
+                s.look = Look::Flicker;
+                s.life = self.rng.between(1.4, 2.3);
+                s.drag = 3.0;
+                s.weight = 0.35;
+                s.width = 1.2;
+                s.light = 1.1;
+            }
             Shell::Chrysanthemum => {
                 s.look = Look::Trail;
                 s.every = 0.028;
@@ -590,7 +757,9 @@ impl Fireworks {
                 reach = 0.9;
             }
             Shell::Ring => {
-                s.life = self.rng.between(0.9, 1.3);
+                s.look = Look::Trail;
+                s.every = 0.012;
+                s.life = self.rng.between(0.95, 1.3);
                 s.drag = 2.2;
                 s.width = 1.4;
             }
@@ -598,7 +767,7 @@ impl Fireworks {
                 s.life = self.rng.between(0.45, 0.75);
                 s.drag = 2.8;
                 s.width = 1.1;
-                s.splits = true;
+                s.splits = Split::Flickers;
                 reach = 0.7;
             }
             Shell::Palm => {
@@ -608,6 +777,7 @@ impl Fireworks {
                 s.drag = 1.9;
                 s.weight = 1.2;
                 s.width = 2.1;
+                s.sheds = true;
             }
         }
         // Slowed by its drag, a star goes `speed / drag` at most.
@@ -639,7 +809,8 @@ impl Fireworks {
             if silent && self.rockets[i].speed.y >= 0.0 {
                 let r = self.rockets.swap_remove(i);
                 let shell = self.small_shell(r.place);
-                self.burst(r.at, r.place, small(r.strength), shell);
+                let tint = self.tint(r.place);
+                self.burst(r.at, tint, small(r.strength), shell);
             } else if self.rockets[i].over >= WAIT_S {
                 self.rockets.swap_remove(i);
             } else {
@@ -649,25 +820,42 @@ impl Fireworks {
         for (at, speed, place) in embers {
             let spread = vec2(self.rng.between(-0.08, 0.08), self.rng.between(0.02, 0.12)) * h;
             self.sparks.push(Spark {
-                at: at + vec2(self.rng.between(-0.6, 0.6), 0.0),
                 speed: speed * 0.1 + spread,
-                trail: [at; TRAIL],
-                kept: 0,
-                every: 0.03,
-                since: 0.0,
-                age: 0.0,
-                life: self.rng.between(0.25, 0.5),
+                life: self.rng.between(0.25, 0.6),
                 drag: 3.0,
                 weight: 0.6,
-                place,
                 light: 0.55,
-                width: 0.9,
+                width: 0.8,
                 look: Look::Ember,
                 gold: true,
-                turns: false,
-                splits: false,
-                seed: self.rng.next() as u32,
+                ..Spark::new(
+                    at + vec2(self.rng.between(-0.6, 0.6), 0.0),
+                    place,
+                    self.rng.next() as u32,
+                )
             });
+        }
+        // The embers a palm's arms drop.
+        for i in 0..self.sparks.len() {
+            let s = &self.sparks[i];
+            if !s.sheds || s.age > 0.8 * s.life {
+                continue;
+            }
+            let (at, speed, place, seed) = (s.at, s.speed, s.place, s.seed);
+            if self.rng.unit() < SHED * step {
+                let spread = vec2(self.rng.between(-0.05, 0.05), self.rng.between(-0.03, 0.05)) * h;
+                self.sparks.push(Spark {
+                    speed: speed * 0.25 + spread,
+                    life: self.rng.between(0.3, 0.7),
+                    drag: 2.5,
+                    weight: 0.5,
+                    light: 0.6,
+                    width: 0.7,
+                    look: Look::Ember,
+                    gold: true,
+                    ..Spark::new(at, place, seed ^ self.rng.next() as u32)
+                });
+            }
         }
         for s in &mut self.sparks {
             let was = s.at;
@@ -685,38 +873,46 @@ impl Fireworks {
                 }
             }
         }
-        let split: Vec<(Pos2, f32)> = self
-            .sparks
-            .iter()
-            .filter(|s| s.splits && s.age >= s.life)
-            .map(|s| (s.at, s.place))
-            .collect();
-        self.sparks
-            .retain(|s| s.age < s.life && s.at.y < h + 4.0 && s.at.x > -40.0 && s.at.x < w + 40.0);
-        for (at, place) in split {
-            let n = 2 + (self.rng.unit() * 2.0) as usize;
-            for _ in 0..n {
+        let mut split = Vec::new();
+        self.sparks.retain(|s| {
+            let due = match s.splits {
+                Split::No => 1.0,
+                Split::Flickers => 1.0,
+                Split::Cross => CROSS_AT,
+            };
+            let gone = s.age >= s.life * due;
+            if gone && s.splits != Split::No {
+                split.push((s.at, s.speed, s.to, s.splits));
+            }
+            !gone && s.at.y < h + 4.0 && s.at.x > -40.0 && s.at.x < w + 40.0
+        });
+        for (at, speed, place, how) in split {
+            if how == Split::Cross {
+                let turn = self.rng.unit() * TAU;
+                for k in 0..4 {
+                    let a = turn + TAU * k as f32 / 4.0;
+                    self.sparks.push(Spark {
+                        speed: 0.4 * speed + vec2(a.cos(), a.sin()) * CROSS_SPEED * h,
+                        look: Look::Trail,
+                        every: 0.02,
+                        life: self.rng.between(0.5, 0.75),
+                        drag: 2.8,
+                        ..Spark::new(at, place, self.rng.next() as u32)
+                    });
+                }
+                continue;
+            }
+            for _ in 0..2 + (self.rng.unit() * 3.0) as usize {
                 let a = self.rng.unit() * TAU;
-                let v = vec2(a.cos(), a.sin()) * self.rng.between(0.1, 0.25) * h;
                 self.sparks.push(Spark {
-                    at,
-                    speed: v,
-                    trail: [at; TRAIL],
-                    kept: 0,
-                    every: 0.03,
-                    since: 0.0,
-                    age: 0.0,
-                    life: self.rng.between(0.15, 0.35),
+                    speed: vec2(a.cos(), a.sin()) * self.rng.between(0.1, 0.3) * h,
+                    life: self.rng.between(0.15, 0.4),
                     drag: 3.0,
                     weight: 0.5,
-                    place,
                     light: 1.2,
                     width: 0.9,
                     look: Look::Flicker,
-                    gold: false,
-                    turns: false,
-                    splits: false,
-                    seed: self.rng.next() as u32,
+                    ..Spark::new(at, place, self.rng.next() as u32)
                 });
             }
         }
@@ -727,6 +923,7 @@ impl Fireworks {
         !self.sparks.is_empty()
             || !self.rockets.is_empty()
             || !self.flashes.is_empty()
+            || !self.puffs.is_empty()
             || self.beat.pulse.level > 0.0
     }
 
@@ -744,41 +941,58 @@ impl Fireworks {
             let c = colours.at(0.6, self.sky_place);
             mesh.add_colored_rect(rect, glow(c, 0.09 * self.sky * self.sky * haze, dark));
         }
+        // How far the bursts light a place: their colour's place and light.
+        let h = rect.height();
+        let glare = |p: Pos2, reach: f32| {
+            let (mut place, mut light) = (0.0, 0.0);
+            for f in &self.flashes {
+                let d = (f.at - p).length() / (reach * h);
+                let l = f.strength * (1.0 - f.age / GLARE_S).max(0.0).powi(2) / (1.0 + d * d);
+                place += f.place * l;
+                light += l;
+            }
+            (if light > 0.0 { place / light } else { 0.5 }, light.min(1.0))
+        };
+        // The smoke, seen by the light of the bursts about it.
+        for p in &self.puffs {
+            let t = p.age / p.life;
+            let (place, lit) = glare(p.at, 0.7);
+            let c = colours.at(0.8, place).lerp_to_gamma(Color32::from_gray(150), 0.55);
+            let a = (0.035 + 0.16 * lit) * (1.0 - t) * (p.age / 0.15).min(1.0) * haze;
+            let r = p.radius * (1.0 + 0.7 * t);
+            ellipse(&mut mesh, p.at + offset, vec2(1.25 * r, r), glow(c, a, dark));
+        }
         for f in &self.flashes {
             let at = f.at + offset;
             let c = colours.at(0.8, f.place);
             let flash = (1.0 - f.age / FLASH_S).max(0.0);
-            let smoke = 1.0 - f.age / SMOKE_S;
-            let lit = if dark { hot.lerp_to_gamma(c, 0.5) } else { c };
+            let lit = if dark { hot.lerp_to_gamma(c, 0.6) } else { c };
             if flash > 0.0 {
                 let a = 0.3 * f.strength * flash * flash * haze;
-                disc(&mut mesh, at, f.radius * 1.3, glow(lit, a, dark));
+                ellipse(&mut mesh, at, Vec2::splat(f.radius * 1.4), glow(c, a, dark));
+                // The charge itself: a small hot point, gone at once.
+                let r = f.radius * (0.12 + 0.25 * (1.0 - flash));
+                let a = 0.9 * flash * flash * flash;
+                ellipse(&mut mesh, at, Vec2::splat(r), glow(lit, a, dark));
                 if f.from_ground {
                     let ground = pos2(at.x, rect.bottom());
                     let a = 0.7 * flash;
-                    strip(&mut mesh, &[at, ground], 1.3 * thin, glow(lit, a, dark));
+                    tail(&mut mesh, &[at, ground], 2.2 * thin, |_| glow(lit, a, dark));
                 }
             }
-            let a = 0.07 * f.strength * smoke * smoke * haze;
-            disc(
-                &mut mesh,
-                at,
-                f.radius * (1.1 + 0.25 * f.age),
-                glow(c, a, dark),
-            );
         }
         for r in &self.rockets {
             // Going out past the top of its climb, if nothing burst it.
             let light = 1.0 - r.over / WAIT_S;
             let head = r.at + offset;
-            let tail = head - r.speed * 0.05;
-            let c = colours.peak(r.place);
-            strip(&mut mesh, &[head, tail], 1.6 * thin, glow(c, 0.9 * light, dark));
-            disc(&mut mesh, head, 4.0 * thin, glow(c, 0.35 * light * haze, dark));
-            dot(
+            let end = head - r.speed * 0.09;
+            let c = if dark { GOLD } else { colours.peak(r.place) };
+            tail(&mut mesh, &[head, end], 2.4 * thin, |_| glow(c, 0.7 * light, dark));
+            spot(&mut mesh, head, 4.0 * thin, glow(c, 0.3 * light * haze, dark));
+            spot(
                 &mut mesh,
                 head,
-                1.3 * thin,
+                1.5 * thin,
                 glow(if dark { hot } else { c }, light, dark),
             );
         }
@@ -786,26 +1000,27 @@ impl Fireworks {
         for s in &self.sparks {
             let t = s.age / s.life;
             let mut light = s.light * (1.0 - t * t * t) * (1.0 - t).sqrt();
+            // All in one place at first, they were a white ball.
+            light *= (0.08 + s.age / 0.2).min(1.0);
+            let place = s.place + (s.to - s.place) * ((t - 0.4) / 0.15).clamp(0.0, 1.0);
             let mut colour = if s.gold && dark {
                 // Burning charcoal's gold, tinged with the colour.
-                colours.at(0.9, s.place).lerp_to_gamma(GOLD, 0.6)
+                colours.at(0.9, place).lerp_to_gamma(GOLD, 0.6)
             } else if s.gold {
-                colours.at(0.9, s.place)
+                colours.at(0.9, place)
             } else {
-                colours.at(1.0 - 0.3 * t, s.place)
+                colours.at(1.0 - 0.3 * t, place)
             };
             let glitters = s.look == Look::Flicker || (s.turns && t > TURN);
             if s.turns && t > TURN {
                 let turned = ((t - TURN) / 0.15).min(1.0);
-                colour = colour.lerp_to_gamma(colours.peak(s.place), turned);
+                colour = colour.lerp_to_gamma(colours.peak(place), turned);
             }
             if glitters && !lit(s.seed, s.age) {
                 light *= 0.12;
             }
-            if dark && s.age < HOT_S {
-                colour = hot.lerp_to_gamma(colour, s.age / HOT_S);
-            } else if !dark {
-                colour = colour.lerp_to_gamma(colours.peak(s.place), 0.25);
+            if !dark {
+                colour = colour.lerp_to_gamma(colours.peak(place), 0.25);
             }
             if light <= 0.003 {
                 continue;
@@ -821,35 +1036,128 @@ impl Fireworks {
                 points.push(head - by * (most / by.length().max(most)));
             }
             let width = s.width * thin;
-            strip(
-                &mut mesh,
-                &points,
-                width * 3.5,
-                glow(colour, 0.16 * light, dark),
-            );
-            strip(&mut mesh, &points, width, glow(colour, 0.9 * light, dark));
-            if s.look != Look::Ember {
-                disc(
-                    &mut mesh,
-                    head,
-                    width * 3.0,
-                    glow(colour, 0.22 * light * haze, dark),
-                );
+            // White-hot at the head for a moment, the colour behind it.
+            let heat = if dark { (1.0 - s.age / HOT_S).max(0.0) } else { 0.0 };
+            let first = colour.lerp_to_gamma(hot, 0.35 * heat);
+            tail(&mut mesh, &points, width * 1.5, |i| {
+                glow(if i == 0 { first } else { colour }, 0.75 * light, dark)
+            });
+            if s.look == Look::Ember {
+                spot(&mut mesh, head, width, glow(colour, light, dark));
+                continue;
             }
+            spot(&mut mesh, head, width * 3.2, glow(colour, 0.28 * light * haze, dark));
             let core = if dark {
-                colour.lerp_to_gamma(Color32::WHITE, 0.35)
+                colour.lerp_to_gamma(Color32::WHITE, 0.45 + 0.4 * heat)
             } else {
                 colour
             };
-            dot(
-                &mut mesh,
-                head,
-                width * 0.75,
-                glow(core, light.min(1.0), dark),
-            );
+            spot(&mut mesh, head, width * 1.15, glow(core, light.min(1.0), dark));
         }
+        self.paint_town(&mut mesh, rect, colours, glare);
         painter.add(mesh);
     }
+
+    /// The town before the sky: dark houses, a few windows lit, the roofs
+    /// catching the light of the bursts over them.
+    fn paint_town(
+        &self,
+        mesh: &mut Mesh,
+        rect: Rect,
+        colours: palette::VisualPalette,
+        glare: impl Fn(Pos2, f32) -> (f32, f32),
+    ) {
+        let dark = colours.is_dark();
+        let ground = palette::list_bg();
+        let wall = if dark {
+            ground.lerp_to_gamma(Color32::BLACK, 0.55)
+        } else {
+            ground.lerp_to_gamma(Color32::BLACK, 0.22)
+        };
+        let warm = if dark { GOLD } else { Color32::WHITE };
+        if !self.town.is_empty() {
+            // What stands between the houses, or the sky showed in slits.
+            let low = 0.75 * ROOFS[0] * rect.height();
+            let yard = Rect::from_min_max(pos2(rect.left(), rect.bottom() - low), rect.max);
+            mesh.add_colored_rect(yard, wall);
+        }
+        for house in &self.town {
+            let x = |s: f32| rect.left() + s * rect.width();
+            let (l, r, top) = (x(house.left), x(house.right), rect.bottom() - house.tall);
+            let middle = 0.5 * (l + r);
+            let (place, light) = glare(pos2(middle, top) - rect.min.to_vec2(), 0.9);
+            let lit = colours.at(0.8, place);
+            // The walls lit a little from above, dark at the street.
+            let upper = wall.lerp_to_gamma(lit, 0.2 * light);
+            let corners = [pos2(l, top), pos2(r, top), pos2(r, rect.bottom()), pos2(l, rect.bottom())];
+            quad(mesh, corners, [upper, upper, wall, wall]);
+            let ridge = pos2(middle, top - house.ridge);
+            if house.ridge > 0.0 {
+                let i = mesh.vertices.len() as u32;
+                for p in [corners[0], ridge, corners[1]] {
+                    mesh.colored_vertex(p, upper);
+                }
+                mesh.add_triangle(i, i + 1, i + 2);
+            }
+            if house.mast > 0.0 {
+                let up = ridge - vec2(0.0, house.mast);
+                let side = vec2(0.5, 0.0);
+                quad(mesh, [up - side, up + side, ridge + side, ridge - side], [upper; 4]);
+            }
+            // The roof's edge.
+            let edge = glow(lit, 0.75 * light, dark);
+            let line = [corners[0], ridge, corners[1]];
+            ribbon(mesh, &line, |_| 0.9, |_, _| edge, true);
+            for &(across, up) in &house.windows {
+                let at = pos2(l + across, rect.bottom() - up);
+                let c = glow(warm, if dark { 0.5 } else { 0.8 }, dark);
+                let corners = [at, at + vec2(1.2, 0.0), at + vec2(1.2, 1.6), at + vec2(0.0, 1.6)];
+                quad(mesh, corners, [c; 4]);
+            }
+        }
+    }
+}
+
+/// The houses along the bottom of a display of `size`, the same at every
+/// start; none where they would leave the sky no room.
+fn town(size: Vec2) -> Vec<House> {
+    let mut houses = Vec::new();
+    if size.y < TOWN_FROM {
+        return houses;
+    }
+    let mut rng = Rng::default();
+    let mut x = -rng.between(0.0, HOUSES[0]);
+    while x < size.x {
+        let wide = rng.between(HOUSES[0], HOUSES[1]);
+        // The town grows and dwindles along the horizon.
+        let swell = 0.5 + 0.3 * (x * 0.013).sin() + 0.2 * (x * 0.031 + 1.0).sin();
+        let share = (0.25 + 0.75 * rng.unit()) * swell;
+        let tall = size.y * (ROOFS[0] + (ROOFS[1] - ROOFS[0]) * share);
+        let kind = rng.unit();
+        let mut windows = Vec::new();
+        let mut up = tall - 2.5;
+        while up > 3.0 {
+            let mut across = 2.0;
+            while across < wide - 2.5 {
+                if rng.unit() < 0.2 {
+                    windows.push((across, up));
+                }
+                across += 2.8;
+            }
+            up -= 3.6;
+        }
+        houses.push(House {
+            left: x / size.x,
+            right: (x + wide) / size.x,
+            tall,
+            ridge: if kind < 0.35 { wide * 0.28 } else { 0.0 },
+            mast: if kind > 0.88 { size.y * rng.between(0.03, 0.07) } else { 0.0 },
+            windows,
+        });
+        // Now and then a gap.
+        x += wide + if rng.unit() < 0.2 { rng.between(1.0, 6.0) } else { 0.0 };
+    }
+    houses
 }
 
 /// The size (0–1) of a small shell, a note's or a rocket's, for a
@@ -879,67 +1187,35 @@ fn lit(seed: u32, age: f32) -> bool {
     (x >> 29) >= 3
 }
 
-/// A line through `points` from the head (`points[0]`, `width` wide in
-/// `colour`) narrowing and fading to nothing at the last.
-fn strip(mesh: &mut Mesh, points: &[Pos2], width: f32, colour: Color32) {
-    let n = points.len();
-    if n < 2 {
-        return;
-    }
-    let base = mesh.vertices.len() as u32;
-    for i in 0..n {
-        let way = points[i.saturating_sub(1)] - points[(i + 1).min(n - 1)];
-        let way = if way.length() > 1e-3 {
-            way.normalized()
-        } else {
-            vec2(0.0, -1.0)
-        };
-        let k = 1.0 - i as f32 / (n - 1) as f32;
-        let normal = way.rot90() * (width * 0.5 * (0.3 + 0.7 * k));
-        let c = colour.gamma_multiply(k * k.sqrt());
-        mesh.colored_vertex(points[i] + normal, c);
-        mesh.colored_vertex(points[i] - normal, c);
-    }
-    for i in 0..n as u32 - 1 {
-        let a = base + 2 * i;
-        mesh.add_triangle(a, a + 1, a + 3);
-        mesh.add_triangle(a, a + 3, a + 2);
-    }
+/// A soft line through `points` from the head (`points[0]`, `width` wide)
+/// narrowing and fading to nothing at the last, `colour(i)` along its
+/// middle.
+fn tail(mesh: &mut Mesh, points: &[Pos2], width: f32, colour: impl Fn(usize) -> Color32) {
+    let last = points.len().saturating_sub(1).max(1);
+    let share = |i: usize| 1.0 - i as f32 / last as f32;
+    ribbon(
+        mesh,
+        points,
+        |i| 0.5 * width * (0.3 + 0.7 * share(i)),
+        |i, _| colour(i).gamma_multiply(share(i).powf(1.3)),
+        true,
+    );
 }
 
-/// A soft round light at `centre`, `colour` there fading to nothing at
-/// `radius`.
-fn disc(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
-    const SIDES: u32 = 10;
-    if radius < 0.5 || colour == Color32::TRANSPARENT {
+/// A small round light: an `ellipse` of fewer sides, for the many stars.
+fn spot(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
+    const SIDES: u32 = 8;
+    if colour == Color32::TRANSPARENT {
         return;
     }
+    let radius = radius.max(0.8);
     let base = mesh.vertices.len() as u32;
     mesh.colored_vertex(centre, colour);
     for i in 0..SIDES {
-        let a = TAU * i as f32 / SIDES as f32;
-        mesh.colored_vertex(
-            centre + vec2(a.cos(), a.sin()) * radius,
-            Color32::TRANSPARENT,
-        );
+        let way = Vec2::angled(TAU * i as f32 / SIDES as f32);
+        mesh.colored_vertex(centre + way * radius, Color32::TRANSPARENT);
         mesh.add_triangle(base, base + 1 + i, base + 1 + (i + 1) % SIDES);
     }
-}
-
-/// A small solid diamond at `centre`.
-fn dot(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
-    let radius = radius.max(0.6);
-    let base = mesh.vertices.len() as u32;
-    for v in [
-        vec2(0.0, -1.0),
-        vec2(1.0, 0.0),
-        vec2(0.0, 1.0),
-        vec2(-1.0, 0.0),
-    ] {
-        mesh.colored_vertex(centre + v * radius, colour);
-    }
-    mesh.add_triangle(base, base + 1, base + 2);
-    mesh.add_triangle(base, base + 2, base + 3);
 }
 
 impl Scene for Fireworks {
@@ -1042,7 +1318,7 @@ mod tests {
         assert_eq!(before, f.sparks.iter().map(|s| s.at).collect::<Vec<_>>());
         // Stopped, the rocket up bursts at the top, and all go out.
         let mut burst = false;
-        for _ in 0..200 {
+        for _ in 0..350 {
             f.feed(None, true, 0.02, SIZE);
             burst |= !f.flashes.is_empty();
         }
@@ -1139,6 +1415,68 @@ mod tests {
         assert!(f.sparks.iter().any(|s| s.look == Look::Flicker));
         let flickers = f.sparks.iter().filter(|s| s.look == Look::Flicker);
         assert!(flickers.clone().any(|s| lit(s.seed, s.age)));
+    }
+
+    #[test]
+    fn a_crossettes_stars_split_into_four() {
+        let mut f = settled(0.0);
+        f.burst(pos2(380.0, 40.0), 0.5, 0.5, Shell::Crossette);
+        let stars = f.sparks.len();
+        assert!((8..20).contains(&stars), "{stars}");
+        for _ in 0..35 {
+            f.step(0.02, false);
+        }
+        assert!(f.sparks.iter().all(|s| s.splits == Split::No));
+        assert!(f.sparks.len() >= 3 * stars, "{} of {stars}", f.sparks.len());
+    }
+
+    #[test]
+    fn a_palms_arms_drop_embers() {
+        let mut f = settled(0.0);
+        f.burst(pos2(380.0, 40.0), 0.5, 0.8, Shell::Palm);
+        for _ in 0..25 {
+            f.step(0.02, false);
+        }
+        let embers = f.sparks.iter().filter(|s| s.look == Look::Ember).count();
+        assert!(embers > 20, "{embers}");
+    }
+
+    #[test]
+    fn the_smoke_drifts_and_thins_away() {
+        let mut f = settled(0.0);
+        // Enough of them that where each was flung evens out.
+        for _ in 0..10 {
+            f.burst(pos2(380.0, 40.0), 0.5, 0.8, Shell::Ring);
+        }
+        assert!(f.puffs.len() >= 20);
+        let middle = |f: &Fireworks| {
+            f.puffs.iter().map(|p| p.at.x).sum::<f32>() / f.puffs.len() as f32
+        };
+        let before = middle(&f);
+        for _ in 0..60 {
+            f.feed(None, true, 0.02, SIZE);
+        }
+        assert!(middle(&f) > before + 2.0);
+        for _ in 0..120 {
+            f.feed(None, true, 0.02, SIZE);
+        }
+        assert!(f.puffs.is_empty() && !f.active());
+        for _ in 0..40 {
+            f.burst(pos2(380.0, 40.0), 0.5, 1.0, Shell::Ring);
+        }
+        assert!(f.puffs.len() <= MOST_PUFFS);
+    }
+
+    #[test]
+    fn the_town_stands_all_along_and_leaves_the_sky_room() {
+        let houses = town(SIZE);
+        assert!(houses[0].left <= 0.0 && houses.last().unwrap().right >= 1.0);
+        for pair in houses.windows(2) {
+            assert!(pair[1].left >= pair[0].right - 1e-4);
+        }
+        assert!(houses.iter().all(|h| h.tall <= SIZE.y * ROOFS[1] + 0.01));
+        assert!(houses.iter().any(|h| !h.windows.is_empty()));
+        assert!(town(vec2(164.0, 36.0)).is_empty());
     }
 
     #[test]
