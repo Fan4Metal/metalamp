@@ -509,7 +509,7 @@ impl Staff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::listener::keys;
+    use crate::ui::visual::listener::keys;
 
     #[test]
     fn notes_lie_on_their_lines() {

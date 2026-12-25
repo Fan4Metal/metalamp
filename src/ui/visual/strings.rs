@@ -589,7 +589,7 @@ impl Scene for Strings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::listener::keys;
+    use crate::ui::visual::listener::keys;
 
     fn play(s: &mut Strings, notes: &[(u8, f32)], frames: usize) {
         for _ in 0..frames {

@@ -460,7 +460,7 @@ impl Scene for Piano {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::listener::keys;
+    use crate::ui::visual::listener::keys;
 
     #[test]
     fn a_note_presses_its_key_and_lets_it_go() {

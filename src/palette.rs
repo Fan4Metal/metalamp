@@ -307,7 +307,7 @@ impl SchemeLayout {
             SchemeLayout::Across => [(1.0, 0.0), (1.0, 0.5), (1.0, 1.0)],
             SchemeLayout::Level => [(LEVEL_STOPS[1], 0.5), (LEVEL_STOPS[2], 0.5), (1.0, 0.5)],
             SchemeLayout::Symmetric => [(SYMMETRIC_TOP, 0.0), (SYMMETRIC_TOP, 0.5), (1.0, 0.0)],
-            // The ring's places: note n of 12 at n / 11 (`ui/staff.rs`).
+            // The ring's places: note n of 12 at n / 11 (`ui/visual/staff.rs`).
             SchemeLayout::Ring => [(1.0, 0.0), (1.0, 4.0 / 11.0), (1.0, 8.0 / 11.0)],
         }
     }

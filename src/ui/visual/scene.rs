@@ -238,7 +238,7 @@ pub trait Scene: Any {
 
 /// The scene of `visual`.
 pub fn scene_for(visual: Visual) -> Box<dyn Scene> {
-    use crate::ui::*;
+    use super::*;
     match visual {
         Visual::Aurora => Box::new(aurora::Aurora::new()),
         Visual::Battle => Box::new(battle::Battle::new()),

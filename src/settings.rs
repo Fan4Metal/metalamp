@@ -834,7 +834,7 @@ impl BarLayout {
 /// the variant's name in snake case, `fireworks`) and `Visual::ALL`, in the order
 /// declared. A new one is a line here, where the menu should show it; the
 /// compiler then asks for its name (`Visual::label`), its colours
-/// (`palette::scheme`) and its scene (`ui::scene::scene_for`).
+/// (`palette::scheme`) and its scene (`ui::visual::scene::scene_for`).
 macro_rules! visuals {
     ($($(#[$meta:meta])* $visual:ident,)*) => {
         /// What the display on the right of the player bar shows (`ui::visual`).
