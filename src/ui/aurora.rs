@@ -1,7 +1,7 @@
 //! Aurora: curtains of light in a night sky over a lake. Three of them, one
-//! before the other, each a band that folds and curls back over itself as
-//! seen from below (brighter where it is seen edge on, in the folds), made
-//! of fine upright rays, each of its own length, that drift along it. The
+//! before the other, each a band gathered in soft folds (brighter where it
+//! is seen edge on, in the folds), made of fine upright rays, each of its
+//! own length, that drift along it. The
 //! light rises from the lower edge as high as the analyzer's level at its
 //! place across (the bass on the left): the edge a colour's top with a thin
 //! hem of the last colour under it, the light above going over to colours
@@ -102,10 +102,12 @@ const CURTAINS: [Curtain; 3] = [
 const PITCH: f32 = 2.0;
 /// The folds across the display at least, however narrow it is.
 const FOLDS: f32 = 1.6;
-/// How far a curtain's folds turn back (1: just upright at the steepest).
-const CURL: f32 = 2.6;
+/// How closely a curtain gathers in its folds: with the small ones under 1,
+/// where it would turn back over itself. Turned back, its folds looked like
+/// cups of light standing apart.
+const CURL: f32 = 0.78;
 /// The small folds on the large ones, as `CURL`, and how many to one.
-const SMALL: f32 = 0.25;
+const SMALL: f32 = 0.14;
 const SMALLER: f32 = 2.7;
 /// The light up a ray: the share of its length, the light there, how far
 /// it has gone over to the upper colour.
@@ -325,9 +327,8 @@ impl Aurora {
     }
 
     /// Where curtain `k` runs at `s` along it: its place across and the
-    /// height of its edge (a share of the sky's), folding as time goes, and
-    /// how deep it folds there (0..1).
-    fn run(&self, k: usize, s: f32, w: f32) -> (f32, f32, f32) {
+    /// height of its edge (a share of the sky's), folding as time goes.
+    fn run(&self, k: usize, s: f32, w: f32) -> (f32, f32) {
         let c = &CURTAINS[k];
         let (t, k) = (self.time, k as f32);
         let folds = c.folds(w);
@@ -342,7 +343,7 @@ impl Aurora {
         let wave = 0.05 * (TAU * (s * 1.1 + 0.13 * k) + t * 0.21).sin()
             + 0.03 * (TAU * s * 2.3 - t * 0.33 + k).sin();
         let edge = c.edge + wave + c.depth * deep * fold.cos() + 0.012 * small.cos();
-        (across, edge, deep)
+        (across, edge)
     }
 
     /// The curtain `k`: its rays from the edge up, and the same in the lake
@@ -371,7 +372,7 @@ impl Aurora {
         let mut before = self.run(k, along(-1.0), w).0;
         for i in 0..=columns {
             let s = along(i as f32);
-            let (across, edge, deep) = self.run(k, s, w);
+            let (across, edge) = self.run(k, s, w);
             let step = (across - before).abs() * columns as f32 / whole;
             before = across;
             let u = across.clamp(0.0, 1.0);
@@ -386,11 +387,7 @@ impl Aurora {
             let patch = noise(p / 80.0 + t * 0.25 + kf, 3);
             let ray = 0.35 + 0.9 * (0.55 * fine + 0.45 * broad);
             // Seen edge on, in a fold, the light of more of it adds up.
-            // Where it turns back it fades within a few points: no hard edge
-            // (the fewer, the tighter the fold: that would be a gap).
-            let turn = (step / (CURL * deep - 1.0).clamp(0.05, 0.9)).min(1.0);
-            let turn = turn * turn * (3.0 - 2.0 * turn);
-            let edge_on = (1.6 / (step + 0.3)).powf(0.7).min(1.8) * turn;
+            let edge_on = (1.6 / (step + 0.3)).powf(0.7).min(2.2);
             let bright = (level.powf(0.65) * ray * (0.55 + 0.6 * patch) * (1.0 + FLASH * kick)
                 + 0.5 * surge * ray
                 + 0.7 * shaft * (0.5 + 0.5 * fine))
@@ -971,6 +968,20 @@ mod tests {
             a.starts = vec![1.0; GROUPS];
             a.feed(Some(&levels), true, 0.1);
             assert!(a.shafts.len() <= MOST_SHAFTS);
+        }
+    }
+
+    #[test]
+    fn a_curtain_never_turns_back_over_itself() {
+        let mut a = Aurora::new();
+        for w in [164.0, 760.0, 1400.0] {
+            for i in 0..100 {
+                a.time = i as f32 * 1.3;
+                for k in 0..CURTAINS.len() {
+                    let across = |i: i32| a.run(k, i as f32 / 500.0, w).0;
+                    assert!((0..500).all(|i| across(i + 1) > across(i)), "{w} {k} {}", a.time);
+                }
+            }
         }
     }
 
