@@ -625,13 +625,14 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffe0f2, 0xece6ff, 0xdceeff],
             by_level: false,
         },
-        // A pond at night: deep blue on the bass, aqua, lilac on the treble.
+        // A pond at night: blue on the bass, azure, violet, rose on the
+        // treble.
         Visual::Ripples => Scheme {
             rows: &[
-                (0.0, &[0x0a2a4a, 0x0a3a4a, 0x2a2050]),
-                (1.0, &[0x3aa0ff, 0x4ef0e0, 0xc8a0ff]),
+                (0.0, &[0x0a1c4a, 0x0a2c50, 0x221a55, 0x3a1040]),
+                (1.0, &[0x3a80ff, 0x4cc4ff, 0xa488ff, 0xff78c4]),
             ],
-            peak: &[0xe0f0ff, 0xe0fffb, 0xf2e8ff],
+            peak: &[0xe0ebff, 0xe4f6ff, 0xeee8ff, 0xffe2f2],
             by_level: false,
         },
         // Marbling paints: a deep ultramarine, violet and plum,
