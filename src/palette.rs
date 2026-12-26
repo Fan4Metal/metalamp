@@ -682,8 +682,8 @@ fn scheme(visual: Visual) -> Scheme {
         },
         // An oscilloscope's green phosphor, brighter as it swings.
         Visual::Scope => Scheme {
-            rows: &[(0.0, &[0x14a040]), (1.0, &[0xb4ffcc])],
-            peak: &[0xe8fff0],
+            rows: &[(0.0, &[0x0a7a3c]), (0.55, &[0x2ee87e]), (1.0, &[0xa8ffc8])],
+            peak: &[0xf0fff6],
             by_level: true,
         },
         // An amber phosphor, as a studio's meter.
