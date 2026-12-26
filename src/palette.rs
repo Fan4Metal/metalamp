@@ -659,13 +659,15 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffecd4, 0xfff9df, 0xffecd4],
             by_level: false,
         },
-        // Silk ribbons: crimson for the bass, gold, cyan for the treble.
+        // Satin ribbons: rose for the bass, orchid, violet, blue, azure for
+        // the treble.
         Visual::Ribbons => Scheme {
             rows: &[
-                (0.0, &[0x5a0a2a, 0x5a3a0a, 0x0a3a5a]),
-                (1.0, &[0xff3d6e, 0xffc23d, 0x3de0ff]),
+                (0.0, &[0x3c0a2c, 0x34104a, 0x1e1450, 0x0e1c52, 0x082c4c]),
+                (0.5, &[0xc42a72, 0x9a36c4, 0x6246d2, 0x2f5cd8, 0x1f86c8]),
+                (1.0, &[0xff5fa0, 0xe078ff, 0xa184ff, 0x6a9cff, 0x5cd8ff]),
             ],
-            peak: &[0xffe0e8, 0xfff4d8, 0xe0faff],
+            peak: &[0xffe4f0, 0xfbe6ff, 0xf0eaff, 0xe4eeff, 0xe0f8ff],
             by_level: false,
         },
         // Light in three bands: an electric blue bass, a hot coral middle,

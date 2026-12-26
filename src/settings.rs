@@ -909,7 +909,7 @@ visuals! {
     /// it takes in older settings).
     #[serde(alias = "liquid_metal")]
     Marble,
-    /// Three ribbons of light (the bass, the middle, the treble) winding
+    /// Five satin ribbons (from the bass to the treble) winding
     /// across, turning, swelling with their bands, bent by the beats.
     Ribbons,
     /// The sound's peaks rolling from the right.
