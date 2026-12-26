@@ -45,10 +45,20 @@ fn noise_2d(x: f32, y: f32) -> f32 {
 
 /// `octaves` of noise, each twice as fine as the last, turned, and half
 /// its weight; about -1 to 1.
-pub fn fbm(mut x: f32, mut y: f32, octaves: usize) -> f32 {
+pub fn fbm(x: f32, y: f32, octaves: usize) -> f32 {
+    fbm_seen(x, y, octaves, 0.0)
+}
+
+/// As `fbm`, seen in points `wide` (in the noise's cells): what is too fine
+/// for them fades out, where it would only flicker from point to point.
+pub fn fbm_seen(mut x: f32, mut y: f32, octaves: usize, mut wide: f32) -> f32 {
     let (mut sum, mut weight, mut total) = (0.0, 1.0, 0.0);
     for _ in 0..octaves {
-        sum += weight * noise_2d(x, y);
+        let seen = (1.6 - 2.0 * wide).clamp(0.0, 1.0);
+        if seen > 0.0 {
+            sum += weight * seen * noise_2d(x, y);
+        }
+        wide *= 2.0;
         total += weight;
         (x, y) = (1.6 * x + 1.2 * y + 17.3, -1.2 * x + 1.6 * y + 3.1);
         weight *= 0.5;

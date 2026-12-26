@@ -9,20 +9,24 @@
 //! curl of a slowly changing noise, so nothing is lost or gained), so the
 //! paint moves and stretches as a liquid does rather than changing in
 //! place. Where it would stretch too thin it is drawn back towards where it
-//! lay at rest. The current is slow, a little faster with the level; a note
-//! starting in a band sets a gentle eddy turning at its place (the bass on
-//! the left), which winds the paint round and dies away.
+//! lay at rest. The current runs faster with the level and surges on each
+//! beat; a note starting in a band sets an eddy turning at its place (the
+//! bass on the left), which winds the paint round and dies away. A beat
+//! also lets a drop fall (`Pour`): it opens where it fell, pushing the
+//! paint round it aside, in a colour of its own that the current then
+//! carries off and the bath takes up.
 //!
 //! The colours play over the folds (iridescence): the place across the
 //! colours moves with the tone, so each fold carries bands of colour, and
 //! the bands run on along a phase, slowly, faster with the level, and with
-//! a push on each beat: the colours shimmer with the music while the paint
-//! itself flows slowly on.
+//! a push on each beat. The veins are lit by the band playing at their
+//! place across.
 
 use egui::{Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use rayon::prelude::*;
 
-use super::noise::fbm;
+use super::draw::{Rng, level_at};
+use super::noise::{fbm, fbm_seen};
 use super::scene::{Beat, Scene, Sound};
 use crate::audio::analysis::{Needs, OnsetLayout};
 use crate::{palette, settings::Visual};
@@ -33,8 +37,8 @@ const SCALE: f32 = 0.85;
 /// How far the warps reach, in cells.
 const WARP: f32 = 2.0;
 /// The warps' own time a second: calm, and what the level adds.
-const MORPH: f32 = 0.03;
-const MORPH_LOUD: f32 = 0.01;
+const MORPH: f32 = 0.04;
+const MORPH_LOUD: f32 = 0.05;
 /// The map's nodes a display height, and the nodes it reaches beyond each
 /// edge, out of sight, where the paint flowing in from beyond (at rest)
 /// meets what the map holds.
@@ -44,9 +48,14 @@ const DOWN: usize = ROWS + 1 + 2 * MARGIN;
 /// The current's mean speed (heights a second), calm and loud, the level
 /// followed within `FOLLOW_S`; its eddies `EDDY` a height, changing at
 /// `EDDY_DRIFT` of the noise a second.
-const CALM: f32 = 0.06;
-const LOUD: f32 = 0.09;
-const FOLLOW_S: f32 = 0.8;
+const CALM: f32 = 0.07;
+const LOUD: f32 = 0.17;
+const FOLLOW_S: f32 = 0.6;
+/// A beat makes the current up to `SURGE` times faster still, coming on
+/// within `SURGE_RISE` and spent within `SURGE_S`.
+const SURGE: f32 = 1.6;
+const SURGE_RISE: f32 = 0.05;
+const SURGE_S: f32 = 0.22;
 const EDDY: f32 = 0.7;
 const EDDY_DRIFT: f32 = 0.05;
 /// The whole bath drifts to the right at this share of the current's speed.
@@ -54,7 +63,7 @@ const DRIFT: f32 = 0.3;
 /// The paint stretched beyond `STRETCH` is drawn back to where it lay at
 /// rest at `RELAX` a second for each unit more; all of it at `REST`.
 const STRETCH: f32 = 1.3;
-const RELAX: f32 = 0.8;
+const RELAX: f32 = 1.1;
 const REST: f32 = 0.015;
 /// The rate is spread over `SPREAD` nodes each way, twice; by the edges
 /// the paint is drawn back at up to `SPONGE` a second, out to
@@ -65,14 +74,30 @@ const SPONGE_REACH: usize = 3;
 /// An eddy of a note: its turn at the middle (radians a second), its reach
 /// (heights), how fast it turns up and dies away (seconds); the most at
 /// once, the least start that sets one, and the time between two.
-const SPIN: f32 = 1.1;
+const SPIN: f32 = 2.4;
 const SPIN_REACH: f32 = 0.32;
-const SPIN_RISE: f32 = 0.6;
-const SPIN_FADE: f32 = 2.0;
-const SPIN_LIFE: f32 = 8.0;
-const EDDIES: usize = 6;
+const SPIN_RISE: f32 = 0.2;
+const SPIN_FADE: f32 = 1.1;
+const SPIN_LIFE: f32 = 5.0;
+const EDDIES: usize = 8;
 const NOTE_FROM: f32 = 0.4;
-const NOTE_GAP_S: f32 = 0.35;
+const NOTE_GAP_S: f32 = 0.25;
+/// A drop on a beat: it opens from `POUR_FROM` to at most `POUR_TO`
+/// (heights) within some four `POUR_S`, pushing the paint aside out to
+/// `POUR_REACH`; the time between two, and how long its place is kept
+/// clear of the next.
+const POUR_FROM: f32 = 0.045;
+const POUR_TO: f32 = 0.23;
+const POUR_S: f32 = 0.13;
+const POUR_REACH: f32 = 1.1;
+const POUR_GAP_S: f32 = 0.32;
+const POUR_LIFE: f32 = 2.5;
+/// Its colour: how far it moves the place across the colours (of the 2
+/// there and back) and the field's value, to the pale in deep paint and
+/// to the deep in pale, taken up by the bath within `DYE_S`.
+const DYE: f32 = 0.8;
+const DYE_TONE: f32 = 0.42;
+const DYE_S: f32 = 2.2;
 /// The play of colour over the folds: the place across the colours moves
 /// by `SHIMMER` for each unit of tone, and on by the phase, which runs
 /// `HUE_CALM` a second and `HUE_LOUD` more with the level; a beat pushes it
@@ -85,14 +110,24 @@ const HUE_LOUD: f32 = 0.08;
 const HUE_PUSH: f32 = 0.3;
 const HUE_PUSH_S: f32 = 0.35;
 const HUE_PUSH_MOST: f32 = 0.6;
-/// The tone from the field's value, the vein's level and width there.
+/// The tone from the field's value; the levels of the vein and of a
+/// fainter one, how wide they are there, and at least and at most (in
+/// heights: a vein is neither ragged where the paint is steep nor a blot
+/// where it is flat).
 const TONE: f32 = 1.05;
 const VEIN: f32 = 0.2;
+const FAINT: f32 = -0.16;
 const VEIN_WIDTH: f32 = 0.03;
+const VEIN_LEAST: f32 = 0.0085;
+const VEIN_MOST: f32 = 0.02;
+/// The veins' light follows its band within `LIT_S`, up at once.
+const LIT_S: f32 = 0.25;
 /// How steep the tone stands as a surface for the gloss (heights).
 const RELIEF: f32 = 0.022;
+/// The warps are worked out at `FINE` points a node of the map.
+const FINE: usize = 3;
 /// The picture's most pixels.
-const PIXELS: f32 = 100_000.0;
+const PIXELS: f32 = 140_000.0;
 
 /// An eddy turning at `at` (heights from the top left), `spin` signed.
 struct Eddy {
@@ -117,6 +152,46 @@ impl Eddy {
     }
 }
 
+/// A drop fallen at `at` (heights from the top left), opening to `to`.
+struct Pour {
+    at: Vec2,
+    to: f32,
+    /// Pale (1) or deep (-1).
+    pale: f32,
+    age: f32,
+}
+
+impl Pour {
+    /// How far it has opened (0 to 1) and how fast that goes on a second.
+    fn opened(&self) -> (f32, f32) {
+        let t = self.age / POUR_S;
+        (1.0 - (1.0 + t) * (-t).exp(), t * (-t).exp() / POUR_S)
+    }
+
+    fn radius(&self) -> f32 {
+        POUR_FROM + (self.to - POUR_FROM) * self.opened().0
+    }
+
+    /// The paint within goes out with the edge; that round it makes way,
+    /// less the further off, so that as much paint is left there.
+    fn velocity(&self, p: Vec2) -> Vec2 {
+        let off = p - self.at;
+        let d2 = off.length_sq();
+        if d2 > POUR_REACH * POUR_REACH || self.age > 10.0 * POUR_S {
+            return Vec2::ZERO;
+        }
+        let (radius, edge) = (self.radius(), (self.to - POUR_FROM) * self.opened().1);
+        let far = 1.0 - d2 / (POUR_REACH * POUR_REACH);
+        off * (edge * radius / d2.max(radius * radius) * far)
+    }
+
+    /// The colour it lays at `p` (0 to 1).
+    fn dye(&self, p: Vec2) -> f32 {
+        let radius = self.radius();
+        self.opened().0 * (2.0 * (1.0 - (p - self.at).length_sq() / (radius * radius))).clamp(0.0, 1.0)
+    }
+}
+
 pub struct Marble {
     /// The beat heard and the tempo, and the notes started in each band
     /// (`Analysis::starts`), set before each feed.
@@ -125,6 +200,8 @@ pub struct Marble {
     /// Where the paint at each node came from (heights), `cols` nodes a
     /// row, `DOWN` rows, a node a `1 / ROWS` height apart.
     map: Vec<Vec2>,
+    /// The drops' colour in the bath at each node, -1 (deep) to 1 (pale).
+    dye: Vec<f32>,
     cols: usize,
     /// The warps' time, the eddies' noise's time, the level (0 to 1)
     /// followed, the picture's light.
@@ -135,32 +212,49 @@ pub struct Marble {
     loud: f32,
     light: f32,
     eddies: Vec<Eddy>,
+    pours: Vec<Pour>,
+    /// The beat's surge of the current, and what of it is still to come.
+    surge: f32,
+    coming: f32,
+    /// The veins' light in each band.
+    lit: Vec<f32>,
     /// The play of colour's phase (0 to 2), and the beats' push not spent.
     hue: f32,
     push: f32,
-    /// Seconds since the last eddy.
+    /// Seconds since the last eddy, and the last drop.
     since_note: f32,
+    since_pour: f32,
     seed: u32,
+    /// Where in the noise the bath lies (heights): another picture there.
+    origin: Vec2,
     /// The display's width in heights.
     aspect: f32,
     texture: Option<TextureHandle>,
     drawn: Option<(palette::VisualPalette, Color32, [usize; 2])>,
 }
 
-impl Default for Marble {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 const CELL: f32 = 1.0 / ROWS as f32;
 
 impl Marble {
-    pub fn new() -> Marble {
+    /// A bath of its own each time (`new`'s is always the same).
+    pub fn poured() -> Marble {
+        Marble::seeded(Rng::from_clock().next() as u32)
+    }
+
+    fn seeded(seed: u32) -> Marble {
+        let mut marble = Marble::new();
+        // Xorshift stays at 0 from 0.
+        marble.seed = seed | 1;
+        marble.origin = vec2(marble.random(), marble.random()) * 300.0;
+        marble
+    }
+
+    fn new() -> Marble {
         Marble {
             beat: Beat::new(),
             starts: Vec::new(),
             map: Vec::new(),
+            dye: Vec::new(),
             cols: 0,
             time: 0.0,
             drift: 0.0,
@@ -168,10 +262,16 @@ impl Marble {
             loud: 0.0,
             light: 0.0,
             eddies: Vec::new(),
+            pours: Vec::new(),
+            surge: 0.0,
+            coming: 0.0,
+            lit: vec![0.0; BANDS],
             hue: 0.0,
             push: 0.0,
             since_note: 0.0,
+            since_pour: 0.0,
             seed: 0x9e37_79b9,
+            origin: Vec2::ZERO,
             aspect: 1.0,
             texture: None,
             drawn: None,
@@ -211,6 +311,11 @@ impl Marble {
             .flat_map(|j| (0..cols).map(move |i| (i, j)))
             .map(|(i, j)| if i < self.cols { old[j * self.cols + i] } else { self.rest(Self::node(i, j)) })
             .collect();
+        let old = std::mem::take(&mut self.dye);
+        self.dye = (0..DOWN)
+            .flat_map(|j| (0..cols).map(move |i| (i, j)))
+            .map(|(i, j)| if i < self.cols { old[j * self.cols + i] } else { 0.0 })
+            .collect();
         self.cols = cols;
     }
 
@@ -239,6 +344,12 @@ impl Marble {
         self.push -= spent;
         self.hue = (self.hue + spent + seconds * (HUE_CALM + HUE_LOUD * self.loud)).rem_euclid(2.0);
         self.since_note += seconds;
+        self.since_pour += seconds;
+        let kept = (-seconds / LIT_S).exp();
+        for (k, lit) in self.lit.iter_mut().enumerate() {
+            let level = levels.map_or(0.0, |l| level_at(l, k as f32 / (BANDS - 1) as f32));
+            *lit = (*lit * kept).max(((level - 0.25) / 0.65).clamp(0.0, 1.0));
+        }
         let mut starts = std::mem::take(&mut self.starts);
         match levels.filter(|l| !l.is_empty()) {
             Some(levels) => {
@@ -250,6 +361,8 @@ impl Marble {
                 if let Some(strength) = self.beat.struck() {
                     let strength = if self.beat.downbeat() { 1.0 } else { 0.75 * strength.min(1.0) };
                     self.push = (self.push + HUE_PUSH * strength).min(HUE_PUSH_MOST);
+                    self.coming = strength;
+                    self.pour(strength);
                 }
                 starts.resize(BANDS, 0.0);
                 self.note(&starts);
@@ -257,7 +370,7 @@ impl Marble {
             None => {
                 self.light = (self.light - seconds / 0.45).max(0.0);
                 if !self.active() {
-                    *self = Marble::new();
+                    *self = Marble::seeded(self.seed);
                     return;
                 }
             }
@@ -269,6 +382,29 @@ impl Marble {
         for _ in 0..steps as usize {
             self.advect(seconds / steps);
         }
+    }
+
+    /// A drop falls, clear of those just fallen.
+    fn pour(&mut self, strength: f32) {
+        if self.since_pour < POUR_GAP_S {
+            return;
+        }
+        self.since_pour = 0.0;
+        let mut best = (Vec2::ZERO, -1.0);
+        for _ in 0..5 {
+            let at = vec2((0.06 + 0.88 * self.random()) * self.aspect, 0.2 + 0.6 * self.random());
+            let clear = self.pours.iter().map(|p| (p.at - at).length()).fold(f32::MAX, f32::min);
+            if clear > best.1 {
+                best = (at, clear);
+            }
+        }
+        let [ux, uy, _] = self.taken_from(best.0);
+        self.pours.push(Pour {
+            at: best.0,
+            pale: if fbm(ux, uy, 3) < 0.05 { 1.0 } else { -1.0 },
+            to: POUR_TO * (0.55 + 0.45 * strength),
+            age: 0.0,
+        });
     }
 
     /// The strongest note started sets an eddy turning at its band's
@@ -327,13 +463,14 @@ impl Marble {
         for (k, v) in current.iter_mut().enumerate() {
             let p = Self::node(k % cols, k / cols);
             *v = *v * scale + vec2(DRIFT * speed, 0.0) + self.eddies.iter().fold(Vec2::ZERO, |v, e| v + e.velocity(p));
+            *v = self.pours.iter().fold(*v, |v, d| v + d.velocity(p));
         }
         current
     }
 
     /// The current's mean speed now.
     fn speed(&self) -> f32 {
-        CALM + (LOUD - CALM) * self.loud
+        (CALM + (LOUD - CALM) * self.loud) * (1.0 + SURGE * self.surge)
     }
 
     /// Carries the paint along the current for `dt` (each node takes the
@@ -341,16 +478,29 @@ impl Marble {
     /// draws back what is stretched too thin towards where it would lie
     /// had it only drifted.
     fn advect(&mut self, dt: f32) {
+        let coming = self.coming * (1.0 - (-dt / SURGE_RISE).exp());
+        self.coming -= coming;
+        self.surge = (self.surge * (-dt / SURGE_S).exp() + coming).min(1.0);
+        for pour in &mut self.pours {
+            pour.age += dt;
+        }
+        self.pours.retain(|p| p.age < POUR_LIFE);
         let current = self.current();
-        let next: Vec<Vec2> = (0..self.map.len())
-            .map(|k| {
-                let x = Self::node(k % self.cols, k / self.cols);
-                let mid = x - current[k] * (0.5 * dt);
-                let back = x - self.sample(&current, mid).0 * dt;
-                self.taken(back)
-            })
-            .collect();
-        self.map = next;
+        let fade = (-dt / DYE_S).exp();
+        let next = (0..self.map.len()).map(|k| {
+            let x = Self::node(k % self.cols, k / self.cols);
+            let mid = x - current[k] * (0.5 * dt);
+            let back = x - self.sample(&current, mid).0 * dt;
+            let dye = self.sample(&self.dye, back).0 * fade;
+            // Laid while the drop opens; then the bath has it.
+            let opening = self.pours.iter().filter(|p| p.age < 4.0 * POUR_S);
+            let laid = opening.fold(dye, |dye, p| {
+                let laid = p.dye(x);
+                if laid > (dye * p.pale).max(0.0) { laid * p.pale } else { dye }
+            });
+            (self.taken(back), laid)
+        });
+        (self.map, self.dye) = next.collect();
         self.flowed += DRIFT * self.speed() * dt;
         let (cols, flowed) = (self.cols, self.flowed);
         // Drawn back as fast across a few nodes: a rate changing from one
@@ -452,32 +602,74 @@ impl Marble {
         }
     }
 
-    /// The tone, the place across and the vein of each pixel, row by row,
-    /// the rows shared among the cores.
-    fn fields(&self, size: [usize; 2]) -> Vec<[f32; 3]> {
+    /// The map and the drops' colour at `p` (heights), smooth across the
+    /// nodes (a cubic B-spline: between them straight, the folds had corners).
+    fn smooth(&self, p: Vec2) -> (Vec2, f32) {
+        let g = p / CELL + Vec2::splat(MARGIN as f32);
+        let (i, j) = (g.x.floor().max(1.0) as usize, g.y.floor().max(1.0) as usize);
+        let weights = |t: f32| {
+            let (s, t2, t3) = (1.0 - t, t * t, t * t * t);
+            [s * s * s, 3.0 * t3 - 6.0 * t2 + 4.0, 3.0 * (t + t2 - t3) + 1.0, t3].map(|w| w / 6.0)
+        };
+        let (across, down) = (weights(g.x - i as f32), weights(g.y - j as f32));
+        let (mut from, mut dye) = (Vec2::ZERO, 0.0);
+        for (b, wy) in down.iter().enumerate() {
+            let row = (j + b - 1).min(DOWN - 1) * self.cols;
+            for (a, wx) in across.iter().enumerate() {
+                let k = row + (i + a - 1).min(self.cols - 1);
+                from += self.map[k] * (wx * wy);
+                dye += self.dye[k] * (wx * wy);
+            }
+        }
+        (from, dye)
+    }
+
+    /// Where in the noise the paint at `p` (heights) is, the warps' streak
+    /// there.
+    fn taken_from(&self, p: Vec2) -> [f32; 3] {
+        let from = self.origin + self.smooth(p).0;
+        let warp = self.warp_at(from);
+        [from.x * SCALE + warp[0], from.y * SCALE + warp[1], warp[2]]
+    }
+
+    /// The field's value and the place across the colours of each pixel,
+    /// row by row, the rows shared among the cores.
+    fn fields(&self, size: [usize; 2]) -> Vec<[f32; 2]> {
         let [w, h] = size;
-        let pixel = 1.0 / h as f32;
-        let mut warps = vec![[0.0; 3]; self.map.len()];
-        warps.par_chunks_mut(self.cols).enumerate().for_each(|(j, row)| {
-            for (i, warp) in row.iter_mut().enumerate() {
-                *warp = self.warp_at(self.map[j * self.cols + i]);
+        // Where in the noise the paint is taken from, the place across and
+        // the drops' colour, at points finer than the map's nodes.
+        let step = CELL / FINE as f32;
+        let across = (w as f32 / h as f32 / step).ceil() as usize + 2;
+        let mut points = vec![[0.0f32; 4]; across * (ROWS * FINE + 2)];
+        points.par_chunks_mut(across).enumerate().for_each(|(j, row)| {
+            for (i, point) in row.iter_mut().enumerate() {
+                let p = vec2(i as f32, j as f32) * step;
+                let ([ux, uy, streak], dye) = (self.taken_from(p), self.smooth(p).1);
+                *point = [ux, uy, 1.3 * streak + DYE * dye.abs(), DYE_TONE * dye];
             }
         });
-        let warps: Vec<Warp> = warps.into_iter().map(Warp).collect();
-        let mut fields = vec![[0.0; 3]; w * h];
+        let pixel = 1.0 / (h as f32 * step);
+        let mut fields = vec![[0.0; 2]; w * h];
         fields.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            let v = (y as f32 + 0.5) * pixel;
+            let (j, tv) = (v as usize, v.fract());
+            let (top, bottom) = (&points[j * across..], &points[(j + 1) * across..]);
             for (x, field) in row.iter_mut().enumerate() {
-                let p = vec2(x as f32 + 0.5, y as f32 + 0.5) * pixel;
-                let Warp(warp) = self.sample(&warps, p).0;
-                let u = self.taken(p) * SCALE + vec2(warp[0], warp[1]);
-                let f = fbm(u.x, u.y, 3);
-                let tone = (0.5 + TONE * f).clamp(0.0, 1.0);
+                let u = (x as f32 + 0.5) * pixel;
+                let (i, tu) = (u as usize, u.fract());
+                let [ux, uy, streak, dye]: [f32; 4] = std::array::from_fn(|k| {
+                    let a = top[i][k] + (top[i + 1][k] - top[i][k]) * tu;
+                    let b = bottom[i][k] + (bottom[i + 1][k] - bottom[i][k]) * tu;
+                    a + (b - a) * tv
+                });
+                // How much of the noise a pixel takes in.
+                let far = |a: &[f32; 4], b: &[f32; 4]| (a[0] - b[0]).hypot(a[1] - b[1]);
+                let wide = far(&top[i], &top[i + 1]).max(far(&top[i], &bottom[i])) * pixel;
+                let f = fbm_seen(ux, uy, 3, wide) + dye;
                 // There and back across the colours: bands along the folds,
                 // running on with the phase.
-                let on = (0.5 + 1.3 * warp[2] + SHIMMER * tone + self.hue).rem_euclid(2.0);
-                let place = if on > 1.0 { 2.0 - on } else { on };
-                let vein = bell((f - VEIN) / VEIN_WIDTH);
-                *field = [tone, place, vein];
+                let on = (0.5 + streak + SHIMMER * tone(f) + self.hue).rem_euclid(2.0);
+                *field = [f, if on > 1.0 { 2.0 - on } else { on }];
             }
         });
         fields
@@ -498,23 +690,34 @@ impl Marble {
             let n = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
             l.map(|v| v / n)
         };
-        let steep = RELIEF * h as f32 * 0.5;
+        let steep = RELIEF * TONE * h as f32;
+        let (least, most) = (VEIN_LEAST * h as f32, VEIN_MOST * h as f32);
+        let lit: Vec<f32> = (0..w).map(|x| level_at(&self.lit, x as f32 / (w - 1) as f32)).collect();
         let mut image = ColorImage::filled(size, Color32::BLACK);
         image.pixels.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             let (up, down) = (y.saturating_sub(1) * w, (y + 1).min(h - 1) * w);
             for (x, pixel) in row.iter_mut().enumerate() {
                 let i = y * w + x;
                 let (left, right) = (y * w + x.saturating_sub(1), y * w + (x + 1).min(w - 1));
-                let sx = (fields[right][0] - fields[left][0]) * steep;
-                let sy = (fields[down + x][0] - fields[up + x][0]) * steep;
+                let gx = (fields[right][0] - fields[left][0]) * 0.5;
+                let gy = (fields[down + x][0] - fields[up + x][0]) * 0.5;
+                let (sx, sy) = (gx * steep, gy * steep);
                 let n = 1.0 / (1.0 + sx * sx + sy * sy).sqrt();
                 let normal = [-sx * n, -sy * n, n];
                 let dot = |v: [f32; 3]| normal[0] * v[0] + normal[1] * v[1] + normal[2] * v[2];
                 let shade = 1.0 + 0.45 * (dot(light) - light[2]);
                 let sheen = 0.22 * dot(half).max(0.0).powi(24);
-                let [tone, place, vein] = fields[i];
-                let (base, white) = lut.at(tone, place);
-                let v = (vein * 0.75).min(1.0);
+                let [f, place] = fields[i];
+                let (base, white) = lut.at(tone(f), place);
+                // How far the vein is, in pixels, and as wide as the paint
+                // is flat there (the steeper side counts: on a crest the
+                // vein would break into dashes).
+                let steeper = |a: usize, b: usize| (fields[a][0] - f).abs().max((fields[b][0] - f).abs());
+                let slope = steeper(left, right).hypot(steeper(up + x, down + x)).max(1e-5);
+                let wide = (VEIN_WIDTH / slope).clamp(least, most);
+                let vein = |level: f32| bell((f - level) / (slope * wide));
+                let halo = 0.4 * lit[x] * bell((f - VEIN) / (4.0 * VEIN_WIDTH));
+                let v = ((0.5 + 0.5 * lit[x]) * vein(VEIN)).max(0.3 * vein(FAINT)).max(halo);
                 let channel = |k: usize| {
                     let c = base[k] * shade;
                     (c + (white[k] - c) * v + 255.0 * sheen).clamp(0.0, 255.0) as u8
@@ -526,22 +729,9 @@ impl Marble {
     }
 }
 
-/// A node's warp, blended between nodes as a value.
-#[derive(Clone, Copy)]
-struct Warp([f32; 3]);
-
-impl std::ops::Add for Warp {
-    type Output = Warp;
-    fn add(self, o: Warp) -> Warp {
-        Warp(std::array::from_fn(|k| self.0[k] + o.0[k]))
-    }
-}
-
-impl std::ops::Mul<f32> for Warp {
-    type Output = Warp;
-    fn mul(self, s: f32) -> Warp {
-        Warp(self.0.map(|v| v * s))
-    }
+/// The tone (0 to 1) of the field's value.
+fn tone(f: f32) -> f32 {
+    (0.5 + TONE * f).clamp(0.0, 1.0)
 }
 
 /// The picture's pixels for a display of `size` pixels.
@@ -551,7 +741,9 @@ fn pixels_for(size: Vec2) -> [usize; 2] {
 }
 
 /// The palette's colours at the tones and places, worked out once a
-/// picture: the paint's, and the veins' (the peaks').
+/// picture: the paint's, and the veins' (the peaks'). On a light theme the
+/// paints are pastels up to white, the veins white: the palette's own,
+/// darkened to be read on white, made a muddy bath.
 struct Shades {
     paint: Vec<[f32; 3]>,
     veins: Vec<[f32; 3]>,
@@ -564,11 +756,21 @@ impl Shades {
     fn new(colours: palette::VisualPalette) -> Shades {
         let rgb = |c: Color32| [c.r() as f32, c.g() as f32, c.b() as f32];
         let place = |j: usize| j as f32 / (PLACES - 1) as f32;
+        let dark = colours.is_dark();
+        let paint = |tone: f32, place: f32| {
+            if dark {
+                return rgb(colours.at(tone, place));
+            }
+            let white = 0.12 + 0.8 * tone;
+            rgb(colours.at(0.3 + 0.35 * tone, place)).map(|c| c + (255.0 - c) * white)
+        };
         Shades {
             paint: (0..TONES * PLACES)
-                .map(|k| rgb(colours.at((k / PLACES) as f32 / (TONES - 1) as f32, place(k % PLACES))))
+                .map(|k| paint((k / PLACES) as f32 / (TONES - 1) as f32, place(k % PLACES)))
                 .collect(),
-            veins: (0..PLACES).map(|j| rgb(colours.peak(place(j)))).collect(),
+            veins: (0..PLACES)
+                .map(|j| if dark { rgb(colours.peak(place(j))) } else { [255.0; 3] })
+                .collect(),
         }
     }
 
@@ -682,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn the_paint_flows_slowly_a_little_faster_when_loud_and_never_tears() {
+    fn the_paint_flows_faster_when_loud_and_never_tears() {
         // How far the paint at the nodes has come in two seconds.
         let moved = |level: f32| {
             let mut scene = Marble::new();
@@ -755,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn a_beat_runs_the_colours_along_the_folds_the_paint_flowing_on_as_before() {
+    fn a_beat_runs_the_colours_along_the_folds_and_lets_a_drop_open_in_the_paint() {
         // Two baths alike, a beat in one of them.
         let run = |beat: bool| {
             let mut scene = Driven::new(Marble::new());
@@ -769,7 +971,7 @@ mod tests {
             for _ in 0..25 {
                 scene.feed(Some((&bass(0.3), 0.02)), 0.02, SIZE);
             }
-            (scene.hue - hue, scene)
+            (scene.hue - hue, scene.scene)
         };
         let (quiet, plain) = run(false);
         let (pushed, struck) = run(true);
@@ -780,9 +982,53 @@ mod tests {
         assert!(pushed - quiet > 0.4 * HUE_PUSH, "{pushed} {quiet}");
         let size = [190, 30];
         let (a, b) = (plain.fields(size), struck.fields(size));
-        let mean = |k: usize| a.iter().zip(&b).map(|(a, b)| (a[k] - b[k]).abs()).sum::<f32>() / a.len() as f32;
-        let (tone, place) = (mean(0), mean(1));
-        assert!(tone < 0.01 && place > 0.1, "{tone} {place}");
+        let place = a.iter().zip(&b).map(|(a, b)| (a[1] - b[1]).abs()).sum::<f32>() / a.len() as f32;
+        assert!(place > 0.1, "{place}");
+        // The drop lies where it fell, in its own colour, as wide as it has
+        // opened; the paint far off has none of it.
+        assert!(plain.pours.is_empty() && plain.dye.iter().all(|d| *d == 0.0));
+        let pour = &struck.pours[0];
+        assert!(pour.radius() > 0.9 * pour.to, "{}", pour.radius());
+        let dyed = |r: f32| {
+            let nodes = (0..struck.dye.len()).filter(|k| {
+                let far = (Marble::node(k % struck.cols, k / struck.cols) - pour.at).length() / pour.to;
+                (r..r + 0.5).contains(&far)
+            });
+            let dyes: Vec<f32> = nodes.map(|k| struck.dye[k] * pour.pale).collect();
+            dyes.iter().sum::<f32>() / dyes.len() as f32
+        };
+        assert!(dyed(0.0) > 0.5 && dyed(2.0).abs() < 0.02, "{} {}", dyed(0.0), dyed(2.0));
+        // And the current ran faster for it, for a while.
+        assert!(struck.flowed > 1.1 * plain.flowed && struck.surge < 0.3, "{}", struck.surge);
+    }
+
+    #[test]
+    fn a_drop_makes_as_much_room_as_it_takes() {
+        let mut pour = Pour { at: Vec2::ZERO, to: 0.2, pale: 1.0, age: 0.0 };
+        assert!((pour.radius() - POUR_FROM).abs() < 1e-6 && pour.velocity(vec2(0.1, 0.0)) == Vec2::ZERO);
+        pour.age = POUR_S;
+        // Close round it the paint goes out as fast as the edge does, by the
+        // radius over the distance; far off not at all.
+        let edge = pour.velocity(vec2(pour.radius(), 0.0)).x;
+        let twice = pour.velocity(vec2(2.0 * pour.radius(), 0.0)).x;
+        assert!(edge > 0.1 && (0.4..0.5).contains(&(twice / edge)), "{edge} {twice}");
+        assert_eq!(pour.velocity(vec2(0.0, 1.2)), Vec2::ZERO);
+        pour.age = 6.0 * POUR_S;
+        assert!(pour.radius() > 0.97 * pour.to && pour.velocity(vec2(0.2, 0.0)).x < 0.05);
+    }
+
+    #[test]
+    fn the_veins_are_lit_by_their_band_and_go_out_after_it() {
+        let mut scene = Marble::new();
+        let mut levels = vec![0.2; BANDS];
+        levels[12] = 0.9;
+        scene.feed(Some((&levels, 0.02)), 0.02, SIZE);
+        assert!(scene.lit[12] > 0.95 && scene.lit[4] == 0.0);
+        levels[12] = 0.2;
+        for _ in 0..50 {
+            scene.feed(Some((&levels, 0.02)), 0.02, SIZE);
+        }
+        assert!(scene.lit[12] < 0.05, "{}", scene.lit[12]);
     }
 
     #[test]
@@ -845,6 +1091,20 @@ mod tests {
                 assert!(added.abs() < 1e-4, "{frame} {added}");
             }
         }
+    }
+
+    #[test]
+    fn each_bath_is_another_picture() {
+        let size = [60, 20];
+        let picture = |seed: u32| {
+            let mut scene = Marble::seeded(seed);
+            scene.fit(3.0);
+            scene.fields(size)
+        };
+        let (a, b) = (picture(1), picture(2));
+        let apart = a.iter().zip(&b).map(|(a, b)| (a[0] - b[0]).abs()).sum::<f32>() / a.len() as f32;
+        assert!(apart > 0.05, "{apart}");
+        assert_eq!(a, picture(1));
     }
 
     #[test]
