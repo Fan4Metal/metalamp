@@ -686,10 +686,14 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xf0fff6],
             by_level: true,
         },
-        // An amber phosphor, as a studio's meter.
+        // The left channel azure, the right rose, what is of both violet.
         Visual::Goniometer => Scheme {
-            rows: &[(0.0, &[0x5a2e00]), (1.0, &[0xffc860])],
-            peak: &[0xfff0c8],
+            rows: &[
+                (0.0, &[0x0a4a86, 0x4a2a9a, 0x86205e]),
+                (0.55, &[0x2a9cff, 0x9a6cff, 0xff4f9a]),
+                (1.0, &[0x8ad8ff, 0xd0b8ff, 0xffa0cc]),
+            ],
+            peak: &[0xe6f6ff, 0xf6f0ff, 0xffe8f2],
             by_level: false,
         },
         // A colour wheel round the twelve notes.

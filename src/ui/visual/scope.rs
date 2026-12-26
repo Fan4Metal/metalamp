@@ -449,7 +449,7 @@ impl Steps {
 }
 
 /// The mean over two cells each way, across, then down.
-fn blur(values: &mut [f32], across: usize, down: usize) {
+pub(super) fn blur(values: &mut [f32], across: usize, down: usize) {
     const REACH: usize = 2;
     let mut line = Vec::with_capacity(across.max(down));
     let mut run = |from: usize, step: usize, n: usize, values: &mut [f32]| {
@@ -470,13 +470,13 @@ fn blur(values: &mut [f32], across: usize, down: usize) {
 }
 
 /// The beam's colours by its light, at places across.
-struct Shades(Vec<[Color32; SHADES]>);
+pub(super) struct Shades(Vec<[Color32; SHADES]>);
 
-const SHADES: usize = 256;
+pub(super) const SHADES: usize = 256;
 const PLACES: usize = 33;
 
 impl Shades {
-    fn new(colours: palette::VisualPalette) -> Shades {
+    pub(super) fn new(colours: palette::VisualPalette) -> Shades {
         let dark = colours.is_dark();
         let row = |place: f32| {
             std::array::from_fn(|k| {
@@ -490,7 +490,7 @@ impl Shades {
         Shades((0..PLACES).map(|i| row(i as f32 / (PLACES - 1) as f32)).collect())
     }
 
-    fn row(&self, place: f32) -> &[Color32; SHADES] {
+    pub(super) fn row(&self, place: f32) -> &[Color32; SHADES] {
         &self.0[(place.clamp(0.0, 1.0) * (PLACES - 1) as f32 + 0.5) as usize]
     }
 }
