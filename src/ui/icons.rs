@@ -157,6 +157,8 @@ pub enum Icon {
     Notes,
     /// Three columns of a chart on a base line: the library's statistics.
     Chart,
+    /// A smooth line over two axes: a graph shown or hidden.
+    Curve,
 }
 
 impl Icon {
@@ -235,6 +237,7 @@ impl Icon {
         Icon::Playlists,
         Icon::Notes,
         Icon::Chart,
+        Icon::Curve,
     ];
 }
 
@@ -386,6 +389,22 @@ pub fn paint(painter: &Painter, icon: Icon, c: Pos2, size: f32, color: Color32, 
                 painter.rect_filled(rect(x, 4.6 - h, 2.8, h), top, color);
             }
             painter.line_segment([p(-6.8, 5.9), p(6.8, 5.9)], line);
+        }
+        Icon::Curve => {
+            round_line(
+                painter,
+                rounded(
+                    &[p(-6.2, -5.8), p(-6.2, 5.6), p(6.4, 5.6)],
+                    &[0.0, 1.2 * k, 0.0],
+                ),
+                line,
+            );
+            // A hump, a dip and up again.
+            let wave = (0..=24).map(|i| {
+                let t = i as f32 / 24.0;
+                p(-3.2 + 9.2 * t, -0.9 - 1.2 * t - 2.9 * (t * 1.5 * PI + 0.35).sin())
+            });
+            round_line(painter, wave.collect(), line);
         }
         Icon::Info => {
             painter.circle_stroke(c, 6.0 * k, line);

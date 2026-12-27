@@ -212,6 +212,17 @@ fn shots() -> Vec<Shot> {
         shot("start").with(|s| s.library_folders.clear()),
         shot("menu_sort").click(400.0, 195.0, Primary),
         shot("small").sized(900.0, 560.0),
+        shot("eq_no_curve")
+            .with(|s| {
+                s.eq_curve = false;
+                *s.dsp.limiter_mut() = true;
+            })
+            .open(|a, c| {
+                let now = c.input(|i| i.time);
+                a.eq_window.held.feed(0.7, now);
+                a.eq_window
+                    .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));
+            }),
         shot("eq_off")
             .with(|s| {
                 s.dsp.enhancer = false;

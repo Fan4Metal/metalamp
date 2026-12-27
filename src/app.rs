@@ -3060,6 +3060,7 @@ impl eframe::App for App {
         );
         self.eq_window.enhancer_open = self.settings.eq_enhancer_open;
         self.eq_window.bands_open = self.settings.eq_bands_open;
+        self.eq_window.curve = self.settings.eq_curve;
         // Taken while the window is closed too: not an old peak as it opens.
         let limited = self.player.take_limited();
         self.eq_window.held.feed(limited, ctx.input(|i| i.time));
@@ -3070,8 +3071,8 @@ impl eframe::App for App {
             .feed(&self.player.enhancer_gains(), eq, ctx.input(|i| i.time));
         if self.eq_window.open
             && (self.player.status == crate::player::Status::Playing
-                && (dsp.limiter_enabled() || dsp.enhancer)
-                || self.eq_window.gains.moving())
+                && (dsp.limiter_enabled() || dsp.enhancer && self.settings.eq_curve)
+                || self.settings.eq_curve && self.eq_window.gains.moving())
         {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
@@ -3094,10 +3095,13 @@ impl eframe::App for App {
         if self.settings.dsp != before.0 {
             self.player.set_dsp(&self.settings.dsp);
         }
-        let folded = (self.eq_window.enhancer_open, self.eq_window.bands_open)
-            != (self.settings.eq_enhancer_open, self.settings.eq_bands_open);
+        let window = &self.eq_window;
+        let settings = &self.settings;
+        let folded = (window.enhancer_open, window.bands_open, window.curve)
+            != (settings.eq_enhancer_open, settings.eq_bands_open, settings.eq_curve);
         self.settings.eq_enhancer_open = self.eq_window.enhancer_open;
         self.settings.eq_bands_open = self.eq_window.bands_open;
+        self.settings.eq_curve = self.eq_window.curve;
         if folded
             || (
                 &self.settings.dsp,

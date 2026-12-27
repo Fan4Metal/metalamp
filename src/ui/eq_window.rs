@@ -1,6 +1,6 @@
 //! The sound tuning window, opened by the player bar's button under it:
 //! on top the curve of what the equalizer and the enhancer do to the sound
-//! now (`gain_curve.rs`), then the same equalizer as the settings window's Sound page (the switch,
+//! now (`gain_curve.rs`; a button beside the title hides it), then the same equalizer as the settings window's Sound page (the switch,
 //! the presets, one's own presets, the sliders) and under it the
 //! enhancer (its switch, presets and controls), each a section whose sliders fold away (kept in the settings), on a card of its own,
 //! the limiter's state beside the cross (a click switches it) and what
@@ -13,6 +13,7 @@
 //! settings are (`super::OwnWindow`).
 
 use crate::ui::font;
+use crate::ui::icons::Icon;
 use egui::{Align, Layout, Pos2, Rect, RichText, pos2, vec2};
 
 use crate::audio::dsp::DspSettings;
@@ -27,8 +28,10 @@ const MARGIN: i8 = 16;
 /// Kept from the window's edges and from the button.
 const GAP: f32 = 6.0;
 /// The window's height until it has been laid out once: with both sections
-/// folded, and what the equalizer's sliders and the enhancer's controls add.
-const HEIGHT: f32 = 275.0;
+/// folded and no curve, and what the curve, the equalizer's sliders and the
+/// enhancer's controls add.
+const HEIGHT: f32 = 153.0;
+const CURVE_HEIGHT: f32 = 122.0;
 const BANDS_HEIGHT: f32 = 210.0;
 const CONTROLS_HEIGHT: f32 = 200.0;
 
@@ -58,6 +61,8 @@ pub struct EqWindow {
     /// The equalizer's sliders unfolded: the setting `eq_bands_open`, as
     /// `enhancer_open`.
     pub bands_open: bool,
+    /// The curve shown: the setting `eq_curve`, as `enhancer_open`.
+    pub curve: bool,
     /// What the limiter takes off, fed by the app before `show`.
     pub held: Held,
     /// What the equalizer and the enhancer do, fed as `held`.
@@ -246,6 +251,7 @@ impl EqWindow {
         // chosen); once out, it stays out until closed.
         if self.height <= 0.0 {
             self.height = HEIGHT
+                + if self.curve { CURVE_HEIGHT } else { 0.0 }
                 + if self.bands_open { BANDS_HEIGHT } else { 0.0 }
                 + if self.enhancer_open { CONTROLS_HEIGHT } else { 0.0 };
         }
@@ -330,6 +336,17 @@ impl EqWindow {
             );
             ui.add_space(8.0);
             compare_button(ui, dsp, &mut self.compare);
+            let tip = if self.curve {
+                tr!("Hide the graph", "Скрыть график")
+            } else {
+                tr!(
+                    "Show the graph of what the equalizer and the enhancer do to the sound",
+                    "Показать график: что эквалайзер и улучшение делают со звуком"
+                )
+            };
+            if super::icon_button(ui, Icon::Curve, self.curve, tip).clicked() {
+                self.curve = !self.curve;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close |= super::close_cross(ui);
                 ui.add_space(10.0);
@@ -340,9 +357,11 @@ impl EqWindow {
             });
         });
         ui.add_space(8.0);
-        let heard = (dsp.eq || dsp.enhancer) && !self.compare;
-        super::gain_curve::show(ui, &self.gains, heard);
-        ui.add_space(10.0);
+        if self.curve {
+            let heard = (dsp.eq || dsp.enhancer) && !self.compare;
+            super::gain_curve::show(ui, &self.gains, heard);
+            ui.add_space(10.0);
+        }
         crate::ui::settings::equalizer(
             ui,
             dsp,

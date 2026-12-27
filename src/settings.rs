@@ -160,6 +160,8 @@ pub struct Settings {
     /// sound tuning window.
     pub eq_bands_open: bool,
     pub eq_enhancer_open: bool,
+    /// The live curve over them shown there (`ui/gain_curve.rs`).
+    pub eq_curve: bool,
     /// The crossfade between tracks, in seconds (0: none), and whether
     /// between the tracks of one folder too (else albums play gapless).
     pub crossfade: u8,
@@ -1053,6 +1055,7 @@ impl Default for Settings {
             enhancer_presets: Vec::new(),
             eq_bands_open: true,
             eq_enhancer_open: true,
+            eq_curve: true,
             crossfade: 0,
             crossfade_in_albums: false,
             crossfade_manual: 0.0,

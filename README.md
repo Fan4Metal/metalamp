@@ -215,7 +215,7 @@ The window has two layouts (the settings window, Appearance, **Window**): with t
 <summary>The player bar</summary>
 
 - **The player**: the time played in large digits (a click switches it to the time left, and back), the cover (a click opens the file info), the title, the artist and album, the bit rate, sample rate and channels (a double click on these lines opens the file info too); the seek bar with the length at its end; Previous, Play/Pause, Stop and Next; shuffle, repeat (off, the playlist, the track), the equalizer and the volume with a mute button.
-- **The equalizer's button** is lit while the equalizer or the enhancer is on and opens them in a window of its own under the button (the same equalizer and enhancer as in the settings window; over them, a moving curve of how many decibels the two together add or take at each frequency at the moment, the pointer over it reading the values; beside its cross, the limiter state, which a click switches), which the cross, `Esc` or the button close.
+- **The equalizer's button** is lit while the equalizer or the enhancer is on and opens them in a window of its own under the button (the same equalizer and enhancer as in the settings window; over them, a moving curve of how many decibels the two together add or take at each frequency at the moment, the pointer over it reading the values, a button beside the title hiding it; beside its cross, the limiter state, which a click switches), which the cross, `Esc` or the button close.
 - **The compact bar**: the settings window offers a bar of one row instead: the buttons, the cover and the names, shuffle, repeat, the equalizer and the volume, with the seek bar and the times under them.
 
 </details>
