@@ -674,6 +674,11 @@ impl Player {
         self.engine.releaser()
     }
 
+    /// The limiter's least gain since the last call, for its indicator.
+    pub fn take_limited(&self) -> f32 {
+        self.engine.take_limited()
+    }
+
     pub fn set_volume(&mut self, volume: u8) {
         self.volume = volume.min(100);
         if self.volume > 0 {

@@ -173,8 +173,11 @@ fn shots() -> Vec<Shot> {
                 s.eq_bands_open = true;
                 s.dsp.eq = true;
                 s.dsp.bands = crate::audio::dsp::eq::PRESETS[3].bands;
+                *s.dsp.limiter_mut() = true;
             })
-            .open(|a, _| {
+            .open(|a, c| {
+                let now = c.input(|i| i.time);
+                a.eq_window.held.feed(0.7, now);
                 a.eq_window
                     .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));
             }),

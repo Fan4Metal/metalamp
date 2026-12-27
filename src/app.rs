@@ -3047,6 +3047,15 @@ impl eframe::App for App {
         );
         self.eq_window.enhancer_open = self.settings.eq_enhancer_open;
         self.eq_window.bands_open = self.settings.eq_bands_open;
+        // Taken while the window is closed too: not an old peak as it opens.
+        let limited = self.player.take_limited();
+        self.eq_window.held.feed(limited, ctx.input(|i| i.time));
+        if self.eq_window.open
+            && self.settings.dsp.limiter_enabled()
+            && self.player.status == crate::player::Status::Playing
+        {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
         self.eq_window.show(
             &ctx,
             &mut self.settings.dsp,

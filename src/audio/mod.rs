@@ -287,6 +287,9 @@ pub struct Shared {
     /// The gain applied to the samples, as `f32` bits.
     gain: AtomicU32,
     quit: AtomicBool,
+    /// The least gain of the limiter since the interface took it, as
+    /// `f32` bits (`Engine::take_limited`).
+    limited: AtomicU32,
     /// The samples heard, for the spectrum analyzer.
     pub vis: Mutex<vis::Tap>,
     /// The least the device held while playing (ms; `u64::MAX` none
@@ -307,6 +310,7 @@ impl Engine {
         let (etx, events) = channel();
         let shared = Arc::new(Shared::default());
         shared.gain.store(1.0f32.to_bits(), Relaxed);
+        shared.limited.store(1.0f32.to_bits(), Relaxed);
         shared.least_held_ms.store(u64::MAX, Relaxed);
         let worker = Arc::clone(&shared);
         let back = tx.clone();
@@ -330,6 +334,11 @@ impl Engine {
 
     pub fn poll(&self) -> Vec<Event> {
         self.events.try_iter().collect()
+    }
+
+    /// The limiter's least gain since the last call (1: it held nothing).
+    pub fn take_limited(&self) -> f32 {
+        f32::from_bits(self.shared.limited.swap(1.0f32.to_bits(), Relaxed))
     }
 
     pub fn position_ms(&self) -> u64 {
@@ -1720,6 +1729,10 @@ impl Player<'_> {
             chain.process(&mut block[at * channels..end * channels], gain);
             at = end;
         }
+        // The bits of gains, never negative, are ordered as the gains
+        // are.
+        let limited = chain.take_limited();
+        self.shared.limited.fetch_min(limited.to_bits(), Relaxed);
     }
 
     /// `open` crossfaded into over `fade_ms` from the sound heard, when it

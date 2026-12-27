@@ -210,6 +210,12 @@ impl Chain {
         }
     }
 
+    /// The least gain of the limiter since the last call, for its
+    /// indicator (1: it held nothing).
+    pub fn take_limited(&mut self) -> f32 {
+        self.limiter.take_least()
+    }
+
     /// The next sound begins within a track, not at its start: the
     /// enhancer settles on it (`Enhancer::start_within`).
     pub fn start_within(&mut self) {
@@ -308,6 +314,30 @@ mod tests {
         assert!((biquad::gain_to_db(track_gain(-30.0, 0.5, true)) - 8.02).abs() < 0.05);
         // Without the limiter, up to full scale: +6.
         assert!((biquad::gain_to_db(track_gain(-30.0, 0.5, false)) - 6.02).abs() < 0.05);
+    }
+
+    #[test]
+    fn the_limiter_tells_what_it_held() {
+        let s = DspSettings {
+            eq: true,
+            preamp: 6.0,
+            ..Default::default()
+        };
+        let mut chain = Chain::new(48000, 2, &s);
+        let mut tone = |amp: f32| {
+            let mut block: Vec<f32> = (0..48000)
+                .flat_map(|i| [amp * (i as f32 * 0.05).sin(); 2])
+                .collect();
+            chain.process(&mut block, 1.0);
+            biquad::gain_to_db(chain.take_limited())
+        };
+        assert_eq!(tone(0.1), 0.0);
+        // Full scale raised by 6 dB, held under -1 dBFS.
+        let held = tone(1.0);
+        assert!((-7.6..-6.9).contains(&held), "{held}");
+        // Told once: a quiet second later only its recovery is left.
+        tone(0.1);
+        assert!(tone(0.1) > -0.01);
     }
 
     #[test]

@@ -112,6 +112,8 @@ pub struct Limiter {
     rate: u32,
     fast: bool,
     detector: TruePeak,
+    /// The least gain since `take_least`.
+    least: f64,
 }
 impl Limiter {
     pub fn new(rate: u32, channels: usize, ceiling: f32) -> Self {
@@ -139,7 +141,12 @@ impl Limiter {
             rate,
             fast: false,
             detector: TruePeak::new(channels),
+            least: 1.0,
         }
+    }
+    /// The least gain applied since the last call (1: nothing held).
+    pub(crate) fn take_least(&mut self) -> f32 {
+        std::mem::replace(&mut self.least, 1.0) as f32
     }
     /// Recovery within `FAST_RELEASE` (true) or the adaptive one (false);
     /// the gain and the delay are kept.
@@ -222,6 +229,7 @@ impl Limiter {
                     .gain
                     .min(f64::from((self.ceiling / out_peak.max(1e-12)).min(1.0)));
             }
+            self.least = self.least.min(self.gain);
             for (x, d) in frame.iter_mut().zip(slot) {
                 let out = *d * self.gain as f32;
                 *d = *x;

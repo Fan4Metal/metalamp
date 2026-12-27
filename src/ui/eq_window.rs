@@ -3,7 +3,8 @@
 //! the presets, one's own presets, the sliders) and under it the
 //! enhancer (its switch, presets and controls), each a section whose
 //! sliders fold away (kept in the settings), on a card of its own,
-//! the limiter's state beside the cross (a click switches it).
+//! the limiter's state beside the cross (a click switches it) and what
+//! it takes off now.
 //! Not modal: the player and its keys go on. The cross, Esc or the bar's
 //! button close it; it can be dragged by its free space. When the
 //! program's window cannot hold it under the button (the player and
@@ -13,7 +14,7 @@
 use egui::{Align, Layout, Pos2, Rect, RichText, pos2, vec2};
 
 use crate::audio::dsp::DspSettings;
-use crate::palette;
+use crate::{format, palette};
 use crate::settings::{EnhancerPreset, EqPreset};
 
 /// The width of the content in points (the settings page's card is about
@@ -53,6 +54,75 @@ pub struct EqWindow {
     /// The equalizer's sliders unfolded: the setting `eq_bands_open`, as
     /// `enhancer_open`.
     pub bands_open: bool,
+    /// What the limiter takes off, fed by the app before `show`.
+    pub held: Held,
+}
+
+/// The indicator's full bar, in dB.
+const HELD_FULL: f32 = 6.0;
+/// How long its number stands, in seconds, and how fast its bar falls
+/// back, in dB a second.
+const HELD_S: f64 = 1.0;
+const HELD_FALL: f32 = 12.0;
+
+/// What the limiter takes off, for its indicator: a bar up at once and
+/// falling back, and a number that can be read, the most of a second.
+#[derive(Default)]
+pub struct Held {
+    /// The bar, in dB, and when it was fed last.
+    bar: f32,
+    fed: f64,
+    /// The number, since when it stands, and the most seen since.
+    number: f32,
+    since: f64,
+    most: f32,
+}
+
+impl Held {
+    /// The limiter's least `gain` since the last call, at `now` (seconds).
+    pub fn feed(&mut self, gain: f32, now: f64) {
+        let db = (-crate::audio::dsp::biquad::gain_to_db(gain.max(1e-4))).max(0.0);
+        let fallen = (now - self.fed).max(0.0) as f32 * HELD_FALL;
+        self.bar = (self.bar - fallen).max(db);
+        self.fed = now;
+        self.most = self.most.max(db);
+        if self.most > self.number || now - self.since >= HELD_S {
+            self.number = self.most;
+            self.since = now;
+            self.most = 0.0;
+        }
+    }
+}
+
+/// The indicator, from the right to the left: the bar and the number at
+/// its left, which is not there while nothing is held.
+fn held_bar(ui: &mut egui::Ui, held: &Held) {
+    let (rect, response) = ui.allocate_exact_size(vec2(96.0, 18.0), egui::Sense::hover());
+    let bar = Rect::from_min_max(
+        pos2(rect.right() - 44.0, rect.center().y - 2.0),
+        pos2(rect.right(), rect.center().y + 2.0),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(bar, 2.0, palette::line());
+    let full = (held.bar / HELD_FULL).min(1.0);
+    if full > 0.0 {
+        let to = pos2(bar.left() + full * bar.width(), bar.bottom());
+        painter.rect_filled(Rect::from_min_max(bar.min, to), 2.0, palette::accent());
+    }
+    if held.number >= 0.05 {
+        let number = format::decimal(&format!("\u{2212}{:.1}", held.number));
+        painter.text(
+            pos2(bar.left() - 6.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            tr!(format!("{number} dB"), format!("{number} дБ")),
+            egui::FontId::proportional(11.0),
+            palette::text_weak(),
+        );
+    }
+    response.on_hover_text(tr!(
+        "What the limiter takes off the peaks; the number is the most of the last second",
+        "Сколько лимитер снимает с пиков; число — наибольшее за последнюю секунду"
+    ));
 }
 
 /// The limiter's state, "Limiter: on" (the state in the accent) or "off",
@@ -223,6 +293,9 @@ impl EqWindow {
                 close |= super::close_cross(ui);
                 ui.add_space(10.0);
                 limiter_state(ui, dsp);
+                if dsp.limiter_enabled() {
+                    held_bar(ui, &self.held);
+                }
             });
         });
         ui.add_space(6.0);
