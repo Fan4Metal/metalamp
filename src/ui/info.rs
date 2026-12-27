@@ -2665,27 +2665,29 @@ fn lyrics_all(ui: &mut Ui, form: &Form, acts: &mut Vec<Act>) {
         }
     });
     if let Some(lrclib) = lrclib {
-        ui.horizontal(|ui| {
-            if busy {
-                ui.spinner();
-            }
-            ui.label(RichText::new(lrclib.summary()).color(palette::text_weak()));
-            let missing = lrclib
-                .found
-                .iter()
-                .any(|f| matches!(f, Found::None | Found::Failed(_)));
-            if !busy
-                && missing
-                && ask_again_button(
-                    ui,
-                    tr!(
-                        "Ask LRCLIB again for the files it had no lyrics for or did not answer",
-                        "Запросить заново в LRCLIB тексты файлов, для которых их не нашлось или LRCLIB не ответил"
-                    ),
-                )
-            {
-                acts.push(Act::Lrclib { again: true });
-            }
+        panel(ui, |ui| {
+            ui.horizontal(|ui| {
+                if busy {
+                    ui.spinner();
+                }
+                ui.label(RichText::new(lrclib.summary()).color(palette::text_weak()));
+                let missing = lrclib
+                    .found
+                    .iter()
+                    .any(|f| matches!(f, Found::None | Found::Failed(_)));
+                if !busy
+                    && missing
+                    && ask_again_button(
+                        ui,
+                        tr!(
+                            "Ask LRCLIB again for the files it had no lyrics for or did not answer",
+                            "Запросить заново в LRCLIB тексты файлов, для которых их не нашлось или LRCLIB не ответил"
+                        ),
+                    )
+                {
+                    acts.push(Act::Lrclib { again: true });
+                }
+            });
         });
     }
 }
@@ -3394,11 +3396,11 @@ fn body_one(
 
     // No "Main" heading: the tab is named so.
     let mut form = form;
-    match form.as_mut() {
+    panel(ui, |ui| match form.as_mut() {
         Some(f) => main_lines(ui, width, pad, &mut Mode::Edit(f), genres),
         // Editing, until the fields are read: as shown.
         None => main_lines(ui, width, pad, &mut Mode::Read(d), genres),
-    }
+    });
 
     // Editing, "Add a field" stays (disabled while there is nothing to
     // add): gone for the frames the next file was read, the window
@@ -3418,23 +3420,27 @@ fn body_one(
             f.focus_other = Some(key);
             ui.ctx().request_repaint();
         }
-        for o in &more {
-            let n = field_name(o.key());
-            match (o, &mut form) {
-                (Other::Edited(key, i), Some(f)) => line(ui, width, &n, pad, |ui| {
-                    let focus = f.focus_other == Some(*key);
-                    if focus {
-                        f.focus_other = None;
+        if !more.is_empty() {
+            panel(ui, |ui| {
+                for o in &more {
+                    let n = field_name(o.key());
+                    match (o, &mut form) {
+                        (Other::Edited(key, i), Some(f)) => line(ui, width, &n, pad, |ui| {
+                            let focus = f.focus_other == Some(*key);
+                            if focus {
+                                f.focus_other = None;
+                            }
+                            if let Some((_, field)) = f.other.get_mut(*i) {
+                                text_field(ui, field, false, true, None, focus, None);
+                            }
+                        }),
+                        (Other::Shown(_, text), _) => line(ui, width, &n, pad, |ui| {
+                            boxed(ui, text, "", Some(1), None);
+                        }),
+                        (Other::Edited(..), None) => {}
                     }
-                    if let Some((_, field)) = f.other.get_mut(*i) {
-                        text_field(ui, field, false, true, None, focus, None);
-                    }
-                }),
-                (Other::Shown(_, text), _) => line(ui, width, &n, pad, |ui| {
-                    boxed(ui, text, "", Some(1), None);
-                }),
-                (Other::Edited(..), None) => {}
-            }
+                }
+            });
         }
     }
 
@@ -3449,7 +3455,7 @@ fn body_one(
             crate::win::show_in_folder(&d.path);
         }
     });
-    file_section(ui, width, &file);
+    panel(ui, |ui| file_section(ui, width, &file));
 }
 
 /// One file's tags, not editing, in panels of fields, each a name with its
@@ -3552,19 +3558,22 @@ fn track_and_disc(track: &str, disc: &str) -> String {
 fn other_cells(ui: &Ui, d: &Details, names: f32) -> Vec<Cell> {
     let names = names.max(names_width(ui, other_tags(d).map(|(k, _)| field_name(k))));
     let room = half_width(ui.available_width() - 2.0 * PANEL_PAD) - names - NAME_GAP;
-    let font = egui::TextStyle::Body.resolve(ui.style());
     other_tags(d)
-        .map(|(k, v)| {
-            let galley = ui
-                .painter()
-                .layout_no_wrap(v.to_owned(), font.clone(), palette::text());
-            Cell {
-                name: field_name(k),
-                value: v.to_owned(),
-                wide: v.contains('\n') || galley.size().x > room,
-            }
+        .map(|(k, v)| Cell {
+            name: field_name(k),
+            value: v.to_owned(),
+            wide: too_long(ui, v, room),
         })
         .collect()
+}
+
+/// A value of more than one line in `room` points.
+fn too_long(ui: &Ui, value: &str, room: f32) -> bool {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), font, palette::text());
+    value.contains('\n') || galley.size().x > room
 }
 
 /// The tag's other fields it has, but not the lyrics (a tab) nor
@@ -3595,6 +3604,9 @@ const NAME_GAP: f32 = 12.0;
 const ROW_GAP: f32 = 7.0;
 /// A panel's margin inside, in points.
 const PANEL_PAD: f32 = 14.0;
+/// The margin of the track list's panel: with a line's own it is
+/// `PANEL_PAD`.
+const LIST_PAD: f32 = PANEL_PAD - 8.0;
 
 /// Half a line of `width`, less the gap.
 fn half_width(width: f32) -> f32 {
@@ -3666,25 +3678,23 @@ fn field_cell(ui: &mut Ui, width: f32, names: f32, c: &Cell) {
 
 /// A rounded panel a shade lighter than the window, the whole width.
 fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    padded_panel(ui, PANEL_PAD, add);
+}
+
+fn padded_panel(ui: &mut Ui, pad: f32, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(palette::card_bg())
         .corner_radius(8.0)
-        .inner_margin(egui::Margin::same(PANEL_PAD as i8))
+        .inner_margin(egui::Margin::same(pad as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui);
         });
 }
 
-/// A panel's heading: small capitals in the weak colour.
+/// A panel's heading, over it, as the settings' sections have theirs.
 fn heading(ui: &mut Ui, title: &str) {
-    ui.label(
-        RichText::new(title.to_uppercase())
-            .size(11.0)
-            .strong()
-            .color(palette::text_weak()),
-    );
-    ui.add_space(4.0);
+    section(ui, title, |_| {});
 }
 
 /// A field of the section "Additional": in a text field (its place in
@@ -3717,14 +3727,16 @@ fn body_all(
     ui.spacing_mut().item_spacing.y = 6.0;
     let others = form.other.iter().map(|(k, _)| field_name(*k));
     let width = names_width(ui, main_names().chain(others));
-    section(ui, tr!("Main", "Основное"), |_| {});
+    heading(ui, tr!("Main", "Основное"));
     // Until the files are read, empty boxes of the same size.
-    if editing && form.state != State::Reading {
-        main_lines(ui, width, EDIT_PAD, &mut Mode::Edit(form), genres);
-    } else {
-        main_lines(ui, width, EDIT_PAD, &mut Mode::All(form), genres);
-        errors(ui, &form.errors);
-    }
+    panel(ui, |ui| {
+        if editing && form.state != State::Reading {
+            main_lines(ui, width, EDIT_PAD, &mut Mode::Edit(form), genres);
+        } else {
+            main_lines(ui, width, EDIT_PAD, &mut Mode::All(form), genres);
+            errors(ui, &form.errors);
+        }
+    });
     if form.state != State::Reading {
         other_lines_all(ui, form, width, editing);
     }
@@ -3732,53 +3744,55 @@ fn body_all(
         lyrics_all(ui, form, acts);
     }
     ui.add_space(14.0);
-    section(ui, tr!("Files", "Файлы"), |_| {});
+    heading(ui, tr!("Files", "Файлы"));
     let found = form.lrclib.as_ref().filter(|l| !l.one).map(|l| &l.found);
     let held = if editing { form.held(true) } else { None };
-    for (i, path) in paths.iter().enumerate() {
-        let text = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        // What LRCLIB gave the file, after its name.
-        let mut job = egui::text::LayoutJob::default();
-        let font = egui::FontId::proportional(14.0);
-        job.append(&text, 0.0, egui::TextFormat::simple(font.clone(), palette::text()));
-        let state = found.and_then(|f| f.get(i));
-        if let Some(word) = state.and_then(Found::word) {
-            let colour = match state {
-                Some(Found::Lyrics(_)) => palette::accent(),
-                Some(Found::Failed(_)) => palette::error(),
-                _ => palette::text_weak(),
-            };
-            job.append(
-                &format!("  ·  {word}"),
-                0.0,
-                egui::TextFormat::simple(egui::FontId::proportional(12.0), colour),
-            );
+    panel(ui, |ui| {
+        for (i, path) in paths.iter().enumerate() {
+            let text = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            // What LRCLIB gave the file, after its name.
+            let mut job = egui::text::LayoutJob::default();
+            let font = egui::FontId::proportional(14.0);
+            job.append(&text, 0.0, egui::TextFormat::simple(font.clone(), palette::text()));
+            let state = found.and_then(|f| f.get(i));
+            if let Some(word) = state.and_then(Found::word) {
+                let colour = match state {
+                    Some(Found::Lyrics(_)) => palette::accent(),
+                    Some(Found::Failed(_)) => palette::error(),
+                    _ => palette::text_weak(),
+                };
+                job.append(
+                    &format!("  ·  {word}"),
+                    0.0,
+                    egui::TextFormat::simple(egui::FontId::proportional(12.0), colour),
+                );
+            }
+            let mut tip = path.display().to_string();
+            if let Some(Found::Failed(e)) = state {
+                tip = format!("{tip}\n{e}");
+            }
+            // Going to the file is not offered while it cannot be done.
+            if let Some(why) = held {
+                ui.add(egui::Label::new(job).truncate())
+                    .on_hover_text(format!("{tip}\n\n{why}"));
+                continue;
+            }
+            let resp = ui
+                .add(
+                    egui::Label::new(job)
+                        .truncate()
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tip);
+            if resp.clicked() {
+                acts.push(Act::Go(Some(i)));
+            }
         }
-        let mut tip = path.display().to_string();
-        if let Some(Found::Failed(e)) = state {
-            tip = format!("{tip}\n{e}");
-        }
-        // Going to the file is not offered while it cannot be done.
-        if let Some(why) = held {
-            ui.add(egui::Label::new(job).truncate())
-                .on_hover_text(format!("{tip}\n\n{why}"));
-            continue;
-        }
-        let resp = ui
-            .add(
-                egui::Label::new(job)
-                    .truncate()
-                    .sense(egui::Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tip);
-        if resp.clicked() {
-            acts.push(Act::Go(Some(i)));
-        }
-    }
+    });
 }
 
 /// What the track list of all the files shows: the files, their lines
@@ -3796,11 +3810,12 @@ struct TrackList<'a> {
 /// files differ in are named under them, not shown as "(different)").
 fn body_album(ui: &mut Ui, form: &Form, list: &TrackList, acts: &mut Vec<Act>) {
     ui.add_space(18.0);
-    section(ui, tr!("Tracks", "Треки"), |_| {});
-    track_list(ui, list, acts);
-    ui.add_space(18.0);
-    section(ui, tr!("Shared tags", "Общие теги"), |_| {});
-    shared_tags(ui, form);
+    heading(ui, tr!("Tracks", "Треки"));
+    // The lines' own ground under the pointer reaches past their texts.
+    padded_panel(ui, LIST_PAD, |ui| track_list(ui, list, acts));
+    ui.add_space(14.0);
+    heading(ui, tr!("Shared tags", "Общие теги"));
+    panel(ui, |ui| shared_tags(ui, form));
 }
 
 /// The height of a line of the track list, in points.
@@ -3983,7 +3998,7 @@ fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
     let fill = if hovered {
         palette::hover()
     } else {
-        palette::panel_bg()
+        palette::card_bg()
     };
     if hovered {
         let colour = if play.hovered() {
@@ -4142,28 +4157,33 @@ fn shared_tags(ui: &mut Ui, form: &Form) {
         return;
     }
     let shared = |f: &Field| !f.mixed && !f.shown.trim().is_empty();
-    let mut lines: Vec<(String, &str)> = album_keys()
-        .filter_map(|k| {
-            let f = form.main.get(k as usize).filter(|f| shared(f))?;
-            Some((main_name(k), f.shown.as_str()))
-        })
+    let main = album_keys().filter_map(|k| {
+        let f = form.main.get(k as usize).filter(|f| shared(f))?;
+        Some((main_name(k), f.shown.as_str()))
+    });
+    let other = form.other.iter().filter(|(_, f)| shared(f));
+    let lines: Vec<(String, &str)> = main
+        .chain(other.map(|(k, f)| (field_name(*k), f.shown.as_str())))
         .collect();
-    lines.extend(
-        form.other
-            .iter()
-            .filter(|(_, f)| shared(f))
-            .map(|(k, f)| (field_name(*k), f.shown.as_str())),
-    );
     let differ: Vec<String> = album_keys()
         .filter(|&k| form.main.get(k as usize).is_some_and(|f| f.mixed))
         .map(|k| main_name(k).to_lowercase())
         .collect();
-    ui.spacing_mut().item_spacing.y = 6.0;
-    let width = names_width(ui, lines.iter().map(|(n, _)| n.clone()));
-    for (name, value) in &lines {
-        line(ui, width, name, 0.0, |ui| copied_value(ui, value));
-    }
-    if lines.is_empty() {
+    // Two a line, as one file's.
+    let names = names_width(ui, lines.iter().map(|(n, _)| n.clone()));
+    let room = half_width(ui.available_width()) - names - NAME_GAP;
+    let cells: Vec<Cell> = lines
+        .into_iter()
+        .map(|(name, value)| Cell {
+            wide: too_long(ui, value, room),
+            value: value.to_owned(),
+            name,
+        })
+        .collect();
+    let rows = paired(&cells);
+    let columns = columns(ui, &rows);
+    cells_grid(ui, &rows, columns);
+    if cells.is_empty() {
         ui.weak(tr!("The files share no tags", "Общих тегов у файлов нет"));
     }
     if !differ.is_empty() {
@@ -4288,21 +4308,26 @@ fn other_lines_all(ui: &mut Ui, form: &mut Form, width: f32, editing: bool) {
     let Form {
         other, focus_other, ..
     } = form;
-    for (key, field) in other.iter_mut() {
-        line(ui, width, &field_name(*key), EDIT_PAD, |ui| {
-            if editing {
-                let focus = *focus_other == Some(*key);
-                if focus {
-                    *focus_other = None;
-                }
-                text_field(ui, field, false, true, None, focus, None);
-            } else if field.mixed {
-                boxed(ui, "", tr!("(different)", "(разные)"), Some(1), None);
-            } else {
-                boxed(ui, &field.shown, "", Some(1), None);
-            }
-        });
+    if other.is_empty() {
+        return;
     }
+    panel(ui, |ui| {
+        for (key, field) in other.iter_mut() {
+            line(ui, width, &field_name(*key), EDIT_PAD, |ui| {
+                if editing {
+                    let focus = *focus_other == Some(*key);
+                    if focus {
+                        *focus_other = None;
+                    }
+                    text_field(ui, field, false, true, None, focus, None);
+                } else if field.mixed {
+                    boxed(ui, "", tr!("(different)", "(разные)"), Some(1), None);
+                } else {
+                    boxed(ui, &field.shown, "", Some(1), None);
+                }
+            });
+        }
+    });
 }
 
 /// The names of the main fields, in `MAIN`'s order.
@@ -4643,8 +4668,8 @@ fn genre_menu(ui: &mut Ui, f: &mut Field, library: &[String]) {
                         }
                         first = false;
                         ui.label(
-                            RichText::new(heading.to_uppercase())
-                                .size(10.5)
+                            RichText::new(heading)
+                                .size(12.0)
                                 .strong()
                                 .color(palette::text_weak()),
                         );
@@ -4798,8 +4823,8 @@ fn add_field_button(ui: &mut Ui, addable: &[(edit::Group, ItemKey)]) -> Option<I
                             ui.separator();
                         }
                         ui.label(
-                            RichText::new(group.label().to_uppercase())
-                                .size(10.5)
+                            RichText::new(group.label())
+                                .size(12.0)
                                 .strong()
                                 .color(palette::text_weak()),
                         );
@@ -5157,25 +5182,13 @@ fn copied_value(ui: &mut Ui, text: &str) {
     }
 }
 
-/// A section's heading: small capitals, `right` (a note or a button) at
-/// the right end, a line under them.
+/// A panel's heading with `right` (a note or a button) at the right end.
 fn section(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(title.to_uppercase())
-                .size(11.0)
-                .strong()
-                .color(palette::text_weak()),
-        );
+        ui.label(RichText::new(title).size(13.0).color(palette::text_bright()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
-    let r = ui.available_rect_before_wrap();
-    ui.painter().hline(
-        r.left()..=r.right(),
-        r.top() + 4.0,
-        egui::Stroke::new(1.0, palette::line()),
-    );
-    ui.add_space(12.0);
+    ui.add_space(2.0);
 }
 
 /// The lyrics' lines that are not empty.
