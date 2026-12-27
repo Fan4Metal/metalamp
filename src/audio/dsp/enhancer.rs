@@ -281,6 +281,16 @@ struct Stage {
     gain: [f32; K],
 }
 
+impl Stage {
+    /// The gain (dB) detector `k`'s level asks for.
+    fn target(&self, k: usize) -> f32 {
+        let level = 10. * self.env[k].max(1e-12).log10();
+        (self.offset[k] - self.slope[k] * level)
+            .max(self.floor[k])
+            .min(self.most[k])
+    }
+}
+
 /// What the controls make of the stages and the bands.
 struct Law {
     drive: f32,
@@ -444,6 +454,9 @@ pub(crate) struct Enhancer {
     lag: (usize, f32),
     /// Nothing in `history` yet: the first gains fill it.
     fresh: bool,
+    /// The next sound begins within a track: the detectors settle on it
+    /// (`start_within`).
+    within: bool,
 }
 
 impl Enhancer {
@@ -499,6 +512,7 @@ impl Enhancer {
             hop: 0,
             lag,
             fresh: true,
+            within: false,
         };
         fx.start();
         fx
@@ -515,6 +529,51 @@ impl Enhancer {
         self.fresh = true;
     }
 
+    /// The next sound begins in the middle of a track (the place of the
+    /// last run, a seek while paused): the detectors start as if they had
+    /// heard what it begins with. Started as after silence, its first
+    /// 25 ms were 7-8 dB louder than the same place played through.
+    pub(crate) fn start_within(&mut self) {
+        self.within = true;
+    }
+
+    /// The detectors settled on `sound`, interleaved: the levels its mean
+    /// power, the gains those of the levels.
+    fn settle(&mut self, sound: &[f32]) {
+        let n = self.window.len();
+        let channels = self.channels.len();
+        let frames = sound.len() / channels;
+        let mut power = [0f32; K];
+        let mut windows = 0f32;
+        let (mut re, mut im) = (vec![0f32; n], vec![0f32; n]);
+        for start in (0..=frames.saturating_sub(n)).step_by(n / 2) {
+            windows += 1.;
+            for c in (0..channels).filter(|&c| self.channels[c].full_range) {
+                for (i, (r, &w)) in re.iter_mut().zip(&self.window).enumerate() {
+                    let x = sound.get((start + i) * channels + c).copied().unwrap_or(0.);
+                    *r = if x.is_finite() { x * w } else { 0. };
+                }
+                im.fill(0.);
+                fft(&mut re, &mut im, &self.twiddles);
+                for (i, bin) in self.bins.iter().enumerate() {
+                    let energy = re[i] * re[i] + im[i] * im[i];
+                    for (p, w) in power.iter_mut().zip(bin.detector) {
+                        *p += energy * w;
+                    }
+                }
+            }
+        }
+        let mut heard = power.map(|p| p / windows.max(1.));
+        for s in self.law.stages.iter_mut().filter(|s| s.on) {
+            for (k, heard) in heard.iter_mut().enumerate() {
+                s.env[k] = *heard;
+                s.gain[k] = s.target(k);
+                *heard *= 10f32.powf(HEAR_DRIVE * (s.gain[k] + s.own_base[k]) / 10.);
+            }
+        }
+        self.fresh = true;
+    }
+
     pub(crate) fn configure(&mut self, enabled: bool, e: &Enhancement) {
         let mut law = law_of(e);
         // The detectors' state carries over; the curve and drive glide.
@@ -525,7 +584,18 @@ impl Enhancer {
         self.law = law;
         if enabled != self.enabled {
             if enabled {
-                self.start();
+                // On what is playing: the last window of it.
+                let playing: Vec<f32> = (0..self.window.len())
+                    .flat_map(|i| {
+                        let at = (self.pos + i) & (self.window.len() - 1);
+                        self.channels.iter().map(move |c| c.delay[at])
+                    })
+                    .collect();
+                if playing.iter().any(|&x| x != 0.) {
+                    self.settle(&playing);
+                } else {
+                    self.start();
+                }
                 self.band_now = self.law.band_db;
                 self.drive_now = self.law.drive;
             } else {
@@ -544,6 +614,9 @@ impl Enhancer {
     }
 
     pub(crate) fn process(&mut self, samples: &mut [f32]) {
+        if std::mem::take(&mut self.within) && self.enabled {
+            self.settle(samples);
+        }
         let n = self.window.len();
         for frame in samples.chunks_exact_mut(self.channels.len()) {
             for (ch, x) in self.channels.iter_mut().zip(frame) {
@@ -609,8 +682,7 @@ impl Enhancer {
                     self.fall[i]
                 };
                 s.env[k] += towards * (heard[k] - s.env[k]);
-                let level = 10. * s.env[k].max(1e-12).log10();
-                let target = (s.offset[k] - s.slope[k] * level).max(s.floor[k]).min(s.most[k]);
+                let target = s.target(k);
                 let a = if target < s.gain[k] {
                     self.attack
                 } else {
@@ -704,6 +776,46 @@ mod tests {
         let mut s = sine(rate, hz, level_db, 3.);
         fx.process(&mut s);
         tone_db(&s[2 * rate as usize..], rate, f64::from(hz)) - f64::from(level_db)
+    }
+
+    /// Begun within a track, or switched on while one plays, the first
+    /// moments are as loud as the same place played through; begun as
+    /// after silence, they are much louder.
+    #[test]
+    fn within_a_track_it_starts_as_if_it_had_been_playing() {
+        let rate = 48000;
+        // Several tones, their level going up and down a little.
+        let sound: Vec<f32> = (0..rate as usize * 2)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                let tones = [70., 300., 900., 2500., 7000.];
+                let sum: f32 = tones.iter().map(|hz| (TAU * hz * t).sin()).sum();
+                0.12 * sum * (1. + 0.2 * (TAU * 5. * t).sin())
+            })
+            .collect();
+        let at = rate as usize;
+        let rms = |s: &[f32]| 10. * (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).log10();
+        let e = Enhancement::LOUD;
+        let early = |fx: &mut Enhancer, mut s: Vec<f32>, skip: usize| {
+            fx.process(&mut s);
+            rms(&s[skip..skip + 1200])
+        };
+        let mut fx = Enhancer::new(rate, 1, true, &e);
+        let n = fx.latency_frames();
+        let played = early(&mut fx, sound.clone(), at + n);
+        let rest = sound[at..].to_vec();
+        let mut fx = Enhancer::new(rate, 1, true, &e);
+        let silence = early(&mut fx, rest.clone(), n);
+        let mut fx = Enhancer::new(rate, 1, true, &e);
+        fx.start_within();
+        let within = early(&mut fx, rest.clone(), n);
+        let mut fx = Enhancer::new(rate, 1, false, &e);
+        fx.process(&mut sound[..at].to_vec());
+        fx.configure(true, &e);
+        let on = early(&mut fx, rest, n);
+        assert!(silence - played > 4., "{silence} {played}");
+        assert!((within - played).abs() < 1.5, "{within} {played}");
+        assert!((on - played).abs() < 1.5, "{on} {played}");
     }
 
     #[test]

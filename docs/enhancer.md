@@ -62,7 +62,7 @@ All three stages work on the same six detectors. They follow one another, and ea
 Because the later stages hear what the earlier ones did, Fidelity and Ambience together raise less than the sum of each, as recorded.
 
 - **Envelopes.** A detector's level is its power averaged unevenly: it rises with a time constant of 54 ms in the core and 84 ms in Fidelity and Ambience, and falls with 27 and 34 ms. A gain follows its target down within 1 ms and back up with 99 ms. The gains apply 1.6 ms after the sound they were worked out on. Together this lets the first milliseconds of a hit through almost untouched, then lowers the gain over the next 50–100 ms and lets it back slowly, as the original does. The times were fitted on hits; see [Timing on hits](#timing-on-hits).
-- **Start.** A stage starts at its most, as after silence. This applies on each new chain (a seek, another track) and when the enhancer is switched on. The original behaved so after a seek; started from a mid level, the model came 5–11 dB short on the first hit.
+- **Start.** At a track's start, a stage begins at its most, as after silence; started from a mid level, the model came 5–11 dB short on the first hit. Begun within a track (the place of the last run, a seek while paused) or switched on while one plays, the detectors settle on the sound they begin with. The original starts at its most there too, and the first 25 ms were then 7–8 dB louder than the same place played through; now 0–1.5 dB.
 - **Levels.** A fixed three-band equalizer comes after the stages and is linear in dB:
   - Bass: under about 125 Hz;
   - Mid: 315–800 Hz, plus half of 1.6–5 kHz;

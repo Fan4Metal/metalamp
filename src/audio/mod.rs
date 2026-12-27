@@ -638,9 +638,9 @@ struct Player<'a> {
     /// The commands after a Play, waiting for its file to be opened.
     deferred: VecDeque<Cmd>,
     /// A fade in under way over the frames written next: how many of it
-    /// are written (a resume, a place sought within a track; a track's
-    /// own start is not faded).
-    fade_in: Option<u64>,
+    /// are written, under 0 before it begins (a resume, a place sought
+    /// within a track; a track's own start is not faded).
+    fade_in: Option<i64>,
     /// The output was opened for the external input (`Wasapi::open`'s
     /// `adjustable`).
     out_live: bool,
@@ -1181,16 +1181,16 @@ impl Player<'_> {
         }
         self.process(&mut block, frames);
         if let Some(done) = self.fade_in {
-            let len = self.fade_frames().max(1);
+            let len = self.fade_frames().max(1) as i64;
             for (i, frame) in block.chunks_exact_mut(channels).enumerate() {
-                let at = done + i as u64;
+                let at = done + i as i64;
                 if at >= len {
                     break;
                 }
                 let g = fade_shape(at as f32 / len as f32);
                 frame.iter_mut().for_each(|x| *x *= g);
             }
-            let done = done + frames as u64;
+            let done = done + frames as i64;
             self.fade_in = (done < len).then_some(done);
         }
         if fade_out {
@@ -1280,7 +1280,7 @@ impl Player<'_> {
         // The sound before (another track, another place) fades out; a
         // place within the track fades in, its start is its own.
         self.fade_out();
-        self.fade_in = (from_ms > 0).then_some(0);
+        self.fade_in = None;
         let format = (open.decoder.rate, open.decoder.channels);
         let live = open.decoder.is_live();
         // A decoder already under way (the track heard begun again, a
@@ -1324,6 +1324,14 @@ impl Player<'_> {
             if let Some(chain) = &mut self.chain {
                 chain.reset();
             }
+        }
+        // From the sound's first frame out of the chain: counted from the
+        // chain's first, the fade went by in the silence of its delay.
+        if from_ms > 0
+            && let Some(chain) = &mut self.chain
+        {
+            chain.start_within();
+            self.fade_in = Some(-(chain.latency_frames() as i64));
         }
         // What plays on the output would come back on the input.
         if let Some(input) = open.decoder.capture().map(|c| c.id.clone())

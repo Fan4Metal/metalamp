@@ -207,6 +207,12 @@ impl Chain {
         }
     }
 
+    /// The next sound begins within a track, not at its start: the
+    /// enhancer settles on it (`Enhancer::start_within`).
+    pub fn start_within(&mut self) {
+        self.enhancer.start_within();
+    }
+
     /// New settings; every stage's history and delay are kept. Only a
     /// seek or an explicitly started stream resets the sample timeline.
     pub fn configure(&mut self, settings: &DspSettings) {
