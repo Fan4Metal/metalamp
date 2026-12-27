@@ -1796,7 +1796,24 @@ impl App {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            self.stats.played(&path, now);
+            let track = match self.library.track_at(&path) {
+                Some(id) => self.library.tracks.get(id as usize),
+                None => self.outside.track(&path),
+            };
+            let mut play = crate::history::Play {
+                at: now,
+                zone: crate::win::local_zone(now),
+                ms: u32::try_from(self.player.duration_ms()).unwrap_or(u32::MAX),
+                path,
+                ..Default::default()
+            };
+            if let Some(t) = track {
+                play.title.clone_from(&t.title);
+                play.artist.clone_from(&t.artist);
+                play.album_artist = t.filed_artist().to_owned();
+                play.album.clone_from(&t.album);
+            }
+            self.stats.heard(play);
         }
     }
 

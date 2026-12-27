@@ -52,7 +52,7 @@ pub struct Pictures {
     /// Of the library they were made for.
     generation: Option<u64>,
     /// Where the thumbnails are kept.
-    dir: Option<PathBuf>,
+    pub(super) dir: Option<PathBuf>,
     hero: Vec<AlbumId>,
     /// The albums in the shelf's order, and the times it was shuffled.
     order: Vec<AlbumId>,
@@ -62,6 +62,8 @@ pub struct Pictures {
     year_covers: Option<Atlas>,
     list_covers: Option<Atlas>,
     shelf_covers: Option<Atlas>,
+    pub(super) month_covers: Option<Atlas>,
+    pub(super) best_covers: Option<Atlas>,
 }
 
 impl Pictures {
@@ -102,6 +104,8 @@ impl Pictures {
             &self.year_covers,
             &self.list_covers,
             &self.shelf_covers,
+            &self.month_covers,
+            &self.best_covers,
         ]
         .into_iter()
         .flatten()
@@ -128,7 +132,7 @@ fn hero_albums(library: &Library, s: &Summary) -> Vec<AlbumId> {
 
 /// The atlas in `slot` for `albums` at `side` pixels, made when it is not
 /// for them, with what was read since.
-fn held<'a>(
+pub(super) fn held<'a>(
     slot: &'a mut Option<Atlas>,
     ui: &Ui,
     (library, covers, dir): (&Library, &Covers, &Option<PathBuf>),
@@ -151,7 +155,7 @@ fn held<'a>(
 }
 
 /// The ground of a cover not there (yet).
-fn blank() -> Color32 {
+pub(super) fn blank() -> Color32 {
     palette::card_bg().lerp_to_gamma(palette::text_weak(), 0.16)
 }
 
@@ -163,7 +167,7 @@ fn snapped(ui: &Ui, rect: Rect) -> Rect {
 }
 
 /// The cover of `album` with round corners, or its place.
-fn cover(ui: &Ui, atlas: &Atlas, album: AlbumId, rect: Rect, radius: f32) {
+pub(super) fn cover(ui: &Ui, atlas: &Atlas, album: AlbumId, rect: Rect, radius: f32) {
     let rect = snapped(ui, rect);
     let found = atlas.cover(ui.ctx(), album);
     if found.is_none_or(|(_, t)| t < 1.0) {
@@ -196,7 +200,7 @@ type Small = (egui::TextureId, Rect);
 
 /// The tip of an album: its cover large (until it is read, the `small` one
 /// drawn that large), its titles, year, tracks, plays.
-fn album_tip(ui: &mut Ui, cx: &mut Cx<'_>, album: AlbumId, small: Option<Small>) {
+pub(super) fn album_tip(ui: &mut Ui, cx: &mut Cx<'_>, album: AlbumId, small: Option<Small>) {
     let a = &cx.library.albums[album as usize];
     let (title, artist) = titles(a);
     let side = Vec2::splat(170.0);
@@ -816,6 +820,8 @@ mod tests {
                     pictures: &mut pictures,
                     covers: &mut covers,
                     heard: &mut false,
+                    d: &Default::default(),
+                    period: &mut Default::default(),
                     go: super::super::Going { to: None },
                 };
                 renderer.frame_ui(rect, Color32::BLACK, |ui| {

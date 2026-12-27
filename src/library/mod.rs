@@ -8,6 +8,7 @@
 
 pub mod cue;
 pub mod details;
+pub mod diary;
 pub mod edit;
 pub mod filter;
 pub mod genres;

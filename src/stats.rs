@@ -6,12 +6,15 @@
 //! A play counts once a track has been heard for half its length or four
 //! minutes, whichever comes first (the scrobblers' rule), in time actually
 //! heard: a seek past the middle does not count it, a pause does not run
-//! the clock. `App::count_play` feeds the clock each frame.
+//! the clock. `App::count_play` feeds the clock each frame. Each play
+//! counted also goes into the log of the plays (`history`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::history::{History, Play};
 
 const FILE: &str = "stats.json";
 const VERSION: u32 = 1;
@@ -44,6 +47,8 @@ pub struct Stats {
     /// Raised by every change, so that a view built on the numbers knows
     /// it is out of date.
     pub revision: u64,
+    /// When each play was.
+    pub history: History,
     file: Option<PathBuf>,
 }
 
@@ -97,12 +102,19 @@ impl Stats {
         Stats {
             tracks,
             revision: 0,
+            history: History::new(),
             file,
         }
     }
 
     pub fn get(&self, path: &Path) -> Stat {
         self.tracks.get(path).copied().unwrap_or_default()
+    }
+
+    /// A play counted: its track's numbers and a line in the log.
+    pub fn heard(&mut self, play: Play) {
+        self.played(&play.path, play.at);
+        self.history.add(play);
     }
 
     /// A play of `path` counted at `now` (Unix seconds).
@@ -129,6 +141,13 @@ impl Stats {
     /// their numbers go with them.
     /// The paths moved; `now`: written at once (the program ends).
     pub fn moved(&mut self, moved: &[(PathBuf, PathBuf)], now: bool) {
+        // Those played only: a play in the log is one in the numbers.
+        let played: Vec<(PathBuf, PathBuf)> = moved
+            .iter()
+            .filter(|(from, _)| self.get(from).plays > 0)
+            .cloned()
+            .collect();
+        self.history.moved(&played);
         if move_keys(&mut self.tracks, moved) {
             self.revision += 1;
             self.save(now);
@@ -141,6 +160,7 @@ impl Stats {
     }
 
     pub fn finish_save(&self) {
+        self.history.finish_save();
         if WRITES.pending() {
             self.save(true);
         }

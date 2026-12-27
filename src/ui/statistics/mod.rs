@@ -3,7 +3,8 @@
 //! the tiles of the listening (plays, time heard, albums heard, the
 //! artist heard most) and the cards, in two columns (one in a narrow
 //! window) or across: the albums by year piled up of their covers, the
-//! tracks and artists played most, a shelf of albums not heard yet, the
+//! tracks and artists played most, the year's listening from the log of
+//! the plays (a calendar, the months' albums, the hours, the year summed up), a shelf of albums not heard yet, the
 //! artists by their tracks, the genres as a map, the formats as a
 //! ring, the bit and sample rates as strips, growth, lengths, the last
 //! plays, ratings and tags. Every mark shows its numbers under the pointer; a
@@ -11,7 +12,7 @@
 //! (`LibraryAction::GoTo`) and closes the window.
 //!
 //! `walls` draws what is made of covers (`atlas`: many small ones in a
-//! texture), `charts` the plain charts. The numbers are
+//! texture), `charts` the plain charts, `listening` the log's cards. The numbers are
 //! `library::summary`'s, worked out again only when the library or the
 //! plays changed. Marks are the accent, stronger for more; the formats
 //! alone are categorical, a fixed colour per format from the dataviz
@@ -19,6 +20,7 @@
 
 mod atlas;
 mod charts;
+mod listening;
 mod walls;
 
 use crate::ui::font;
@@ -36,6 +38,7 @@ use super::library::LibraryAction;
 use crate::covers::Covers;
 use crate::format;
 use crate::i18n::{Lang, lang, ru_plural};
+use crate::library::diary::{Diary, Period};
 use crate::library::summary::{self, BITRATE_LOSSLESS, Summary};
 use crate::library::{AlbumId, Library, TrackId};
 use crate::palette;
@@ -75,6 +78,10 @@ pub struct StatisticsView {
     fresh: bool,
     /// The numbers, of (library generation, plays revision).
     summary: Option<(u64, u64, Summary)>,
+    /// The listening of the period chosen, of (library generation, plays
+    /// revision, period, today).
+    diary: Option<((u64, u64, Period, i64), Diary)>,
+    period: Period,
     /// When they were worked out (Unix seconds).
     now: u64,
     /// The covers shown; gone with the window.
@@ -105,6 +112,8 @@ struct Cx<'a> {
     pictures: &'a mut Pictures,
     covers: &'a mut Covers,
     heard: &'a mut bool,
+    d: &'a Diary,
+    period: &'a mut Period,
     go: Going,
 }
 
@@ -187,6 +196,14 @@ impl StatisticsView {
             log::debug!("library statistics in {:?}", self.took);
         }
         let summary = &self.summary.as_ref().expect("set above").2;
+        let today = today();
+        let of = (key.0, key.1, self.period, today);
+        if self.diary.as_ref().is_none_or(|(d, _)| *d != of) {
+            // The log is read from the disk the first time.
+            let plays = stats.history.plays();
+            self.diary = Some((of, Diary::of(library, plays, self.period, today)));
+        }
+        let diary = &self.diary.as_ref().expect("set above").1;
         // Over the first frames: the first ones do not know the content's
         // height yet, to which the offset is held.
         let scroll = self.scroll.filter(|_| ctx.cumulative_frame_nr() < 20);
@@ -201,6 +218,8 @@ impl StatisticsView {
             pictures,
             covers,
             heard: &mut self.heard,
+            d: diary,
+            period: &mut self.period,
             go: Going { to: None },
         };
         let mut close = false;
@@ -228,6 +247,19 @@ impl StatisticsView {
         }
         to.map(Go::action)
     }
+}
+
+/// The local day, counted from 1970-01-01.
+fn today() -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let play = crate::history::Play {
+        at: now,
+        zone: crate::win::local_zone(now),
+        ..Default::default()
+    };
+    play.day()
 }
 
 /// The window: the header with the cross, the cards in a scroll area.
@@ -341,7 +373,7 @@ fn content(ui: &mut Ui, cx: &mut Cx<'_>) {
     tiles(ui, s);
     ui.add_space(GAP);
     let two = width >= TWO_COLUMNS;
-    let cards = cards(s, width);
+    let cards = cards(s, cx.d, width);
     let mut i = 0;
     while i < cards.len() {
         let card = cards[i];
@@ -420,6 +452,11 @@ enum Kind {
     Years,
     TopTracks,
     PlayedArtists,
+    // From the log of the plays (`listening`).
+    Calendar,
+    Months,
+    Hours,
+    Totals,
     Unheard,
     Artists,
     Genres,
@@ -442,7 +479,7 @@ struct Card {
 
 /// The cards the numbers fill, in their order (pairs side by side, of
 /// about one height), in a page `width` points wide.
-fn cards(s: &Summary, width: f32) -> Vec<Card> {
+fn cards(s: &Summary, d: &Diary, width: f32) -> Vec<Card> {
     let card = |kind, height| Card {
         kind,
         wide: false,
@@ -467,6 +504,11 @@ fn cards(s: &Summary, width: f32) -> Vec<Card> {
         out.push(card(Kind::TopTracks, list(s.top_tracks.len())));
         out.push(card(Kind::PlayedArtists, list(s.played_artists.len())));
     }
+    out.extend(
+        listening::cards(d, inner)
+            .into_iter()
+            .map(|(kind, wide, height)| Card { kind, wide, height }),
+    );
     if s.album_plays.contains(&0) {
         out.push(across(
             Kind::Unheard,
@@ -802,6 +844,9 @@ fn draw(ui: &mut Ui, cx: &mut Cx<'_>, kind: Kind, rect: Rect) {
     let id = Id::new("statistics").with(kind);
     let s = cx.s;
     match kind {
+        Kind::Calendar | Kind::Months | Kind::Hours | Kind::Totals => {
+            listening::draw(ui, cx, kind, rect, id);
+        }
         Kind::Formats => {
             let total: u64 = s.formats.iter().map(|f| f.tracks).sum();
             let note = tr!(
@@ -1406,7 +1451,8 @@ mod tests {
     /// `METALAMP_FRAMES=<file.png> cargo test statistics_frames --
     /// --ignored` (`METALAMP_THEME=light`, `METALAMP_HEARD=1` the years'
     /// switch on, `METALAMP_WIDTH`, `METALAMP_RU=1`, `METALAMP_POINTER=
-    /// <x>,<y>` the pointer there).
+    /// <x>,<y>` the pointer there; `METALAMP_LOG=<days>` a log of that many
+    /// days made up, `METALAMP_PERIOD=<year>`).
     #[test]
     #[ignore]
     fn statistics_frames() {
@@ -1423,13 +1469,18 @@ mod tests {
         let library = Library::new(crate::library::index::load().tracks);
         let stats = Stats::load();
         let now = 1_798_365_600;
+        let made = var("METALAMP_LOG").map(|days| made_up(&library, now, days.parse().unwrap()));
+        let plays = made.as_deref().unwrap_or_else(|| stats.history.plays());
+        let mut period =
+            var("METALAMP_PERIOD").map_or(Period::Last, |y| Period::Year(y.parse().unwrap()));
+        let d = Diary::of(&library, plays, period, now as i64 / 86_400);
         let sheets = &mut summary::SheetFormats::new();
         let s = Summary::of_with(&library, &stats, now, sheets);
         let width: f32 = var("METALAMP_WIDTH").map_or(1016.0, |w| w.parse().unwrap());
         let height: f32 = 100.0
             + HERO
             + 2.0 * TILE
-            + cards(&s, width)
+            + cards(&s, &d, width)
                 .iter()
                 .map(|c| if c.wide || width < TWO_COLUMNS { c.height } else { c.height / 1.8 } + GAP)
                 .sum::<f32>();
@@ -1457,6 +1508,8 @@ mod tests {
                 pictures: &mut pictures,
                 covers: &mut covers,
                 heard: &mut heard,
+                d: &d,
+                period: &mut period,
                 go: Going { to: None },
             };
             renderer.events = pointer.map(egui::Event::PointerMoved).into_iter().collect();
@@ -1478,6 +1531,43 @@ mod tests {
         };
         println!("in {:?}", start.elapsed());
         crate::ui::raster::save(&out, &[picture], renderer.pixels(rect.size()));
+    }
+
+    /// A log of `days` days up to `now`: evenings mostly, some days without
+    /// music, albums heard whole, a few of them often.
+    fn made_up(library: &Library, now: u64, days: u64) -> Vec<crate::history::Play> {
+        let mut seed = 7u64;
+        let mut chance = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let mut out = Vec::new();
+        let albums = library.albums.len() as u64;
+        for day in (now / 86_400 + 1 - days)..=now / 86_400 {
+            if chance(10) < 3 {
+                continue;
+            }
+            for _ in 0..=chance(3) {
+                // A favourite of its fortnight, or any.
+                let pick = if chance(2) == 0 { day / 14 * 7919 } else { chance(albums) };
+                let album = &library.albums[(pick % albums) as usize];
+                let hour = [9, 13, 18, 19, 20, 20, 21, 21, 21, 22, 22, 23][chance(12) as usize];
+                let mut at = day * 86_400 + hour * 3600 + chance(3000);
+                for &t in &album.tracks {
+                    let t = &library.tracks[t as usize];
+                    at += u64::from(t.duration_ms) / 1000;
+                    out.push(crate::history::Play {
+                        at,
+                        ms: t.duration_ms,
+                        path: t.path.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        out
     }
 
     #[test]

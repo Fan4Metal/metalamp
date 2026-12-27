@@ -21,6 +21,7 @@ mod filetypes;
 mod format;
 mod frameless;
 mod guard;
+mod history;
 mod icon;
 mod instance;
 mod kept;

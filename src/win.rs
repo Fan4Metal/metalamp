@@ -1362,30 +1362,85 @@ pub fn show_in_folder(file: &std::path::Path) {
 /// The local calendar day (year, month, day) of Unix seconds, by Windows'
 /// time zone rules for that day; the UTC day if Windows cannot say.
 pub fn local_date(unix_secs: u64) -> (u16, u16, u16) {
-    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-    // 100 ns ticks since 1601-01-01.
-    let ticks = (unix_secs + 11_644_473_600) * 10_000_000;
-    let ft = FILETIME {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::Time::FileTimeToSystemTime;
+    if let Some(local) = local_time(unix_secs) {
+        return (local.wYear, local.wMonth, local.wDay);
+    }
+    // SAFETY: a plain struct filled by Windows.
+    unsafe {
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&file_time(unix_secs), &mut utc) == 0 {
+            return (1970, 1, 1);
+        }
+        (utc.wYear, utc.wMonth, utc.wDay)
+    }
+}
+
+/// The minutes the local time is ahead of UTC at Unix seconds, by Windows'
+/// time zone rules for that day; 0 if Windows cannot say.
+pub fn local_zone(unix_secs: u64) -> i16 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Time::SystemTimeToFileTime;
+    let Some(local) = local_time(unix_secs) else {
+        return 0;
+    };
+    // SAFETY: plain structs, the second filled by Windows.
+    let local = unsafe {
+        let mut ft: FILETIME = std::mem::zeroed();
+        if SystemTimeToFileTime(&local, &mut ft) == 0 {
+            return 0;
+        }
+        (u64::from(ft.dwHighDateTime) << 32 | u64::from(ft.dwLowDateTime)) / 10_000_000
+    };
+    let ahead = local as i64 - (unix_secs + SECONDS_TO_1970) as i64;
+    // Zones are within a day of UTC.
+    (ahead / 60).clamp(-1440, 1440) as i16
+}
+
+/// From 1601-01-01, which Windows counts its file times from.
+const SECONDS_TO_1970: u64 = 11_644_473_600;
+
+fn file_time(unix_secs: u64) -> windows_sys::Win32::Foundation::FILETIME {
+    let ticks = (unix_secs + SECONDS_TO_1970) * 10_000_000;
+    windows_sys::Win32::Foundation::FILETIME {
         dwLowDateTime: ticks as u32,
         dwHighDateTime: (ticks >> 32) as u32,
-    };
+    }
+}
+
+/// Unix seconds as the local date and time.
+fn local_time(unix_secs: u64) -> Option<windows_sys::Win32::Foundation::SYSTEMTIME> {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     // SAFETY: plain structs filled by Windows; a null zone is the current one.
     unsafe {
         let mut utc: SYSTEMTIME = std::mem::zeroed();
-        if FileTimeToSystemTime(&ft, &mut utc) == 0 {
-            return (1970, 1, 1);
-        }
         let mut local: SYSTEMTIME = std::mem::zeroed();
-        if SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0 {
-            return (utc.wYear, utc.wMonth, utc.wDay);
-        }
-        (local.wYear, local.wMonth, local.wDay)
+        (FileTimeToSystemTime(&file_time(unix_secs), &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0)
+            .then_some(local)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_zone_agrees_with_the_local_date() {
+        let mut last = None;
+        for hour in 0..48 {
+            let at = 1_798_365_600 + hour * 3600;
+            let local = at as i64 + i64::from(super::local_zone(at)) * 60;
+            let (_, _, day) = super::local_date(at);
+            // A new date exactly where the zone's day changes.
+            let now = (local.div_euclid(86_400), day);
+            if let Some((d, date)) = last {
+                assert_eq!(d != now.0, date != day);
+            }
+            last = Some(now);
+        }
+    }
+
     #[test]
     fn the_temporary_folder_is_on_a_fixed_drive_and_a_share_is_not() {
         assert!(super::on_fixed_drive(&std::env::temp_dir()));

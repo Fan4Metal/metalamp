@@ -194,7 +194,7 @@ pub fn month_of(secs: u64) -> i32 {
 }
 
 /// The date of a day since 1970-01-01 (Howard Hinnant's `civil_from_days`).
-fn civil(days: i64) -> (i32, u32, u32) {
+pub fn civil(days: i64) -> (i32, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -205,6 +205,16 @@ fn civil(days: i64) -> (i32, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = (yoe + era * 400 + i64::from(m <= 2)) as i32;
     (y, m, d)
+}
+
+/// The day since 1970-01-01 of a date (his `days_from_civil`).
+pub fn days_of(year: i32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = i64::from((month + 9) % 12);
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
 /// Years outside these are a tag's mistake, not an album's year.
@@ -449,6 +459,15 @@ mod tests {
     use super::*;
     use crate::library::Track;
     use std::path::PathBuf;
+
+    #[test]
+    fn days_and_dates_agree() {
+        for day in (-200_000..200_000).step_by(37) {
+            let (y, m, d) = civil(day);
+            assert_eq!(days_of(y, m, d), day);
+        }
+        assert_eq!(days_of(2024, 2, 29) + 1, days_of(2024, 3, 1));
+    }
 
     #[test]
     fn classes() {
