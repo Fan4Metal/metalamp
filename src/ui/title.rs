@@ -272,17 +272,18 @@ fn menu(ui: &mut Ui, ticks: Ticks, cmd: &mut Option<TitleCmd>) {
         (ticks.playlist, tr!("Playlist", "Плейлист"), Cmd::Playlist),
     ] {
         let mut on = on;
-        if ui.checkbox(&mut on, with_key(label, what)).changed() {
+        if ui.add(super::menu_tick(&mut on, label, what)).changed() {
             run = Some(what);
         }
     }
     ui.separator();
     let mut line_in = ticks.line_in;
     if ui
-        .checkbox(
+        .add(super::menu_tick(
             &mut line_in,
-            with_key(tr!("External input", "Внешний вход"), Cmd::LineIn),
-        )
+            tr!("External input", "Внешний вход"),
+            Cmd::LineIn,
+        ))
         .on_hover_text(tr!(
             "What another program plays into a virtual cable, through the sound processing (the device is on the Sound page of the settings)",
             "То, что другая программа играет в виртуальный кабель, через обработку звука (устройство — на странице «Звук» настроек)"
@@ -293,17 +294,18 @@ fn menu(ui: &mut Ui, ticks: Ticks, cmd: &mut Option<TitleCmd>) {
     }
     ui.separator();
     if ui
-        .button(with_key(tr!("Mini player", "Мини-плеер"), Cmd::Mini))
+        .add(super::menu_item(tr!("Mini player", "Мини-плеер"), Cmd::Mini))
         .clicked()
     {
         run = Some(Cmd::Mini);
     }
     let mut on_top = ticks.on_top;
     if ui
-        .checkbox(
+        .add(super::menu_tick(
             &mut on_top,
-            with_key(tr!("Over the other windows", "Поверх всех окон"), Cmd::OnTop),
-        )
+            tr!("Over the other windows", "Поверх всех окон"),
+            Cmd::OnTop,
+        ))
         .changed()
     {
         run = Some(Cmd::OnTop);
@@ -348,13 +350,13 @@ fn menu(ui: &mut Ui, ticks: Ticks, cmd: &mut Option<TitleCmd>) {
             Cmd::About,
         ),
     ]) {
-        if ui.button(with_key(&label, what)).clicked() {
+        if ui.add(super::menu_item(&label, what)).clicked() {
             run = Some(what);
         }
     }
     ui.separator();
     if ui
-        .button(with_key(tr!("Exit", "Выход"), Cmd::Close))
+        .add(super::menu_item(tr!("Exit", "Выход"), Cmd::Close))
         .clicked()
     {
         run = Some(Cmd::Close);

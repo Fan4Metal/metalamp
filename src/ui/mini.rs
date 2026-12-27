@@ -378,7 +378,7 @@ fn menu(ui: &mut Ui, look: Look, cmds: &mut Vec<BarCmd>) {
     }
     ui.separator();
     if ui
-        .button(with_key(tr!("Whole window", "Всё окно"), Cmd::Mini))
+        .add(super::menu_item(tr!("Whole window", "Всё окно"), Cmd::Mini))
         .clicked()
     {
         cmds.push(BarCmd::Whole);

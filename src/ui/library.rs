@@ -1344,7 +1344,7 @@ fn top_bar(
                 ui.separator();
             }
             if ui
-                .button(with_key(
+                .add(crate::ui::menu_item(
                     tr!("Add a folder…", "Добавить папку…"),
                     Cmd::AddFolder,
                 ))
@@ -2554,11 +2554,14 @@ fn context_menu(
         .open_memory(open)
         .show(|ui| {
             ui.set_min_width(200.0);
-            let item = |ui: &mut Ui, item: MenuChoice, label: &str| {
-                if ui.button(label).clicked() {
+            let button = |ui: &mut Ui, item: MenuChoice, button: egui::Button| {
+                if ui.add(button).clicked() {
                     choice.set(Some(item));
                     ui.close();
                 }
+            };
+            let item = |ui: &mut Ui, item: MenuChoice, label: &str| {
+                button(ui, item, egui::Button::new(label));
             };
             item(ui, MenuChoice::Play, tr!("Play", "Воспроизвести"));
             item(ui, MenuChoice::PlayNext, play_next_label());
@@ -2572,16 +2575,16 @@ fn context_menu(
             let album = id.starts_with("albums");
             let go = if album {
                 [
-                    (MenuChoice::GoToAlbum, go_to_album_label()),
+                    (MenuChoice::GoToAlbum, go_to_album()),
                     (
                         MenuChoice::GoToArtist,
-                        tr!("Go to artist", "Перейти к исполнителю").to_owned(),
+                        egui::Button::new(tr!("Go to artist", "Перейти к исполнителю")),
                     ),
                 ]
             } else {
                 [
-                    (MenuChoice::GoToAlbum, go_to_album_label()),
-                    (MenuChoice::GoToArtist, go_to_artist_label()),
+                    (MenuChoice::GoToAlbum, go_to_album()),
+                    (MenuChoice::GoToArtist, go_to_artist()),
                 ]
             };
             if go.iter().any(|(c, _)| extras.contains(c)) {
@@ -2589,7 +2592,7 @@ fn context_menu(
             }
             for (c, label) in go {
                 if extras.contains(&c) {
-                    item(ui, c, &label);
+                    button(ui, c, label);
                 }
             }
             for (c, label) in [
@@ -2613,13 +2616,13 @@ fn context_menu(
             // shows (the track selected or playing): no key beside it.
             let show = tr!("Show in folder", "Показать в папке");
             let show = if id == "artists" || album {
-                show.to_owned()
+                egui::Button::new(show)
             } else {
-                with_key(show, Cmd::ShowInFolder)
+                crate::ui::menu_item(show, Cmd::ShowInFolder)
             };
-            item(ui, MenuChoice::ShowInFolder, &show);
+            button(ui, MenuChoice::ShowInFolder, show);
             if extras.contains(&MenuChoice::EditTags) {
-                item(ui, MenuChoice::EditTags, &edit_tags_label());
+                button(ui, MenuChoice::EditTags, edit_tags());
             }
             if extras.contains(&MenuChoice::Prepare) {
                 item(
@@ -2632,11 +2635,11 @@ fn context_menu(
                 // An album's: all its tracks at once, the first one shown
                 // by I (the selection) does not do.
                 let label = if album {
-                    tr!("Album info…", "Сведения об альбоме…").to_owned()
+                    egui::Button::new(tr!("Album info…", "Сведения об альбоме…"))
                 } else {
-                    with_key(tr!("File info…", "Сведения о файле…"), Cmd::Info)
+                    crate::ui::menu_item(tr!("File info…", "Сведения о файле…"), Cmd::Info)
                 };
-                item(ui, MenuChoice::Info, &label);
+                button(ui, MenuChoice::Info, label);
             }
         });
     choice.get()
@@ -2668,18 +2671,18 @@ pub fn play_next_label() -> &'static str {
 }
 
 /// The menus' "Edit tags…", shared with the playlist's.
-pub fn edit_tags_label() -> String {
-    with_key(tr!("Edit tags…", "Изменить теги…"), Cmd::EditTags)
+pub fn edit_tags() -> egui::Button<'static> {
+    crate::ui::menu_item(tr!("Edit tags…", "Изменить теги…"), Cmd::EditTags)
 }
 
 /// The menus' "Go to album", shared with the playlist's.
-pub fn go_to_album_label() -> String {
-    with_key(tr!("Go to album", "Перейти к альбому"), Cmd::GoTo(true))
+pub fn go_to_album() -> egui::Button<'static> {
+    crate::ui::menu_item(tr!("Go to album", "Перейти к альбому"), Cmd::GoTo(true))
 }
 
 /// The menus' "Go to artist", shared with the playlist's.
-pub fn go_to_artist_label() -> String {
-    with_key(tr!("Go to artist", "Перейти к исполнителю"), Cmd::GoTo(false))
+pub fn go_to_artist() -> egui::Button<'static> {
+    crate::ui::menu_item(tr!("Go to artist", "Перейти к исполнителю"), Cmd::GoTo(false))
 }
 
 /// Enter on the tracks: one selected plays the table from it, several

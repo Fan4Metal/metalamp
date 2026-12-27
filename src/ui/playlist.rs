@@ -910,7 +910,7 @@ pub fn show(
             if ui
                 .add_enabled(
                     !pv.selected.is_empty(),
-                    egui::Button::new(tr!("Remove (Delete)", "Убрать (Delete)")),
+                    super::menu_item_key(tr!("Remove", "Убрать"), "Delete"),
                 )
                 .clicked()
             {
@@ -928,12 +928,12 @@ pub fn show(
                 Vec::new()
             } else {
                 vec![
-                    (true, super::library::go_to_album_label()),
-                    (false, super::library::go_to_artist_label()),
+                    (true, super::library::go_to_album()),
+                    (false, super::library::go_to_artist()),
                 ]
             };
             for (to_album, label) in go_to {
-                if ui.add_enabled(known, egui::Button::new(label)).clicked()
+                if ui.add_enabled(known, label).clicked()
                     && let Some(i) = entry
                 {
                     actions.push(PlaylistAction::GoTo(i, to_album));
@@ -950,10 +950,10 @@ pub fn show(
             if ui
                 .add_enabled(
                     first.is_some(),
-                    egui::Button::new(with_key(
+                    super::menu_item(
                         tr!("Show in folder", "Показать в папке"),
                         Cmd::ShowInFolder,
-                    )),
+                    ),
                 )
                 .clicked()
                 && let Some(i) = first
@@ -964,7 +964,7 @@ pub fn show(
             if ui
                 .add_enabled(
                     first.is_some(),
-                    egui::Button::new(super::library::edit_tags_label()),
+                    super::library::edit_tags(),
                 )
                 .clicked()
             {
@@ -974,7 +974,7 @@ pub fn show(
             if ui
                 .add_enabled(
                     first.is_some(),
-                    egui::Button::new(with_key(tr!("File info…", "Сведения о файле…"), Cmd::Info)),
+                    super::menu_item(tr!("File info…", "Сведения о файле…"), Cmd::Info),
                 )
                 .clicked()
                 && let Some(i) = pv.selected_entry()
@@ -985,13 +985,11 @@ pub fn show(
             ui.separator();
             let mut stop_after = player.stop_after;
             if ui
-                .checkbox(
+                .add(super::menu_tick(
                     &mut stop_after,
-                    with_key(
-                        tr!("Stop after the current track", "Стоп после текущего трека"),
-                        Cmd::StopAfter,
-                    ),
-                )
+                    tr!("Stop after the current track", "Стоп после текущего трека"),
+                    Cmd::StopAfter,
+                ))
                 .clicked()
             {
                 actions.push(PlaylistAction::StopAfter);
@@ -1005,7 +1003,10 @@ pub fn show(
                 ui.close();
             }
             if ui
-                .add_enabled(player.queue.can_undo(), egui::Button::new(undo_label()))
+                .add_enabled(
+                    player.queue.can_undo(),
+                    super::menu_item(undo_label(), Cmd::UndoPlaylist),
+                )
                 .clicked()
             {
                 player.undo_playlist();
@@ -1016,7 +1017,8 @@ pub fn show(
     if count == 0 && player.queue.can_undo() {
         let size = vec2((body.width() - 16.0).min(270.0), 26.0);
         let place = Rect::from_center_size(body.center(), size);
-        if ui.put(place, egui::Button::new(undo_label()).truncate()).clicked() {
+        let label = with_key(undo_label(), Cmd::UndoPlaylist);
+        if ui.put(place, egui::Button::new(label).truncate()).clicked() {
             player.undo_playlist();
         }
     }
@@ -1112,12 +1114,9 @@ pub fn show(
     actions
 }
 
-/// Taking back the playlist's last change, with its key.
-fn undo_label() -> String {
-    with_key(
-        tr!("Bring the last list back", "Вернуть прежний список"),
-        Cmd::UndoPlaylist,
-    )
+/// Taking back the playlist's last change.
+fn undo_label() -> &'static str {
+    tr!("Bring the last list back", "Вернуть прежний список")
 }
 
 fn remove_selected(pv: &mut PlaylistView, player: &mut Player) {

@@ -163,6 +163,36 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Respon
     response
 }
 
+/// A menu's line with the key of `cmd` at its right end, weak, as Windows'
+/// menus have it (a tooltip has it in brackets, `keymap::with_key`).
+pub fn menu_item(text: &str, cmd: crate::keymap::Cmd) -> egui::Button<'static> {
+    menu_item_key(text, &crate::keymap::shortcut(cmd))
+}
+
+/// `menu_item` with a key that is not the user's to choose.
+pub fn menu_item_key(text: &str, key: &str) -> egui::Button<'static> {
+    let button = egui::Button::new(text.to_owned());
+    if key.is_empty() {
+        button
+    } else {
+        button.shortcut_text(format!("{KEY_GAP}{key}"))
+    }
+}
+
+/// `menu_item` with a tick before it.
+pub fn menu_tick<'a>(on: &'a mut bool, text: &str, cmd: crate::keymap::Cmd) -> egui::Checkbox<'a> {
+    use egui::AtomExt as _;
+    let key = crate::keymap::shortcut(cmd);
+    if key.is_empty() {
+        return egui::Checkbox::new(on, text.to_owned());
+    }
+    let key = egui::RichText::new(format!("{KEY_GAP}{key}")).weak();
+    egui::Checkbox::new(on, (text.to_owned(), egui::Atom::grow(), key.atom_shrink(false)))
+}
+
+/// Between a menu's longest line and its key.
+const KEY_GAP: &str = "    ";
+
 /// The button a window is for (Save, Apply, OK), at least `width` points
 /// wide: on the accent while it can be pressed, so that it stands out from
 /// Cancel beside it.
