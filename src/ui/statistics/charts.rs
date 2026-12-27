@@ -2,8 +2,10 @@
 //! meters, the growth's area, the genres' map (`treemap`) and the shares
 //! as a strip (`strip`). Each mark shows its numbers under the pointer.
 
+use std::f32::consts::{FRAC_PI_2, TAU};
+
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2,
+    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 
 use super::{ROW, month_name, tracks};
@@ -618,8 +620,178 @@ pub(super) struct Seg {
     pub colour: Color32,
 }
 
+/// The parts of `room` that `shares` (1 in all) take, none under `least`:
+/// what the small ones take more is taken from the others.
+fn raised(shares: &[f32], room: f32, least: f32) -> Vec<f32> {
+    let more: f32 = shares.iter().map(|s| (least - s * room).max(0.0)).sum();
+    let over: f32 = shares.iter().map(|s| (s * room - least).max(0.0)).sum();
+    shares
+        .iter()
+        .map(|s| {
+            let part = s * room;
+            part.max(least) - (part - least).max(0.0) / over.max(1e-6) * more
+        })
+        .collect()
+}
+
+/// A ring of shares with its legend on the right: a 2-point gap between
+/// the slices, none thinner than can be seen, the slice under the pointer (or its legend's row) grown;
+/// the total in the middle.
+pub(super) fn donut(
+    ui: &Ui,
+    rect: Rect,
+    id: Id,
+    slices: &[Seg],
+    total: u64,
+    centre: (String, String),
+) {
+    let painter = ui.painter();
+    let total = total.max(1);
+    let d = rect.height().min(rect.width() * 0.45);
+    let outer = d / 2.0 - 5.0;
+    let inner = outer * 0.62;
+    let c = pos2(rect.left() + d / 2.0, rect.center().y);
+    let gap = if slices.len() > 1 {
+        2.0 / ((inner + outer) / 2.0)
+    } else {
+        0.0
+    };
+    let least = gap + 4.0 / ((inner + outer) / 2.0);
+    let shares: Vec<f32> = slices
+        .iter()
+        .map(|s| s.value as f32 / total as f32)
+        .collect();
+    let sweeps = raised(&shares, TAU, least);
+
+    // The slice under the pointer: on the ring, or its legend's row.
+    let ring = ui.interact(
+        Rect::from_center_size(c, Vec2::splat(d)),
+        id,
+        Sense::hover(),
+    );
+    let mut hovered = None;
+    if let Some(p) = ring.hover_pos() {
+        let v = p - c;
+        if (inner..=outer + 6.0).contains(&v.length()) {
+            let mut a = v.y.atan2(v.x) + FRAC_PI_2;
+            if a < 0.0 {
+                a += TAU;
+            }
+            let mut start = 0.0;
+            for (i, sweep) in sweeps.iter().enumerate() {
+                if a < start + sweep {
+                    hovered = Some(i);
+                    break;
+                }
+                start += sweep;
+            }
+        }
+    }
+    let legend_left = c.x + d / 2.0 + 24.0;
+    let lh = 26.0;
+    let legend_top = rect.center().y - lh * slices.len() as f32 / 2.0;
+    let rows: Vec<Rect> = (0..slices.len())
+        .map(|i| {
+            Rect::from_min_max(
+                pos2(legend_left, legend_top + i as f32 * lh),
+                pos2(rect.right(), legend_top + (i + 1) as f32 * lh),
+            )
+        })
+        .collect();
+    let legend: Vec<egui::Response> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            ui.interact(
+                r.expand2(vec2(6.0, 0.0)),
+                id.with(("legend", i)),
+                Sense::hover(),
+            )
+        })
+        .collect();
+    if let Some(i) = legend.iter().position(egui::Response::hovered) {
+        hovered = Some(i);
+    }
+
+    let mut start = -FRAC_PI_2;
+    for (i, (s, sweep)) in slices.iter().zip(&sweeps).enumerate() {
+        let (a0, a1) = (start + gap / 2.0, start + sweep - gap / 2.0);
+        start += sweep;
+        if a1 <= a0 {
+            continue;
+        }
+        let grow = if hovered == Some(i) { 5.0 } else { 0.0 };
+        let (r_in, r_out) = (inner, outer + grow);
+        let mid = (r_in + r_out) / 2.0;
+        let steps = ((a1 - a0) / TAU * 160.0).ceil().max(2.0) as usize;
+        let points: Vec<Pos2> = (0..=steps)
+            .map(|k| {
+                let a = a0 + (a1 - a0) * k as f32 / steps as f32;
+                c + mid * vec2(a.cos(), a.sin())
+            })
+            .collect();
+        painter.add(Shape::line(points, Stroke::new(r_out - r_in, s.colour)));
+    }
+    painter.text(
+        c - vec2(0.0, 7.0),
+        Align2::CENTER_CENTER,
+        &centre.0,
+        FontId::proportional(20.0),
+        palette::text_bright(),
+    );
+    painter.text(
+        c + vec2(0.0, 13.0),
+        Align2::CENTER_CENTER,
+        &centre.1,
+        FontId::proportional(11.5),
+        palette::text_weak(),
+    );
+    if let Some(i) = hovered
+        && ring.hovered()
+    {
+        tip(&ring, |ui| {
+            ui.label(&slices[i].tip);
+        });
+    }
+
+    let font = FontId::proportional(12.5);
+    for ((s, row), resp) in slices.iter().zip(&rows).zip(legend) {
+        let lit = resp.hovered();
+        if lit {
+            painter.rect_filled(row.expand2(vec2(6.0, 0.0)), 5.0, hover_band());
+        }
+        let y = row.center().y;
+        painter.circle_filled(pos2(row.left() + 5.0, y), 5.0, s.colour);
+        painter.text(
+            pos2(row.left() + 18.0, y),
+            Align2::LEFT_CENTER,
+            &s.name,
+            font.clone(),
+            palette::text(),
+        );
+        painter.text(
+            pos2(row.right(), y),
+            Align2::RIGHT_CENTER,
+            format!(
+                "{} · {}",
+                format::number(s.value),
+                format::percent(s.value, total)
+            ),
+            font.clone(),
+            if lit {
+                palette::text()
+            } else {
+                palette::text_weak()
+            },
+        );
+        tip(&resp, |ui| {
+            ui.label(&s.tip);
+        });
+    }
+}
+
 /// The height of a strip with its title and legend.
-pub(super) const STRIP: f32 = 63.0;
+pub(super) const STRIP: f32 = 72.0;
 
 /// Shares of a whole in one line: the title and on the right what most of
 /// it is, the parts side by side in proportion (none thinner than can be
@@ -649,16 +821,16 @@ pub(super) fn strip(ui: &Ui, rect: Rect, id: Id, title: &str, segs: &[Seg]) {
     }
     const GAP: f32 = 2.0;
     const LEAST: f32 = 4.0;
-    let bar = Rect::from_min_size(rect.min + vec2(0.0, 20.0), vec2(rect.width(), 13.0));
+    let bar = Rect::from_min_size(rect.min + vec2(0.0, 20.0), vec2(rect.width(), 22.0));
     let room = bar.width() - GAP * (shown.len() - 1) as f32;
-    let share = |s: &Seg| s.value as f32 / total as f32 * room;
-    // What the thin ones take more is taken from the others.
-    let raised: f32 = shown.iter().map(|s| (LEAST - share(s)).max(0.0)).sum();
-    let wide: f32 = shown.iter().map(|s| (share(s) - LEAST).max(0.0)).sum();
+    let shares: Vec<f32> = shown
+        .iter()
+        .map(|s| s.value as f32 / total as f32)
+        .collect();
+    let widths = raised(&shares, room, LEAST);
     let mut x = bar.left();
     let last = shown.len() - 1;
-    for (i, s) in shown.iter().enumerate() {
-        let w = share(s).max(LEAST) - (share(s) - LEAST).max(0.0) / wide.max(1.0) * raised;
+    for (i, (s, w)) in shown.iter().zip(widths).enumerate() {
         let part = Rect::from_min_size(pos2(x, bar.top()), vec2(w, bar.height()));
         x += w + GAP;
         let resp = ui.interact(part.expand2(vec2(1.0, 4.0)), id.with(i), Sense::hover());
@@ -712,6 +884,15 @@ pub(super) fn step_colour(i: usize, n: usize) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_shares_are_seen() {
+        let parts = raised(&[0.99, 0.0065, 0.0035], 100.0, 4.0);
+        assert!((parts.iter().sum::<f32>() - 100.0).abs() < 1e-3);
+        assert_eq!(parts[1..], [4.0, 4.0]);
+        // Large enough all: as they are.
+        assert_eq!(raised(&[0.5, 0.5], 10.0, 1.0), [5.0, 5.0]);
+    }
 
     #[test]
     fn a_map_is_filled_in_proportion() {

@@ -4,9 +4,9 @@
 //! artist heard most) and the cards, in two columns (one in a narrow
 //! window) or across: the albums by year piled up of their covers, the
 //! tracks and artists played most, a shelf of albums not heard yet, the
-//! artists by their tracks, the genres as a map, the quality (bit rates,
-//! formats, sample rates) as strips, lengths, growth, the last plays,
-//! ratings and tags. Every mark shows its numbers under the pointer; a
+//! artists by their tracks, the genres as a map, the formats as a
+//! ring, the bit and sample rates as strips, growth, lengths, the last
+//! plays, ratings and tags. Every mark shows its numbers under the pointer; a
 //! click on an album, an artist or a track goes to it in the library
 //! (`LibraryAction::GoTo`) and closes the window.
 //!
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Color32, FontId, Id, Margin, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 use self::charts::{
-    Column, Meter, Patch, Row, STRIP, Seg, columns, empty, growth, hbars, meters,
+    Column, Meter, Patch, Row, STRIP, Seg, columns, donut, empty, growth, hbars, meters,
     step_colour, strip, treemap,
 };
 use self::walls::{Headline, Item, LIST_ROW, Pictures, Piles};
@@ -378,13 +378,7 @@ fn content(ui: &mut Ui, cx: &mut Cx<'_>) {
 fn headline(s: &Summary, now: u64) -> Headline {
     let (year, month, day) = crate::win::local_date(now + s.length_ms / 1000);
     let until = date_name(year, month, day);
-    let number = |n: u64, en: [&str; 2], ru: [&str; 3]| {
-        let word = match lang() {
-            Lang::En => en[usize::from(n != 1)],
-            Lang::Ru => ru_plural(n, ru[0], ru[1], ru[2]),
-        };
-        (format::number(n), word.to_owned())
-    };
+    let number = counted_apart;
     Headline {
         over: tr!("In your library", "В вашей библиотеке").to_owned(),
         length: tr!(
@@ -428,6 +422,7 @@ enum Kind {
     Unheard,
     Artists,
     Genres,
+    Formats,
     Quality,
     Lengths,
     Added,
@@ -481,17 +476,27 @@ fn cards(s: &Summary, width: f32) -> Vec<Card> {
     if !s.genres.is_empty() {
         out.push(card(Kind::Genres, 300.0));
     }
-    out.push(card(Kind::Quality, CARD_ROUND + 3.0 * STRIP));
-    out.push(card(Kind::Lengths, 270.0));
+    out.push(card(Kind::Formats, 270.0));
+    out.push(card(Kind::Quality, 270.0));
     if s.added.len() >= 2 {
-        out.push(card(Kind::Added, 270.0));
+        out.push(across(Kind::Added, 270.0));
     }
+    out.push(card(Kind::Lengths, 270.0));
     if s.played > 0 {
         out.push(card(Kind::Recency, 270.0));
     }
     out.push(card(Kind::Ratings, rows(5)));
     out.push(card(Kind::Tags, rows(5)));
     out
+}
+
+/// A count and its word apart.
+fn counted_apart(n: u64, en: [&str; 2], ru: [&str; 3]) -> (String, String) {
+    let word = match lang() {
+        Lang::En => en[usize::from(n != 1)],
+        Lang::Ru => ru_plural(n, ru[0], ru[1], ru[2]),
+    };
+    (format::number(n), word.to_owned())
 }
 
 /// A count with its word: `4,942 tracks` / `4 942 трека`.
@@ -796,6 +801,20 @@ fn draw(ui: &mut Ui, cx: &mut Cx<'_>, kind: Kind, rect: Rect) {
     let id = Id::new("statistics").with(kind);
     let s = cx.s;
     match kind {
+        Kind::Formats => {
+            let total: u64 = s.formats.iter().map(|f| f.tracks).sum();
+            let note = tr!(
+                format!("{} kinds of files", s.formats.len()),
+                format!("Типов файлов: {}", s.formats.len())
+            );
+            let plot = card_frame(ui, rect, tr!("Formats", "Форматы"), &note);
+            let centre = counted_apart(
+                total,
+                ["track", "tracks"],
+                ["трек", "трека", "треков"],
+            );
+            donut(ui, plot, id, &format_segs(s), total, centre);
+        }
         Kind::Quality => {
             let known: u64 = s.bitrates.iter().sum();
             let [mono, stereo, more] = s.channels;
@@ -823,7 +842,6 @@ fn draw(ui: &mut Ui, cx: &mut Cx<'_>, kind: Kind, rect: Rect) {
                     tr!("Bit rate, kbps", "Битрейт, кбит/с"),
                     bitrate_segs(s),
                 ),
-                (tr!("Format", "Формат"), format_segs(s)),
                 (
                     tr!("Sample rate", "Частота дискретизации"),
                     sample_rate_segs(s),
