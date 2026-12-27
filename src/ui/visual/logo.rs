@@ -1,7 +1,8 @@
 //! No visualization: the app icon and the name in the middle of the
 //! display, "AMP" in the accent, over a faint glow of it. Now and then,
-//! rarely, something happens to them, one of three by turns: a searchlight
-//! in the dark (`spotlight`), a discharge (`discharge`), or a gleam of light that sweeps across the bolt and the name, slanted
+//! rarely, something happens to them, one of four by turns: a searchlight
+//! in the dark (`spotlight`), a discharge (`discharge`), they melt
+//! (`quicksilver`), or a gleam of light that sweeps across the bolt and the name, slanted
 //! as a reflection on metal and broken into colours as by a prism: azure
 //! before it, white in it, violet and rose cooling behind. A soft light
 //! goes behind it, sparks fly off where it passes (`sparks`), and a star
@@ -12,6 +13,7 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, TextureHandle, Vec2, pos2, vec2};
 use super::draw::{Rng, ellipse, glow, lerp, smoothstep, spot};
 use super::scene::{Scene, Sound};
 use super::discharge::{self, Discharge};
+use super::quicksilver::{self, Quicksilver};
 use super::relief::{self, Glyph, Relief, Shapes};
 use super::spotlight::{self, Spotlight};
 use crate::palette;
@@ -36,24 +38,25 @@ enum Effect {
     Gleam,
     Spotlight,
     Discharge,
+    Quicksilver,
 }
 
 impl Effect {
+    /// In the order they come.
+    const ALL: [Effect; 4] = [Effect::Gleam, Effect::Spotlight, Effect::Discharge, Effect::Quicksilver];
+
     fn lasts(self) -> f64 {
         match self {
             Effect::Gleam => SHINE_S,
             Effect::Spotlight => spotlight::LASTS_S,
             Effect::Discharge => discharge::LASTS_S,
+            Effect::Quicksilver => quicksilver::LASTS_S,
         }
     }
 
     /// The one after it.
     fn next(self) -> Effect {
-        match self {
-            Effect::Gleam => Effect::Spotlight,
-            Effect::Spotlight => Effect::Discharge,
-            Effect::Discharge => Effect::Gleam,
-        }
+        Effect::ALL[(self as usize + 1) % Effect::ALL.len()]
     }
 }
 
@@ -61,6 +64,7 @@ impl Effect {
 enum Stage {
     Spotlight(Spotlight),
     Discharge(Discharge),
+    Quicksilver(Quicksilver),
 }
 
 impl Stage {
@@ -68,6 +72,7 @@ impl Stage {
         match self {
             Stage::Spotlight(s) => s.relief(),
             Stage::Discharge(d) => d.relief(),
+            Stage::Quicksilver(q) => q.relief(),
         }
     }
 }
@@ -85,8 +90,8 @@ pub struct Logo {
     shine: Option<f64>,
     /// The effect going on, else the last one; the first at random.
     effect: Effect,
-    /// The logo made ready for the searchlight or the discharge, while it
-    /// goes on.
+    /// The logo made ready for the effect that takes its place, while
+    /// it goes on.
     stage: Option<Stage>,
     /// `METALAMP_LOGO_SHINE=<seconds>`: an effect that often, from the
     /// start, to look at them.
@@ -104,7 +109,7 @@ impl Default for Logo {
             mask: None,
             next: None,
             shine: None,
-            effect: [Effect::Gleam, Effect::Spotlight, Effect::Discharge][(rng.unit() * 3.0) as usize],
+            effect: Effect::ALL[rng.next() as usize % Effect::ALL.len()],
             stage: None,
             every: std::env::var("METALAMP_LOGO_SHINE")
                 .ok()
@@ -245,19 +250,22 @@ impl Logo {
         let painter = &painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let layout = self.layout(painter, rect);
         match (self.effect, phase) {
-            (Effect::Spotlight | Effect::Discharge, Some(t)) => self.draw_stage(painter, rect, &layout, t),
-            _ => {
+            (Effect::Gleam, _) | (_, None) => {
                 self.stage = None;
                 self.draw_gleam(painter, rect, &layout, phase);
             }
+            (_, Some(t)) => self.draw_stage(painter, rect, &layout, t),
         }
     }
 
-    /// The searchlight or the discharge at `t` of it, in the logo's place.
+    /// An effect in the logo's place at `t` of it.
     fn draw_stage(&mut self, painter: &Painter, rect: Rect, layout: &Layout, t: f32) {
         let mut mesh = Mesh::default();
-        let discharged = self.effect == Effect::Discharge;
-        let down = if discharged { discharge::down(t) } else { spotlight::down(t) };
+        let down = match self.effect {
+            Effect::Discharge => discharge::down(t),
+            Effect::Quicksilver => quicksilver::down(t),
+            _ => spotlight::down(t),
+        };
         let glow = 0.11 * (1.0 - down);
         soft(&mut mesh, rect.center(), glow_reach(layout, rect), palette::accent(), glow);
         painter.add(mesh);
@@ -274,17 +282,17 @@ impl Logo {
         let ppp = painter.ctx().pixels_per_point();
         if self.stage.as_ref().is_none_or(|s| !s.relief().fits(&shapes, ppp)) {
             let pixels = crate::embedded_icon(icon.size()[0] as u32);
-            self.stage = Some(if discharged {
-                let relief = Relief::new(painter, shapes, pixels, discharge::PAST);
-                Stage::Discharge(Discharge::new(relief, self.seed))
-            } else {
-                let relief = Relief::new(painter, shapes, pixels, spotlight::PAST);
-                Stage::Spotlight(Spotlight::new(relief, self.seed))
+            let relief = |past: f32| Relief::new(painter, shapes, pixels, past);
+            self.stage = Some(match self.effect {
+                Effect::Discharge => Stage::Discharge(Discharge::new(relief(discharge::PAST), self.seed)),
+                Effect::Quicksilver => Stage::Quicksilver(Quicksilver::new(relief(quicksilver::PAST), self.seed)),
+                _ => Stage::Spotlight(Spotlight::new(relief(spotlight::PAST), self.seed)),
             });
         }
         match &mut self.stage {
             Some(Stage::Spotlight(s)) => s.paint(painter, t),
             Some(Stage::Discharge(d)) => d.paint(painter, t),
+            Some(Stage::Quicksilver(q)) => q.paint(painter, t),
             None => {}
         }
     }
@@ -631,13 +639,11 @@ impl Scene for Logo {
 mod tests {
     use super::*;
 
-    const EFFECTS: [Effect; 3] = [Effect::Gleam, Effect::Spotlight, Effect::Discharge];
-
     #[test]
     fn gleams_come_rarely_and_are_not_shown_late() {
         let mut logo = Logo {
             every: None,
-            effect: Effect::Discharge,
+            effect: Effect::Quicksilver,
             ..Logo::default()
         };
         assert_eq!(logo.step(10.0), None);
@@ -671,10 +677,10 @@ mod tests {
     fn the_effects_paint_in_any_display() {
         let ctx = egui::Context::default();
         let sizes = [vec2(1.0, 1.0), vec2(40.0, 12.0), vec2(164.0, 36.0), vec2(760.0, 118.0)];
-        for (size, effect) in sizes.iter().flat_map(|&s| EFFECTS.map(|e| (s, e))) {
+        for (size, effect) in sizes.iter().flat_map(|&s| Effect::ALL.map(|e| (s, e))) {
             let rect = Rect::from_min_size(pos2(3.0, 3.0), size);
             let mut logo = Logo { effect, ..Logo::default() };
-            for phase in [None, Some(0.0), Some(0.2), Some(0.3), Some(0.33), Some(0.42), Some(0.5), Some(0.99)] {
+            for phase in [None, Some(0.0), Some(0.2), Some(0.3), Some(0.33), Some(0.42), Some(0.5), Some(0.68), Some(0.99)] {
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     logo.draw(ui.painter(), rect, phase);
                 });
@@ -709,8 +715,8 @@ mod tests {
     fn the_relief_takes_the_logos_place_unseen() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 118.0));
         let scales = [1.0, 1.5, 2.0];
-        let both = [Effect::Spotlight, Effect::Discharge];
-        for (scale, effect) in scales.iter().flat_map(|&s| both.map(|e| (s, e))) {
+        let staged = [Effect::Spotlight, Effect::Discharge, Effect::Quicksilver];
+        for (scale, effect) in scales.iter().flat_map(|&s| staged.map(|e| (s, e))) {
             let mut renderer = crate::ui::raster::Renderer::new(scale);
             renderer.smooth = true;
             let mut logo = Logo { effect, ..Logo::default() };
@@ -734,7 +740,7 @@ mod tests {
     fn logo_costs() {
         let ctx = egui::Context::default();
         let displays = [(vec2(760.0, 118.0), 1.0), (vec2(1400.0, 118.0), 2.0)];
-        for ((size, scale), effect) in displays.iter().flat_map(|&d| EFFECTS.map(|e| (d, e))) {
+        for ((size, scale), effect) in displays.iter().flat_map(|&d| Effect::ALL.map(|e| (d, e))) {
             let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
             let mut logo = Logo { effect, ..Logo::default() };
             let mut took = Vec::new();
@@ -778,6 +784,13 @@ mod tests {
     #[ignore]
     fn logo_discharge_frames() {
         frames(Effect::Discharge, &[0.16, 0.23, 0.29, 0.302, 0.32, 0.345, 0.38, 0.42, 0.47, 0.55, 0.65, 0.8]);
+    }
+
+    /// Likewise of the quicksilver.
+    #[test]
+    #[ignore]
+    fn logo_quicksilver_frames() {
+        frames(Effect::Quicksilver, &[0.09, 0.17, 0.22, 0.26, 0.30, 0.35, 0.43, 0.49, 0.53, 0.58, 0.64, 0.70, 0.73, 0.76, 0.85, 0.92]);
     }
 
     fn frames(effect: Effect, phases: &[f32]) {

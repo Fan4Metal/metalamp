@@ -29,6 +29,7 @@ pub mod lightning;
 pub mod logo;
 pub mod marble;
 pub mod piano;
+pub mod quicksilver;
 pub mod relief;
 pub mod ribbons;
 pub mod ridges;

@@ -1,5 +1,5 @@
 //! The logo's shapes in relief, lit pixel by pixel: what its effects
-//! (`spotlight`, `discharge`) paint in the logo's place. Made out of the
+//! (`spotlight`, `discharge`, `quicksilver`) paint in the logo's place. Made out of the
 //! icon and the glyphs as they are painted, at the screen's pixels, so the
 //! picture with the lights up is the logo itself.
 
@@ -241,21 +241,46 @@ impl Relief {
     /// the pixel `i` at `p`, the light added there and the shape's colour
     /// (black where there is none).
     pub fn picture(&self, swapped: f32, light: impl Fn(usize, Pos2) -> ([f32; 3], [f32; 3]) + Sync) -> ColorImage {
+        self.raster(|i, p| {
+            let (added, shape) = light(i, p);
+            let c = self.cover[i];
+            let [r, g, b] = std::array::from_fn(|k| {
+                ((added[k] + shape[k] * c * swapped).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+            });
+            // The light is added to the display, the shapes cover it.
+            Color32::from_rgba_premultiplied(r, g, b, (c * swapped * 255.0 + 0.5) as u8)
+        })
+    }
+
+    /// The picture of `colour` for each pixel `i` at `p`.
+    pub fn raster(&self, colour: impl Fn(usize, Pos2) -> Color32 + Sync) -> ColorImage {
         let mut pixels = vec![Color32::TRANSPARENT; self.w * self.h];
         pixels.par_chunks_mut(self.w).enumerate().for_each(|(y, row)| {
             for (x, pixel) in row.iter_mut().enumerate() {
-                let i = y * self.w + x;
-                let p = pos2(x as f32 + 0.5, y as f32 + 0.5) / self.ppp;
-                let (added, shape) = light(i, p);
-                let c = self.cover[i];
-                let [r, g, b] = std::array::from_fn(|k| {
-                    ((added[k] + shape[k] * c * swapped).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-                });
-                // The light is added to the display, the shapes cover it.
-                *pixel = Color32::from_rgba_premultiplied(r, g, b, (c * swapped * 255.0 + 0.5) as u8);
+                *pixel = colour(y * self.w + x, pos2(x as f32 + 0.5, y as f32 + 0.5) / self.ppp);
             }
         });
         ColorImage::new([self.w, self.h], pixels)
+    }
+
+    /// The picture's size in pixels, and how many there are to a point.
+    pub fn pixels(&self) -> [usize; 2] {
+        [self.w, self.h]
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.ppp
+    }
+
+    /// Where the shapes are solid: every other pixel, or fewer at a high
+    /// density.
+    pub fn solid_places(&self) -> Vec<Pos2> {
+        let every = ((1.2 * self.ppp).round() as usize).max(1);
+        (0..self.w * self.h)
+            .filter(|i| (i % self.w).is_multiple_of(every) && (i / self.w).is_multiple_of(every))
+            .filter(|&i| self.cover[i] > 0.7)
+            .map(|i| pos2((i % self.w) as f32 + 0.5, (i / self.w) as f32 + 0.5) / self.ppp)
+            .collect()
     }
 
     /// Paints `image` in its place, moved by `shift`.
