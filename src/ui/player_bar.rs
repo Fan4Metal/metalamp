@@ -109,9 +109,6 @@ pub struct NowPlaying<'a> {
     pub mute: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
-    /// The visualization at all (the settings' switch): off, the display
-    /// takes no click and has no menu.
-    pub visual_enabled: bool,
     /// A click on the display goes on to the next visualization.
     pub visual_click: bool,
     /// The look in use, for the colours' swatches in the display's menu.
@@ -322,9 +319,8 @@ fn time(
 
 /// The visualization painted in `inner` of `display`; a click on the
 /// display goes on to the next one, the right button lists them. `logo`:
-/// "No visualization", or the visualization switched off, shows the
-/// program's name (the full bar), else the room stays dark (the narrow
-/// bar's, under the time).
+/// "No visualization" shows the program's name (the full bar), else the
+/// room stays dark (the narrow bar's, under the time).
 #[allow(clippy::too_many_arguments)]
 fn visual_display(
     ui: &mut Ui,
@@ -339,14 +335,6 @@ fn visual_display(
     // The own scheme's panel hangs under it, wherever it goes.
     ui.ctx()
         .data_mut(|d| d.insert_temp(crate::ui::scheme_window::display_id(), display));
-    // Switched off in the settings (or by its key): the logo (or the dark
-    // room), and no click and no menu.
-    if !now.visual_enabled {
-        if logo {
-            visual.paint(painter, inner);
-        }
-        return;
-    }
     if logo || now.visual != Visual::Off {
         visual.paint(painter, inner);
     }
@@ -1224,7 +1212,6 @@ mod tests {
                     mute: false,
                     shuffle: false,
                     repeat: Repeat::Off,
-                    visual_enabled: false,
                     visual_click: false,
                     look,
                     eq: false,
@@ -1283,7 +1270,6 @@ mod tests {
                 mute: false,
                 shuffle: false,
                 repeat: Repeat::Off,
-                visual_enabled: false,
                 visual_click: false,
                 look: crate::palette::Look::default(),
                 eq: false,

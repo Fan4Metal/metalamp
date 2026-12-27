@@ -55,10 +55,6 @@ pub struct Settings {
     /// In the player and playlist layout, the playlist folded away: the
     /// window is the player bar alone (`Shape::Player`).
     pub player_only: bool,
-    /// The visualization at all (the settings' switch): off, its display
-    /// is dark and takes no click; on, `visualization` is the one chosen,
-    /// "none" among them.
-    pub visual_enabled: bool,
     /// A click on the visualization goes on to the next one (the right
     /// button lists them either way).
     pub visual_click: bool,
@@ -138,6 +134,10 @@ pub struct Settings {
     /// and playlist layout (each its own: `visual`).
     pub visualization: Visual,
     pub playlist_visualization: Visual,
+    /// Each layout's last one before "No visualization", which the key
+    /// `visualization` brings back (`toggle_visual`).
+    pub visual_last: Visual,
+    pub playlist_visual_last: Visual,
     /// The output device's endpoint id (empty: Windows' default) and its
     /// name, shown while it is not present.
     pub output_device: String,
@@ -1003,7 +1003,6 @@ impl Default for Settings {
             player_window: None,
             window_layout: WindowLayout::default(),
             player_only: false,
-            visual_enabled: true,
             visual_click: true,
             visual_colours: Default::default(),
             playlist_visual_colours: Default::default(),
@@ -1041,6 +1040,8 @@ impl Default for Settings {
             bar_layout: BarLayout::default(),
             visualization: Visual::default(),
             playlist_visualization: Visual::default(),
+            visual_last: Visual::default(),
+            playlist_visual_last: Visual::default(),
             output_device: String::new(),
             output_device_name: String::new(),
             line_in_device: String::new(),
@@ -1257,11 +1258,33 @@ impl Settings {
         }
     }
 
-    pub fn visual_mut(&mut self) -> &mut Visual {
-        match self.window_layout {
-            WindowLayout::Library => &mut self.visualization,
-            WindowLayout::Playlist => &mut self.playlist_visualization,
+    /// Chooses the visualization of the window layout in use; `Off` keeps
+    /// the one before it.
+    pub fn set_visual(&mut self, visual: Visual) {
+        let (now, last) = match self.window_layout {
+            WindowLayout::Library => (&mut self.visualization, &mut self.visual_last),
+            WindowLayout::Playlist => (
+                &mut self.playlist_visualization,
+                &mut self.playlist_visual_last,
+            ),
+        };
+        if visual == Visual::Off && *now != Visual::Off {
+            *last = *now;
         }
+        *now = visual;
+    }
+
+    /// The visualization off, or the last one back.
+    pub fn toggle_visual(&mut self) {
+        let last = match self.window_layout {
+            WindowLayout::Library => self.visual_last,
+            WindowLayout::Playlist => self.playlist_visual_last,
+        };
+        self.set_visual(match (self.visual(), last) {
+            (Visual::Off, Visual::Off) => Visual::default(),
+            (Visual::Off, last) => last,
+            _ => Visual::Off,
+        });
     }
 
     /// The visualization's colours of the window layout in use (`look`
@@ -1270,16 +1293,6 @@ impl Settings {
         match self.window_layout {
             WindowLayout::Library => &mut self.visual_colours,
             WindowLayout::Playlist => &mut self.playlist_visual_colours,
-        }
-    }
-
-    /// The visualization shown: the layout's while the switch is on, else
-    /// none.
-    pub fn visual_shown(&self) -> Visual {
-        if self.visual_enabled {
-            self.visual()
-        } else {
-            Visual::Off
         }
     }
 
@@ -1297,6 +1310,9 @@ impl Settings {
                 file.insert("playlist_under_shown".into(), Value::Bool(shown));
             }
         }
+        // Before "No visualization" was the only way to have none, a switch
+        // turned it off in both layouts, the ones chosen kept.
+        let switched_off = file.get("visual_enabled") == Some(&Value::Bool(false));
         // Before the equalizer's bands were octaves: its sliders and the
         // saved presets' read on them.
         let octaves = |v: &mut Value| {
@@ -1347,7 +1363,19 @@ impl Settings {
                 merged.insert(key, default);
             }
         }
-        serde_json::from_value(Value::Object(merged)).ok()
+        let mut settings: Settings = serde_json::from_value(Value::Object(merged)).ok()?;
+        if switched_off {
+            for (now, last) in [
+                (&mut settings.visualization, &mut settings.visual_last),
+                (
+                    &mut settings.playlist_visualization,
+                    &mut settings.playlist_visual_last,
+                ),
+            ] {
+                *last = std::mem::replace(now, Visual::Off);
+            }
+        }
+        Some(settings)
     }
 
     pub fn save(&self) {
@@ -1528,22 +1556,44 @@ mod tests {
     }
 
     #[test]
-    fn the_visualization_switch_keeps_the_one_chosen() {
+    fn no_visualization_keeps_the_one_before() {
         let mut s = Settings {
             visualization: Visual::Scope,
-            visual_enabled: false,
             ..Settings::default()
         };
-        assert_eq!(s.visual_shown(), Visual::Off);
-        s.visual_enabled = true;
-        assert_eq!(s.visual_shown(), Visual::Scope);
+        s.toggle_visual();
+        assert_eq!(s.visual(), Visual::Off);
+        s.toggle_visual();
+        assert_eq!(s.visual(), Visual::Scope);
+        // From the list too, and chosen twice.
+        s.set_visual(Visual::Off);
+        s.set_visual(Visual::Off);
+        s.toggle_visual();
+        assert_eq!(s.visual(), Visual::Scope);
         // Each window layout its own.
         s.window_layout = WindowLayout::Playlist;
-        assert_eq!(s.visual_shown(), Visual::default());
-        *s.visual_mut() = Visual::Waveform;
+        assert_eq!(s.visual(), Visual::default());
+        s.set_visual(Visual::Waveform);
+        s.toggle_visual();
         assert_eq!(s.visualization, Visual::Scope);
         s.window_layout = WindowLayout::Library;
-        assert_eq!(s.visual_shown(), Visual::Scope);
+        assert_eq!(s.visual(), Visual::Scope);
+        // Nothing to bring back: the default.
+        s.visualization = Visual::Off;
+        s.visual_last = Visual::Off;
+        s.toggle_visual();
+        assert_eq!(s.visual(), Visual::default());
+        s.set_visual(Visual::Scope);
+        // Switched off by the older switch: off in both, the ones chosen
+        // brought back by the key.
+        let old = br#"{"visual_enabled":false,"visualization":"scope"}"#;
+        let mut read = Settings::from_json(old).unwrap();
+        assert_eq!(read.visual(), Visual::Off);
+        assert_eq!(read.playlist_visualization, Visual::Off);
+        read.toggle_visual();
+        assert_eq!(read.visual(), Visual::Scope);
+        let on = br#"{"visual_enabled":true,"visualization":"scope"}"#;
+        assert_eq!(Settings::from_json(on).unwrap().visual(), Visual::Scope);
         // And its own colours.
         use crate::palette::VisualColours;
         *s.visual_colours_mut() = VisualColours::Fire;

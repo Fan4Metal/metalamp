@@ -79,7 +79,6 @@ fn piece(ui: &mut egui::Ui, rect: Rect, look: Look, visual: &mut Visualizer) {
         mute: false,
         shuffle: true,
         repeat: Repeat::Off,
-        visual_enabled: true,
         visual_click: true,
         look,
         eq: true,

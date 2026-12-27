@@ -1363,26 +1363,26 @@ fn visuals_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Visualization", "Визуализация"),
             Some(tr!(
-                "Of the window's present layout: each keeps its own.\nIt shows on the right of the player bar with a visualization. The right button on it lists them all, \"No visualization\" (the program's name) among them. Switched off here, it shows the program's name (the narrow player's room stays dark), takes no clicks and no time.",
-                "Для нынешнего вида окна: у каждого вида она своя.\nПоказывается справа на панели плеера с визуализацией. Правая кнопка на ней открывает список, в том числе «Без визуализации» (название программы). Выключенная здесь, она показывает название программы (в узком плеере место остаётся тёмным), не отзывается на щелчки и не тратит время."
+                "Of the window's present layout: each keeps its own.\nIt shows on the right of the player bar with a visualization. The right button on it lists them all, \"No visualization\" among them: the program's name (the narrow player's room stays dark), and no time taken. A key can turn the visualization off and back on (the Keys page).",
+                "Для нынешнего вида окна: у каждого вида она своя.\nПоказывается справа на панели плеера с визуализацией. Правая кнопка на ней открывает список, в том числе «Без визуализации»: видно название программы (в узком плеере место остаётся тёмным), время не тратится. Выключать и возвращать визуализацию может и клавиша (страница «Клавиши»)."
             )),
             CONTROL,
             |ui| {
-                switch(ui, &mut settings.visual_enabled);
-                let on = settings.visual_enabled;
-                ui.add_enabled_ui(on, |ui| {
-                    egui::ComboBox::from_id_salt("settings_visual")
-                        .selected_text(settings.visual().label())
-                        .width(CONTROL - 70.0)
-                        .show_level(ui, |ui| {
-                            for v in Visual::ALL {
-                                if v.starts_group() {
-                                    ui.separator();
-                                }
-                                ui.selectable_value(settings.visual_mut(), v, v.label());
+                let mut visual = settings.visual();
+                egui::ComboBox::from_id_salt("settings_visual")
+                    .selected_text(visual.label())
+                    .width(CONTROL)
+                    .show_level(ui, |ui| {
+                        for v in Visual::ALL {
+                            if v.starts_group() {
+                                ui.separator();
                             }
-                        });
-                });
+                            ui.selectable_value(&mut visual, v, v.label());
+                        }
+                    });
+                if visual != settings.visual() {
+                    settings.set_visual(visual);
+                }
             },
         );
         divider(ui);
@@ -1398,9 +1398,7 @@ fn visuals_page(ui: &mut Ui, settings: &mut Settings) {
             )),
             CONTROL,
             |ui| {
-                ui.add_enabled_ui(settings.visual_enabled, |ui| {
-                    switch(ui, &mut settings.visual_click);
-                });
+                switch(ui, &mut settings.visual_click);
             },
         );
     });
@@ -1415,8 +1413,8 @@ fn visuals_page(ui: &mut Ui, settings: &mut Settings) {
             ACCENTS_WIDTH,
             |ui| {
                 let look = settings.look();
-                ui.add_enabled_ui(settings.visual_enabled, |ui| {
-                    let visual = settings.visual();
+                let visual = settings.visual();
+                ui.add_enabled_ui(visual != Visual::Off, |ui| {
                     visual_colours(ui, settings.visual_colours_mut(), look, visual);
                 });
             },
@@ -1434,7 +1432,7 @@ fn visuals_page(ui: &mut Ui, settings: &mut Settings) {
                 |ui| {
                     let look = settings.look();
                     let visual = settings.visual();
-                    ui.add_enabled_ui(settings.visual_enabled, |ui| {
+                    ui.add_enabled_ui(visual != Visual::Off, |ui| {
                         scheme_editor(ui, &mut settings.visual_scheme, look, visual);
                     });
                 },
@@ -4186,7 +4184,8 @@ fn copy_page(page: Page, to: &mut Settings, from: &Settings) {
         Page::Visuals => copy!(
             visualization,
             playlist_visualization,
-            visual_enabled,
+            visual_last,
+            playlist_visual_last,
             visual_click,
             visual_colours,
             playlist_visual_colours,

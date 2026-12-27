@@ -1035,7 +1035,6 @@ impl App {
             heading,
             layout: self.bar_layout(),
             visual: self.settings.visual(),
-            visual_enabled: self.settings.visual_enabled,
             visual_click: self.settings.visual_click,
             look: self.settings.look(),
             status: self.player.status,
@@ -1081,7 +1080,7 @@ impl App {
         let size = player_bar::visual_size(self.bar_layout(), ui.max_rect());
         let mut heard = std::mem::take(&mut self.heard);
         let mut side = std::mem::take(&mut self.heard_side);
-        let visual = self.settings.visual_shown();
+        let visual = self.settings.visual();
         // Only the stereo displays need the side. What the device holds
         // and plays next comes too: the analysis looks ahead into it.
         let stereo = self.visual.wants_stereo(visual);
@@ -1158,7 +1157,7 @@ impl App {
                     self.place_changed = Some(Instant::now());
                 }
                 BarCmd::Visual(v) => {
-                    *self.settings.visual_mut() = v;
+                    self.settings.set_visual(v);
                     self.place_changed = Some(Instant::now());
                 }
                 BarCmd::VisualColours(c) => {
@@ -1355,7 +1354,7 @@ impl App {
                 self.place_changed = Some(Instant::now());
             }
             Cmd::Visualization => {
-                self.settings.visual_enabled = !self.settings.visual_enabled;
+                self.settings.toggle_visual();
                 self.place_changed = Some(Instant::now());
             }
             // From the mini player: the whole window first, back in its
@@ -2638,7 +2637,7 @@ impl eframe::App for App {
         // the compact bar, the window minimized) only the time, the seek
         // bar and the taskbar's progress move.
         let shown = self.bar_layout() != crate::settings::BarLayout::Classic
-            && self.settings.visual_shown() != crate::settings::Visual::Off
+            && self.settings.visual() != crate::settings::Visual::Off
             && !self.settings.mini
             && ctx.input(|i| i.viewport().minimized) != Some(true);
         let moving = match self.player.status {
