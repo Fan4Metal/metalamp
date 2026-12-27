@@ -176,18 +176,39 @@ fn limiter_state(ui: &mut egui::Ui, dsp: &mut DspSettings) {
 
 /// "Unprocessed", lit while the sound is heard without the equalizer and
 /// the enhancer, as loud as with them; greyed with nothing to compare.
-fn compare_button(ui: &mut egui::Ui, dsp: &DspSettings, compare: &mut bool) {
+fn compare_button(
+    ui: &mut egui::Ui,
+    dsp: &DspSettings,
+    compare: &mut bool,
+) -> egui::Response {
     // The selection's colour alone is hardly seen on the window's ground.
     let text = RichText::new(tr!("Unprocessed", "Без обработки")).size(font::TEXT);
-    let button = if *compare {
-        egui::Button::new(text.color(palette::accent()))
-            .stroke(egui::Stroke::new(1.0, palette::accent()))
+    let (button, line) = if *compare {
+        (
+            egui::Button::new(text.color(palette::accent())),
+            palette::accent(),
+        )
     } else {
-        // As wide as the lit one.
-        egui::Button::new(text).stroke(egui::Stroke::new(1.0, palette::line()))
+        (egui::Button::new(text), palette::line())
     };
+    // The outline through the style, not `Button::stroke`: egui takes the
+    // style's outline off the padding, none at rest and a point under the
+    // pointer, so with one given to the button it shrank as the pointer
+    // came over it.
     let response = ui
-        .add_enabled(dsp.eq || dsp.enhancer, button)
+        .scope(|ui| {
+            let w = &mut ui.visuals_mut().widgets;
+            for v in [
+                &mut w.noninteractive,
+                &mut w.inactive,
+                &mut w.hovered,
+                &mut w.active,
+            ] {
+                v.bg_stroke = egui::Stroke::new(1.0, line);
+            }
+            ui.add_enabled(dsp.eq || dsp.enhancer, button)
+        })
+        .inner
         .on_hover_text(tr!(
             "The sound without the equalizer and the enhancer, as loud as with them: what they change is heard, not how loud it is. Another click, a change of the settings or closing the window brings them back.",
             "Звук без эквалайзера и улучшения на той же громкости, что с ними: слышно, что они меняют, а не насколько громче. Повторный щелчок, изменение настроек или закрытие окна возвращает обработку."
@@ -199,6 +220,7 @@ fn compare_button(ui: &mut egui::Ui, dsp: &DspSettings, compare: &mut bool) {
     if response.clicked() {
         *compare = !*compare;
     }
+    response
 }
 
 /// The window of its own's title, by which it is found.
@@ -462,5 +484,71 @@ impl EqWindow {
                 });
         });
         close
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The button and its text stay where they are, whatever the pointer
+    /// does and whether it is lit or greyed.
+    #[test]
+    fn the_compare_button_keeps_still() {
+        fn text_at(shape: &egui::Shape) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(text_at),
+                egui::Shape::Text(text) => Some(text.pos),
+                _ => None,
+            }
+        }
+        let look = |pointer: Option<(Pos2, bool)>, on: bool, mut compare: bool| {
+            let ctx = egui::Context::default();
+            let dsp = DspSettings {
+                eq: on,
+                enhancer: false,
+                ..Default::default()
+            };
+            let (mut rect, mut text, mut hovered) = (Rect::NOTHING, None, false);
+            for frame in 0..3 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    ..Default::default()
+                };
+                if let Some((pos, down)) = pointer {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    if down && frame == 1 {
+                        input.events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                }
+                let mut out = ctx.run_ui(input, |ui| {
+                    crate::ui::settings::round_widgets(ui);
+                    let response = compare_button(ui, &dsp, &mut compare);
+                    (rect, hovered) = (response.rect, response.hovered());
+                });
+                out.textures_delta.clear();
+                text = out.shapes.iter().find_map(|s| text_at(&s.shape));
+            }
+            (rect, text.expect("the button's text"), hovered)
+        };
+        let (rect, text, hovered) = look(None, true, false);
+        assert!(!hovered);
+        let over = rect.center();
+        for (pointer, on, compare) in [
+            (Some((over, false)), true, false),
+            (Some((over, true)), true, false),
+            (None, true, true),
+            (Some((over, false)), true, true),
+            (None, false, false),
+        ] {
+            let now = look(pointer, on, compare);
+            assert_eq!(now.2, pointer.is_some(), "under the pointer");
+            assert_eq!((now.0, now.1), (rect, text), "{pointer:?} {on} {compare}");
+        }
     }
 }
