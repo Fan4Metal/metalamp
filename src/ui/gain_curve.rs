@@ -1,8 +1,7 @@
-//! What the enhancer does to the sound now, with the equalizer after it
-//! while that is on, over the frequencies: a line in dB, up where it raises and down where it lowers, moving with the
+//! What the enhancer and the equalizer after it do to the sound now, those
+//! of them that are on, over the frequencies: a line in dB, up where it raises and down where it lowers, moving with the
 //! music, and faintly behind it how far it moved in the last seconds. In
-//! the sound tuning window, over the enhancer's controls, which may be
-//! folded away.
+//! the sound tuning window, over both of them.
 
 use egui::{Align2, Color32, FontId, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 
@@ -131,8 +130,8 @@ fn smooth(values: &[f32; GAIN_POINTS], at: f32) -> f32 {
     b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
 }
 
-/// The curve in the width there is; `on`: the enhancer is heard, else the
-/// line of none is drawn, weak.
+/// The curve in the width there is; `on`: one of the two is heard, else
+/// the line of none is drawn, weak.
 pub fn show(ui: &mut Ui, curve: &GainCurve, on: bool) -> Response {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT + FOOT), Sense::hover());
@@ -200,15 +199,6 @@ pub fn show(ui: &mut Ui, curve: &GainCurve, on: bool) -> Response {
         let stroke = Stroke::new(2.0, palette::text_weak().gamma_multiply(0.5));
         painter.hline(plot.x_range(), y(0.0), stroke);
     }
-    if on && curve.eq.is_some() {
-        painter.text(
-            plot.left_top() + vec2(8.0, 5.0),
-            Align2::LEFT_TOP,
-            tr!("with the equalizer", "вместе с эквалайзером"),
-            small,
-            palette::text_weak(),
-        );
-    }
     if on
         && let Some(pointer) = response.hover_pos().filter(|p| plot.contains(*p))
     {
@@ -228,8 +218,8 @@ pub fn show(ui: &mut Ui, curve: &GainCurve, on: bool) -> Response {
         );
     }
     response.on_hover_text(tr!(
-        "What the enhancer does to the sound now, with the equalizer while it is on: above the line of 0 dB it raises these frequencies, under it it lowers them. The faint band shows how far it moved in the last seconds.",
-        "Что улучшение делает со звуком сейчас, вместе с эквалайзером, если он включён: выше линии 0 дБ эти частоты поднимаются, ниже — опускаются. Бледная полоса показывает, как далеко кривая уходила за последние секунды."
+        "What the equalizer and the enhancer do to the sound now, those of them that are on, together: above the line of 0 dB these frequencies are raised, under it lowered. The faint band shows how far it moved in the last seconds.",
+        "Что эквалайзер и улучшение вместе (то из них, что включено) делают со звуком сейчас: выше линии 0 дБ эти частоты поднимаются, ниже — опускаются. Бледная полоса показывает, как далеко кривая уходила за последние секунды."
     ))
 }
 

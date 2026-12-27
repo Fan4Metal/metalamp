@@ -167,6 +167,7 @@ fn shots() -> Vec<Shot> {
         }),
         shot("eq_controls")
             .with(|s| {
+                s.dsp.enhancer = false;
                 s.eq_bands_open = false;
                 s.eq_enhancer_open = true;
                 s.dsp.eq = true;
@@ -212,7 +213,10 @@ fn shots() -> Vec<Shot> {
         shot("menu_sort").click(400.0, 195.0, Primary),
         shot("small").sized(900.0, 560.0),
         shot("eq_off")
-            .with(|s| s.dsp.enhancer = false)
+            .with(|s| {
+                s.dsp.enhancer = false;
+                s.dsp.eq = false;
+            })
             .open(|a, _| {
                 a.eq_window
                     .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));

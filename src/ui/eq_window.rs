@@ -1,8 +1,8 @@
 //! The sound tuning window, opened by the player bar's button under it:
-//! the same equalizer as the settings window's Sound page (the switch,
+//! on top the curve of what the equalizer and the enhancer do to the sound
+//! now (`gain_curve.rs`), then the same equalizer as the settings window's Sound page (the switch,
 //! the presets, one's own presets, the sliders) and under it the
-//! enhancer (its switch, presets, what it does now (`gain_curve.rs`) and
-//! its controls), each a section whose sliders fold away (kept in the settings), on a card of its own,
+//! enhancer (its switch, presets and controls), each a section whose sliders fold away (kept in the settings), on a card of its own,
 //! the limiter's state beside the cross (a click switches it) and what
 //! it takes off now, and beside the title the comparison with the
 //! unprocessed sound.
@@ -26,9 +26,11 @@ const WIDTH: f32 = 560.0;
 const MARGIN: i8 = 16;
 /// Kept from the window's edges and from the button.
 const GAP: f32 = 6.0;
-/// The window's height until it has been laid out once (about the
-/// equalizer's and the enhancer's together, the margins with them).
-const HEIGHT: f32 = 540.0;
+/// The window's height until it has been laid out once: with both sections
+/// folded, and what the equalizer's sliders and the enhancer's controls add.
+const HEIGHT: f32 = 275.0;
+const BANDS_HEIGHT: f32 = 210.0;
+const CONTROLS_HEIGHT: f32 = 200.0;
 
 #[derive(Default)]
 pub struct EqWindow {
@@ -58,7 +60,7 @@ pub struct EqWindow {
     pub bands_open: bool,
     /// What the limiter takes off, fed by the app before `show`.
     pub held: Held,
-    /// What the enhancer does, fed as `held`.
+    /// What the equalizer and the enhancer do, fed as `held`.
     pub gains: super::gain_curve::GainCurve,
     /// The unprocessed sound is heard for comparison, set by the app
     /// before `show` and taken back after it; ends with the window.
@@ -243,7 +245,9 @@ impl EqWindow {
         // button: as it opens, and when it gets smaller (another layout
         // chosen); once out, it stays out until closed.
         if self.height <= 0.0 {
-            self.height = HEIGHT;
+            self.height = HEIGHT
+                + if self.bands_open { BANDS_HEIGHT } else { 0.0 }
+                + if self.enhancer_open { CONTROLS_HEIGHT } else { 0.0 };
         }
         let small = screen.width() < outer + 2.0 * GAP
             || screen.bottom() < self.anchor.y + self.height + 2.0 * GAP;
@@ -335,7 +339,10 @@ impl EqWindow {
                 }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
+        let heard = (dsp.eq || dsp.enhancer) && !self.compare;
+        super::gain_curve::show(ui, &self.gains, heard);
+        ui.add_space(10.0);
         crate::ui::settings::equalizer(
             ui,
             dsp,
@@ -351,7 +358,7 @@ impl EqWindow {
             dsp,
             own,
             &mut self.enhancer_naming,
-            Some((&mut self.enhancer_open, &self.gains, !self.compare)),
+            Some(&mut self.enhancer_open),
         );
         close
     }

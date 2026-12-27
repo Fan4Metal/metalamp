@@ -3071,7 +3071,7 @@ impl eframe::App for App {
         if self.eq_window.open
             && (self.player.status == crate::player::Status::Playing
                 && (dsp.limiter_enabled() || dsp.enhancer)
-                || dsp.enhancer && self.eq_window.gains.moving())
+                || self.eq_window.gains.moving())
         {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
