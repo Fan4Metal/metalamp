@@ -3063,10 +3063,11 @@ impl eframe::App for App {
         // Taken while the window is closed too: not an old peak as it opens.
         let limited = self.player.take_limited();
         self.eq_window.held.feed(limited, ctx.input(|i| i.time));
+        let dsp = &self.settings.dsp;
+        let eq = (dsp.eq && !self.player.compare()).then_some((dsp.preamp, dsp.bands));
         self.eq_window
             .gains
-            .feed(&self.player.enhancer_gains(), ctx.input(|i| i.time));
-        let dsp = &self.settings.dsp;
+            .feed(&self.player.enhancer_gains(), eq, ctx.input(|i| i.time));
         if self.eq_window.open
             && (self.player.status == crate::player::Status::Playing
                 && (dsp.limiter_enabled() || dsp.enhancer)

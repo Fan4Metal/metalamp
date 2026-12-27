@@ -169,6 +169,8 @@ fn shots() -> Vec<Shot> {
             .with(|s| {
                 s.eq_bands_open = false;
                 s.eq_enhancer_open = true;
+                s.dsp.eq = true;
+                s.dsp.bands = crate::audio::dsp::eq::PRESETS[3].bands;
             })
             .open(|a, _| {
                 a.eq_window
@@ -185,9 +187,9 @@ fn shots() -> Vec<Shot> {
                     GAINS[k] + t * (next - GAINS[k]) + by * (1.0 + (i as f32 * 0.9).sin())
                 })
             };
-            a.eq_window.gains.feed(&gains(3.0), 1000.0);
-            a.eq_window.gains.feed(&gains(-1.5), 1000.3);
-            a.eq_window.gains.feed(&gains(0.0), 1000.6);
+            a.eq_window.gains.feed(&gains(3.0), None, 1000.0);
+            a.eq_window.gains.feed(&gains(-1.5), None, 1000.3);
+            a.eq_window.gains.feed(&gains(0.0), None, 1000.6);
             a.eq_window.gains.still = true;
             a.eq_window
                 .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));

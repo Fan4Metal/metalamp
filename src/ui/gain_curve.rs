@@ -1,5 +1,5 @@
-//! What the enhancer does to the sound now, over the frequencies: a line
-//! in dB, up where it raises and down where it lowers, moving with the
+//! What the enhancer does to the sound now, with the equalizer after it
+//! while that is on, over the frequencies: a line in dB, up where it raises and down where it lowers, moving with the
 //! music, and faintly behind it how far it moved in the last seconds. In
 //! the sound tuning window, over the enhancer's controls, which may be
 //! folded away.
@@ -7,6 +7,7 @@
 use egui::{Align2, Color32, FontId, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
 
 use crate::audio::dsp::enhancer::{GAIN_POINTS, gain_hz};
+use crate::audio::dsp::eq;
 use crate::ui::font;
 use crate::{format, palette};
 
@@ -39,25 +40,45 @@ pub struct GainCurve {
     low: [f32; GAIN_POINTS],
     fed: f64,
     moving: bool,
+    /// The equalizer's preamp and bands while it is heard, and what they
+    /// add at the points (worked out when they change).
+    eq: Option<(f32, [f32; 10])>,
+    eq_db: [f32; GAIN_POINTS],
     /// Kept as it is, whatever it is fed: for a picture of it.
     #[cfg(test)]
     pub still: bool,
 }
 
 impl GainCurve {
-    /// The gains now (dB, at `gain_hz`), at `now` seconds; nothing plays:
-    /// zeros, and the curve settles to its line of none.
-    pub fn feed(&mut self, gains: &[f32; GAIN_POINTS], now: f64) {
+    /// The enhancer's gains now (dB, at `gain_hz`) and the equalizer's
+    /// preamp and bands (none: off, or not heard), at `now` seconds;
+    /// nothing plays: zeros, and the curve settles to the equalizer's
+    /// alone, or to its line of none.
+    pub fn feed(
+        &mut self,
+        gains: &[f32; GAIN_POINTS],
+        eq: Option<(f32, [f32; 10])>,
+        now: f64,
+    ) {
         #[cfg(test)]
         if self.still {
             return;
+        }
+        if self.eq != eq {
+            self.eq = eq;
+            self.eq_db = eq.map_or([0.0; GAIN_POINTS], |(preamp, bands)| {
+                // At 48 kHz, as the sliders' line.
+                let response = eq::Response::new(48000, preamp, &bands);
+                std::array::from_fn(|i| response.gain_db(gain_hz(i)))
+            });
         }
         let dt = (now - self.fed).max(0.0) as f32;
         self.fed = now;
         let follow = 1.0 - (-dt / FOLLOW_S).exp();
         let close = 1.0 - (-dt / RANGE_S).exp();
         self.moving = false;
-        for (i, &gain) in gains.iter().enumerate() {
+        for (i, (&gain, eq)) in gains.iter().zip(self.eq_db).enumerate() {
+            let gain = gain + eq;
             let line = &mut self.line[i];
             *line += follow * (gain - *line);
             self.high[i] = line.max(self.high[i] + close * (*line - self.high[i]));
@@ -179,6 +200,15 @@ pub fn show(ui: &mut Ui, curve: &GainCurve, on: bool) -> Response {
         let stroke = Stroke::new(2.0, palette::text_weak().gamma_multiply(0.5));
         painter.hline(plot.x_range(), y(0.0), stroke);
     }
+    if on && curve.eq.is_some() {
+        painter.text(
+            plot.left_top() + vec2(8.0, 5.0),
+            Align2::LEFT_TOP,
+            tr!("with the equalizer", "вместе с эквалайзером"),
+            small,
+            palette::text_weak(),
+        );
+    }
     if on
         && let Some(pointer) = response.hover_pos().filter(|p| plot.contains(*p))
     {
@@ -198,8 +228,8 @@ pub fn show(ui: &mut Ui, curve: &GainCurve, on: bool) -> Response {
         );
     }
     response.on_hover_text(tr!(
-        "What the enhancer does to the sound now: above the line of 0 dB it raises these frequencies, under it it lowers them. The faint band shows how far it moved in the last seconds.",
-        "Что улучшение делает со звуком сейчас: выше линии 0 дБ эти частоты поднимаются, ниже — опускаются. Бледная полоса показывает, как далеко кривая уходила за последние секунды."
+        "What the enhancer does to the sound now, with the equalizer while it is on: above the line of 0 dB it raises these frequencies, under it it lowers them. The faint band shows how far it moved in the last seconds.",
+        "Что улучшение делает со звуком сейчас, вместе с эквалайзером, если он включён: выше линии 0 дБ эти частоты поднимаются, ниже — опускаются. Бледная полоса показывает, как далеко кривая уходила за последние секунды."
     ))
 }
 
@@ -225,15 +255,31 @@ mod tests {
     #[test]
     fn the_curve_follows_and_settles() {
         let mut curve = GainCurve::default();
-        curve.feed(&[8.0; GAIN_POINTS], 10.0);
+        curve.feed(&[8.0; GAIN_POINTS], None, 10.0);
         assert!((curve.line[3] - 8.0).abs() < 0.01, "at once after a pause of the window");
-        curve.feed(&[0.0; GAIN_POINTS], 10.033);
+        curve.feed(&[0.0; GAIN_POINTS], None, 10.033);
         assert!(curve.line[3] > 2.0 && curve.line[3] < 7.0 && curve.moving());
         assert!(curve.high[3] > curve.line[3] && curve.low[3] <= curve.line[3]);
         for i in 0..600 {
-            curve.feed(&[0.0; GAIN_POINTS], 10.066 + f64::from(i) / 30.0);
+            curve.feed(&[0.0; GAIN_POINTS], None, 10.066 + f64::from(i) / 30.0);
         }
         assert!(!curve.moving() && curve.line[3].abs() < 0.05);
+    }
+
+    #[test]
+    fn the_equalizer_is_added_while_it_is_heard() {
+        let mut curve = GainCurve::default();
+        let mut bands = [0.0; 10];
+        bands[5] = 6.0;
+        let at = |hz: f32| (0..GAIN_POINTS).find(|&i| gain_hz(i) >= hz).unwrap();
+        curve.feed(&[4.0; GAIN_POINTS], Some((-2.0, bands)), 10.0);
+        assert!((curve.line[at(980.0)] - 8.0).abs() < 0.7, "{:?}", curve.line);
+        assert!((curve.line[at(60.0)] - 2.0).abs() < 0.3, "{:?}", curve.line);
+        // Another band, then off.
+        curve.feed(&[4.0; GAIN_POINTS], Some((0.0, [3.0; 10])), 20.0);
+        assert!((curve.line[at(980.0)] - 7.0).abs() < 0.7, "{:?}", curve.line);
+        curve.feed(&[4.0; GAIN_POINTS], None, 30.0);
+        assert!((curve.line[at(980.0)] - 4.0).abs() < 0.01);
     }
 
     #[test]
