@@ -143,7 +143,7 @@ fn album(app: &App) -> Vec<PathBuf> {
 }
 
 fn shots() -> Vec<Shot> {
-    use PointerButton::Secondary;
+    use PointerButton::{Primary, Secondary};
     let mut all = vec![
         shot("main"),
         shot("main_table").with(|s| s.album_view = AlbumView::Table),
@@ -153,6 +153,7 @@ fn shots() -> Vec<Shot> {
         shot("main_playlist")
             .sized(420.0, 700.0)
             .with(|s| s.window_layout = WindowLayout::Playlist),
+        shot("menu_icon").click(18.0, 14.0, Primary),
         shot("menu_title").click(600.0, 14.0, Secondary),
         shot("menu_display").click(1000.0, 80.0, Secondary),
         shot("menu_track").click(500.0, 700.0, Secondary),

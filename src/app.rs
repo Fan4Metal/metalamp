@@ -2524,7 +2524,6 @@ impl App {
             Some(TitleCmd::ToggleMaximize) => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized))
             }
-            Some(TitleCmd::About) => self.about.toggle(),
             Some(TitleCmd::Tray) => {
                 self.settings.tray = !self.settings.tray;
                 self.place_changed = Some(Instant::now());

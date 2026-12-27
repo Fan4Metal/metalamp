@@ -1,8 +1,8 @@
 //! The title row of the frameless window (metalmpv's `ui/title.rs`): the
-//! icon (a click: About, as F1) and the title on the left, a newer
+//! icon (a click: the window's menu) and the title on the left, a newer
 //! release's button, then minimise, maximise and close on the right. Its
 //! free area drags the window; a double click maximises it or brings it
-//! back; the right button there or on the icon opens the window's menu
+//! back; the right button there or either on the icon opens the window's menu
 //! (`menu`: the library, the playlist, the external input, the mini player, over
 //! the others, the tray, the settings, About, Exit), as the early Winamp's main menu.
 //! The family's "i" button is left out: the row is bare.
@@ -24,7 +24,6 @@ pub enum TitleCmd {
     Minimize,
     ToggleMaximize,
     Close,
-    About,
     /// The mini player: the cover and the least of the controls, over
     /// the other windows (Ctrl+M).
     Mini,
@@ -113,21 +112,14 @@ pub fn row(
         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
         egui::Color32::WHITE,
     );
-    egui::Popup::context_menu(&icon_resp)
+    // Either button on the icon, as Winamp's: the settings are here for the
+    // mouse in the layout without the library too.
+    let asked = icon_resp.clicked() || icon_resp.secondary_clicked();
+    egui::Popup::menu(&icon_resp)
         .id(icon_resp.id.with("title_menu"))
+        .open_memory(asked.then_some(egui::SetOpenCommand::Toggle))
         .show(|ui| menu(ui, ticks, &mut cmd));
-    if icon_resp
-        .on_hover_text(with_key(
-            &tr!(
-                format!("About {}", crate::APP_NAME),
-                format!("О программе {}", crate::APP_NAME)
-            ),
-            Cmd::About,
-        ))
-        .clicked()
-    {
-        cmd = Some(TitleCmd::About);
-    }
+    icon_resp.on_hover_text(tr!("The window's menu", "Меню окна"));
 
     let buttons = [
         (TitleCmd::Close, Icon::Close, tr!("Close", "Закрыть")),
