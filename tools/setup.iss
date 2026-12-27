@@ -90,7 +90,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 ; make_release.py --install) leaves the setting as it is.
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--updates on"; Flags: runhidden waituntilterminated skipifsilent; Tasks: checkupdates
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--updates off"; Flags: runhidden waituntilterminated skipifsilent; Tasks: not checkupdates
-; The file types are registered by the program itself (src\assoc.rs, under
+; The file types are registered by the program itself (src\win\assoc.rs, under
 ; HKCU): a ProgID with an icon for each format, "Open with" entries and
 ; Default apps capabilities. Windows lets only the user choose the default
 ; program, so the last page offers to open Settings for that.

@@ -327,7 +327,7 @@ impl SettingsDialog {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         // A window of its own moves by its top strip.
         if windowed {
-            crate::frameless::drag_area(
+            crate::ui::frameless::drag_area(
                 ui,
                 Rect::from_min_size(rect.min, vec2(rect.width(), 56.0)),
                 ui.id().with("settings_drag"),
@@ -3388,7 +3388,7 @@ fn tints(
 /// The playlist's rows: the line's template, chosen among the ready ones
 /// (named by their fields) or typed; the numbers and the lengths.
 fn playlist_rows(ui: &mut Ui, settings: &mut Settings) {
-    use crate::title_format::{FIELDS, PRESETS, field_label, render};
+    use crate::player::title_format::{FIELDS, PRESETS, field_label, render};
     let label = |t: &str| render(t, &|n| field_label(n).map(str::to_owned));
     row(
         ui,

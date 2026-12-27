@@ -3,15 +3,15 @@
 
 #[path = "src/filetypes.rs"]
 mod filetypes;
-#[path = "src/icon.rs"]
+#[path = "src/win/icon.rs"]
 mod icon;
-#[path = "src/type_icon.rs"]
+#[path = "src/win/type_icon.rs"]
 mod type_icon;
 
 fn main() {
-    println!("cargo:rerun-if-changed=src/icon.rs");
+    println!("cargo:rerun-if-changed=src/win/icon.rs");
     println!("cargo:rerun-if-changed=src/filetypes.rs");
-    println!("cargo:rerun-if-changed=src/type_icon.rs");
+    println!("cargo:rerun-if-changed=src/win/type_icon.rs");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-env=APP_VERSION={}", version());
 
@@ -35,7 +35,7 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         // The icons of the registered file types, referenced by the
-        // registry as `"metalamp.exe",-<id>` (assoc.rs). The app icon keeps
+        // registry as `"metalamp.exe",-<id>` (win/assoc.rs). The app icon keeps
         // ID 1, the lowest, which Explorer shows for the executable.
         for (i, t) in filetypes::FILE_TYPES.iter().enumerate() {
             let path = out_dir.join(format!("type_{}.ico", t.id));

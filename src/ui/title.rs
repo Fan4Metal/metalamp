@@ -86,7 +86,7 @@ pub fn row(
     let rect = ui.max_rect();
     ground(ui.painter(), rect);
     // First, under the buttons: what they leave drags the window.
-    let drag = crate::frameless::drag_area(ui, rect, ui.id().with("title_drag"), Sense::CLICK);
+    let drag = crate::ui::frameless::drag_area(ui, rect, ui.id().with("title_drag"), Sense::CLICK);
     let mut cmd = None;
     if can_maximize && super::double_clicked(&drag) {
         cmd = Some(TitleCmd::ToggleMaximize);

@@ -658,11 +658,11 @@ pub struct Made {
 
 /// `bytes` made ready for the tags, no side over `side`.
 pub fn make_cover(bytes: &[u8], side: Option<u32>) -> Option<Made> {
-    let made = crate::covers::for_tag(bytes.to_vec(), side, 16).ok()?;
+    let made = crate::library::covers::for_tag(bytes.to_vec(), side, 16).ok()?;
     let data = Arc::new(made.data);
     let jpeg = match image::guess_format(&data) {
         Ok(image::ImageFormat::Jpeg) => data.clone(),
-        _ => Arc::new(crate::covers::as_folder_jpg(&data).ok()?),
+        _ => Arc::new(crate::library::covers::as_folder_jpg(&data).ok()?),
     };
     Some(Made {
         data,
@@ -952,7 +952,7 @@ pub fn read(paths: Vec<PathBuf>, sides: &[Option<u32>]) -> Source {
         .take(NESTED_MAX)
         .collect();
     nested.sort_by(|a, b| crate::format::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
-    let folder_cover = if one_place { crate::covers::in_folder(&folder) } else { None };
+    let folder_cover = if one_place { crate::library::covers::in_folder(&folder) } else { None };
     let candidates = candidates(pictures, &files);
     // The ones likely taken made ready now: the cover named so, the tags'.
     let mut made = MadeCovers::new();
@@ -1914,7 +1914,7 @@ pub fn plan(
     let mut cover_file_lacks = Vec::new();
     let cover_file_path = if source.one_place && n > 0 {
         let (name, empty) =
-            crate::title_format::render_checked(&profile.cover_file_name, &|f| album_field(&values[0], f));
+            crate::player::title_format::render_checked(&profile.cover_file_name, &|f| album_field(&values[0], f));
         cover_file_lacks = labels_of(&empty);
         let mut name = as_file_name(&name, &profile.replacements);
         let lower = name.to_lowercase();
@@ -2124,7 +2124,7 @@ pub fn plan(
                 .or(numbers[i])
                 .map(|t| format!("{t:0width$}"))
                 .unwrap_or_default();
-            let (name, empty) = crate::title_format::render_checked(&template, &|field| {
+            let (name, empty) = crate::player::title_format::render_checked(&template, &|field| {
                 Some(match field {
                     "track" => track.clone(),
                     "title" => v[at(Key::Title)].clone(),
@@ -2234,7 +2234,7 @@ pub fn plan(
             ));
         } else {
             let (name, empty) =
-                crate::title_format::render_checked(&profile.folder_name, &|f| album_field(&values[0], f));
+                crate::player::title_format::render_checked(&profile.folder_name, &|f| album_field(&values[0], f));
             let name = named(&name, profile);
             let new = source.folder.with_file_name(&name);
             let lacking = labels_of(&empty);
@@ -2414,7 +2414,7 @@ pub fn plan(
 fn labels_of(fields: &[String]) -> Vec<&'static str> {
     let mut out = Vec::new();
     for f in fields {
-        let label = crate::title_format::field_label(f).unwrap_or("?");
+        let label = crate::player::title_format::field_label(f).unwrap_or("?");
         if !out.contains(&label) {
             out.push(label);
         }
@@ -2597,7 +2597,7 @@ pub fn apply(
             if read_only {
                 let _ = edit::take_off_read_only(path);
             }
-            match crate::covers::save_cover_file(path, bytes) {
+            match crate::library::covers::save_cover_file(path, bytes) {
                 Ok(()) => outcome.cover_file = true,
                 Err(e) => error(&mut outcome, path, e),
             }

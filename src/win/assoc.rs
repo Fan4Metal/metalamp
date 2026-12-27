@@ -64,7 +64,7 @@ fn prog_id(id: &str) -> String {
 }
 
 /// The drop target's class.
-const CLSID: &str = crate::drop_target::CLSID_TEXT;
+const CLSID: &str = crate::win::drop_target::CLSID_TEXT;
 
 /// The open verb of `key` takes any number of files through the drop
 /// target (`MultiSelectModel` too: Explorer then offers it whatever the

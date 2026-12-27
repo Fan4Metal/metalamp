@@ -814,7 +814,7 @@ mod tests {
     #[test]
     fn multiline_tags_do_not_add_playlist_entries() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/playlists");
-        let entries = m3u_paths(include_str!("../testdata/playlists/mix.m3u8"), &folder);
+        let entries = m3u_paths(include_str!("../../testdata/playlists/mix.m3u8"), &folder);
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|path| path.is_file()));
         let mut q = Queue::default();
@@ -828,7 +828,7 @@ mod tests {
     #[test]
     fn localhost_file_addresses_are_local_drive_paths() {
         let entries = m3u_paths(
-            include_str!("../testdata/playlists/localhost.m3u"),
+            include_str!("../../testdata/playlists/localhost.m3u"),
             Path::new(r"C:\Lists"),
         );
         assert_eq!(entries, paths(&[r"D:\Music\sample tone.wav", r"\\localhost\share\sample tone.wav"]));

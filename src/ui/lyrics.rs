@@ -11,7 +11,7 @@
 use crate::ui::font;
 use egui::{Align, FontId, Rect, Sense, Ui, pos2, vec2};
 
-use crate::lyrics::{How, Note, Source, State, Text};
+use crate::library::lyrics::{How, Note, Source, State, Text};
 use crate::palette;
 use crate::settings::UnderShows;
 
@@ -617,7 +617,7 @@ impl LyricsWindow {
                     moved = true;
                 }
             }
-            crate::frameless::resize_edges(ui, true);
+            crate::ui::frameless::resize_edges(ui, true);
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::NONE
@@ -629,7 +629,7 @@ impl LyricsWindow {
                         ctx.content_rect().min,
                         vec2(ctx.content_rect().width(), HEADING),
                     );
-                    crate::frameless::drag_area(ui, top, ui.id().with("lyrics_drag"), Sense::hover());
+                    crate::ui::frameless::drag_area(ui, top, ui.id().with("lyrics_drag"), Sense::hover());
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             close |= super::close_cross(ui);

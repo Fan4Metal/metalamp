@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use egui::{Color32, ColorImage, Mesh, Pos2, Rect, TextureOptions, pos2};
 
-use crate::covers::{Covers, Thumb};
+use crate::library::covers::{Covers, Thumb};
 use crate::library::{AlbumId, Library};
 
 /// The threads that read the thumbnails.

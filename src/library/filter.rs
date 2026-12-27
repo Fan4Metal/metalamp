@@ -15,7 +15,7 @@
 //! ([`Filter::compile`]) once per view built.
 
 use super::{Track, search_form};
-use crate::stats::Stat;
+use crate::library::stats::Stat;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

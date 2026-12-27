@@ -1,6 +1,24 @@
 //! Win32 helpers shared by the apps of this family: a message box that
 //! needs no window, the parent console for the command line modes, the
 //! shell's "open", and an HTTPS GET through WinHTTP for the update check.
+//!
+//! In the folder with it, each in a file of its own: what the program has
+//! to do with Windows round its window (the taskbar, the tray, the media
+//! controls and keys, the file types, the file dialogs). `type_icon` is
+//! not a module here: only `build.rs` draws the file types' icons.
+
+pub mod assoc;
+pub mod caption;
+pub mod dialog;
+pub mod drop_target;
+pub mod icon;
+pub mod instance;
+pub mod notice;
+pub mod sessions;
+pub mod smtc;
+pub mod taskbar;
+pub mod tray;
+pub mod volume_keys;
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -864,7 +882,7 @@ pub enum Hooked {
     /// `PBT_APMSUSPEND`): saved now too, as it may not wake.
     Suspend,
     /// The tray icon clicked, or its menu's choice (`tray.rs`).
-    Tray(crate::tray::TrayCmd),
+    Tray(crate::win::tray::TrayCmd),
     /// `WM_CLOSE` while the window is minimized or hidden (`taskkill`,
     /// `build.py`, the installer): eframe acts on a close only in a frame
     /// it paints, which such a window never gets, so the app saves and
@@ -923,7 +941,7 @@ pub fn hook_window(hwnd: isize, wake: impl Fn() + Send + Sync + 'static) {
                 message,
                 started,
                 windows_sys::Win32::UI::WindowsAndMessaging::WM_COMMAND,
-                crate::tray::WM_TRAY,
+                crate::win::tray::WM_TRAY,
             ] {
                 unsafe {
                     ChangeWindowMessageFilterEx(
@@ -966,7 +984,7 @@ pub fn set_volume_keys(on: bool) {
 /// The track notice clicked (`notice.rs`): the window brought back, as by
 /// the tray icon.
 pub fn hook_show() {
-    hook(Hooked::Tray(crate::tray::TrayCmd::Show));
+    hook(Hooked::Tray(crate::win::tray::TrayCmd::Show));
 }
 
 /// What the window's messages asked for since the last call.
@@ -1054,7 +1072,7 @@ unsafe extern "system" fn window_proc(
     }
     // The tray icon's events (`NOTIFYICON_VERSION_4`: the event in the low
     // word of `lparam`, the pointer in `wparam`).
-    if msg == crate::tray::WM_TRAY {
+    if msg == crate::win::tray::WM_TRAY {
         const NIN_SELECT: u32 = 0x400;
         const NIN_KEYSELECT: u32 = 0x401;
         const WM_CONTEXTMENU: u32 = 0x007B;
@@ -1064,8 +1082,8 @@ unsafe extern "system" fn window_proc(
             WM_CONTEXTMENU => {
                 let x = (wparam & 0xFFFF) as u16 as i16 as i32;
                 let y = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
-                match crate::tray::menu(hwnd as isize, x, y) {
-                    Some(crate::tray::TrayCmd::Show) => bring_back(hwnd as isize),
+                match crate::win::tray::menu(hwnd as isize, x, y) {
+                    Some(crate::win::tray::TrayCmd::Show) => bring_back(hwnd as isize),
                     Some(cmd) => hook(Hooked::Tray(cmd)),
                     None => {}
                 }

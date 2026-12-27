@@ -489,7 +489,7 @@ fn cover_of(thumbnail: &IRandomAccessStreamReference) -> Option<egui::ColorImage
         .map_err(|e| log::debug!("media session's cover: {e}"))
         .ok()?;
     crate::guard::catch(std::path::Path::new("a media session's cover"), || {
-        crate::covers::thumbnail(&bytes, COVER_SIDE)
+        crate::library::covers::thumbnail(&bytes, COVER_SIDE)
     })
     .flatten()
 }

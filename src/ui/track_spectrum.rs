@@ -59,7 +59,7 @@ pub struct SpectrumWindow {
     window: super::OwnWindow,
     picture: Option<Picture>,
     /// Save was asked for: the app shows Windows' dialog (on a thread of
-    /// its own, `dialog.rs`) and gives the file back through
+    /// its own, `win/dialog.rs`) and gives the file back through
     /// [`SpectrumWindow::save_to`].
     pub ask_save: bool,
     /// The file chosen, written from the next frame.
@@ -226,7 +226,7 @@ impl SpectrumWindow {
             {
                 close = true;
             }
-            crate::frameless::resize_edges(ui, true);
+            crate::ui::frameless::resize_edges(ui, true);
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::NONE
@@ -252,7 +252,7 @@ impl SpectrumWindow {
             ctx.content_rect().min,
             vec2(ctx.content_rect().width(), 64.0),
         );
-        crate::frameless::drag_area(ui, top, ui.id().with("spectrum_drag"), egui::Sense::hover());
+        crate::ui::frameless::drag_area(ui, top, ui.id().with("spectrum_drag"), egui::Sense::hover());
         let mut close = false;
         let (done, error, columns) = {
             let grid = job.grid();

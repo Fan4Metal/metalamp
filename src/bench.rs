@@ -292,7 +292,7 @@ fn bench_loudness(files: &[PathBuf], out: &mut impl Write) {
     };
     for file in files {
         let started = Instant::now();
-        match crate::loudness::measure_file(file) {
+        match crate::player::loudness::measure_file(file) {
             Some(m) => {
                 let gain = dsp::biquad::gain_to_db(dsp::track_gain(m.lufs, m.peak, true));
                 let _ = writeln!(

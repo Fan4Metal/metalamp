@@ -97,10 +97,10 @@ pub fn save(name: &str, text: &str) -> std::io::Result<()> {
 /// open every FLAC listed to count them).
 pub fn tracks_in(path: &Path) -> Option<Vec<PathBuf>> {
     let bytes = std::fs::read(path).ok()?;
-    let text = crate::queue::m3u_text(&bytes);
+    let text = crate::player::queue::m3u_text(&bytes);
     let dir = path.parent()?;
     let mut out = Vec::new();
-    for p in crate::queue::m3u_paths(&text, dir) {
+    for p in crate::player::queue::m3u_paths(&text, dir) {
         if crate::library::cue::is_cue(&p) {
             out.extend(crate::library::cue::tracks_in(&p));
         } else if crate::library::cue::playable(&p) {

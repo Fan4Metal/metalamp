@@ -117,10 +117,10 @@ pub fn read(path: &Path) -> Result<Details, String> {
     });
     let cover = tag_cover
         .as_deref()
-        .and_then(crate::covers::decode)
+        .and_then(crate::library::covers::decode)
         .or_else(|| {
-            let found = crate::covers::folder_picture(path.parent()?)?;
-            crate::covers::decode(&std::fs::read(found).ok()?)
+            let found = crate::library::covers::folder_picture(path.parent()?)?;
+            crate::library::covers::decode(&std::fs::read(found).ok()?)
         })
         .map(|picture| {
             let picture = if picture.width().max(picture.height()) > COVER_SIDE {
@@ -132,7 +132,7 @@ pub fn read(path: &Path) -> Result<Details, String> {
             } else {
                 picture
             };
-            crate::covers::color_image(&picture)
+            crate::library::covers::color_image(&picture)
         });
     let is_mp3 = path
         .extension()

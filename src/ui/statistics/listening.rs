@@ -896,12 +896,12 @@ fn totals(ui: &mut Ui, cx: &mut Cx<'_>, rect: Rect, id: Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::covers::Covers;
-    use crate::history::Play;
+    use crate::library::covers::Covers;
     use crate::library::diary::Diary;
+    use crate::library::history::Play;
+    use crate::library::stats::Stats;
     use crate::library::summary::{Summary, days_of};
     use crate::library::{Library, Track};
-    use crate::stats::Stats;
     use crate::ui::statistics::walls::Pictures;
     use crate::ui::statistics::{GAP, Going};
 

@@ -8,15 +8,16 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
 
-use crate::dialog::{self, Ask};
 use crate::library::Library;
 use crate::library::scan::{Scan, ScanMsg, Wake};
 use crate::settings::{PLAYLIST_SIZE, Settings, Shape, WindowLayout, WindowPlace};
 use crate::ui::about::AboutDialog;
+use crate::ui::frameless;
 use crate::ui::settings::SettingsDialog;
 use crate::ui::title::{self, TitleCmd};
 use crate::update::Updates;
-use crate::{frameless, palette, win};
+use crate::win::dialog::{self, Ask};
+use crate::{palette, win};
 
 /// How long the window stays cloaked at most while it is being maximized.
 const UNCLOAK_TIMEOUT: Duration = Duration::from_secs(1);
@@ -43,7 +44,7 @@ pub struct App {
     heard: Vec<f32>,
     /// Their side, for the stereo displays.
     heard_side: Vec<f32>,
-    /// The cover of what plays into the external input (`sessions.rs`):
+    /// The cover of what plays into the external input (`win/sessions.rs`):
     /// the session's revision it was made for, the texture, its colours.
     live_cover: Option<(u64, egui::TextureHandle, Option<[egui::Color32; 3]>)>,
     /// That cover shown large over the window (a click on the player
@@ -69,15 +70,15 @@ pub struct App {
     /// The window's handle; `None` off Windows.
     hwnd: Option<isize>,
     /// The taskbar button's progress and thumbnail buttons.
-    taskbar: Option<crate::taskbar::Taskbar>,
+    taskbar: Option<crate::win::taskbar::Taskbar>,
     /// Windows' media controls, while the media keys are taken always;
     /// `smtc_failed`: Windows has none, not asked again.
-    smtc: Option<crate::smtc::Smtc>,
+    smtc: Option<crate::win::smtc::Smtc>,
     smtc_failed: bool,
     /// The volume keys' hot keys thread, while they are the player's;
     /// `volume_hook_failed`: it could not start, not tried again until the
     /// setting is turned off and on.
-    volume_hook: Option<crate::volume_keys::Hook>,
+    volume_hook: Option<crate::win::volume_keys::Hook>,
     volume_hook_failed: bool,
     /// The last volume key counted: one press may come two ways.
     last_volume: Option<(win::VolumeKey, win::Via, Instant)>,
@@ -128,12 +129,12 @@ pub struct App {
     view_editor: crate::ui::view_editor::ViewEditor,
     /// The album's preparation window.
     prepare: crate::ui::prepare::PrepareWindow,
-    /// The file dialog open, on a thread of its own (`dialog.rs`).
-    dialogs: crate::dialog::Dialogs,
+    /// The file dialog open, on a thread of its own (`win/dialog.rs`).
+    dialogs: crate::win::dialog::Dialogs,
     /// The plays and ratings, and the clock of the track heard.
-    pub(crate) stats: crate::stats::Stats,
-    favorites: crate::favorites::Favorites,
-    listening: crate::stats::Listening,
+    pub(crate) stats: crate::library::stats::Stats,
+    favorites: crate::library::favorites::Favorites,
+    listening: crate::library::stats::Listening,
     /// The tag editor.
     /// Over the others and the mini player as last applied to the window
     /// (`None`: not yet).
@@ -145,7 +146,7 @@ pub struct App {
     /// without one.
     mini_cover: crate::ui::mini::Cover,
     /// The cover under the playlist, read in the size shown.
-    sharp_cover: crate::covers::Sharp,
+    sharp_cover: crate::library::covers::Sharp,
     /// The mini player's record: how far it has turned.
     mini_spin: crate::ui::mini::Spin,
     mini_icon: Option<egui::TextureHandle>,
@@ -153,7 +154,7 @@ pub struct App {
     outside: crate::library::outside::Outside,
     /// The lyrics of the track heard, looked for while the playlist shows
     /// them.
-    lyrics: crate::lyrics::Lyrics,
+    lyrics: crate::library::lyrics::Lyrics,
     /// The lyrics' window of the player and playlist layout.
     lyrics_window: crate::ui::lyrics::LyricsWindow,
     /// Back from the mini player, the window not grown yet: the whole
@@ -166,10 +167,10 @@ pub struct App {
     applied_layout: crate::settings::Shape,
     /// The tray icon while the setting is on, and whether the window's
     /// taskbar button is taken away (minimized to it).
-    tray: Option<crate::tray::Tray>,
+    tray: Option<crate::win::tray::Tray>,
     off_taskbar: bool,
-    /// The track notice by the notification area (`notice.rs`).
-    notifier: crate::notice::Notifier,
+    /// The track notice by the notification area (`win/notice.rs`).
+    notifier: crate::win::notice::Notifier,
     /// The external input's track (title, artist, album) last noticed, or
     /// first heard (`notify_live_track`); one waiting for its cover.
     live_noticed: Option<(String, String, String)>,
@@ -207,13 +208,13 @@ impl App {
             o.input_options.line_scroll_speed = 100.0;
         });
 
-        let hwnd = crate::caption::hwnd(cc);
+        let hwnd = crate::win::caption::hwnd(cc);
         let mut cloak = None;
         if let Some(hwnd) = hwnd {
             // The window is still hidden (eframe shows it after the first
             // frame): the dark border and the place are set before it is
             // seen.
-            crate::caption::set_dark(hwnd, settings.theme.is_dark());
+            crate::win::caption::set_dark(hwnd, settings.theme.is_dark());
             win::round_corners(hwnd);
             // The mini player at start: the whole window is placed hidden
             // and not maximized, and the mini player put over it before
@@ -232,14 +233,14 @@ impl App {
             win::set_most_height(settings.most_height());
             let wake = ctx.clone();
             win::hook_window(hwnd, move || wake.request_repaint());
-            crate::instance::listen(ctx, hwnd);
+            crate::win::instance::listen(ctx, hwnd);
             // Explorer's selections, when the file types are this copy's or
             // COM started it for them.
-            if crate::drop_target::by_com()
+            if crate::win::drop_target::by_com()
                 || std::env::current_exe()
-                    .is_ok_and(|exe| crate::assoc::status(&exe) == crate::assoc::Status::Registered)
+                    .is_ok_and(|exe| crate::win::assoc::status(&exe) == crate::win::assoc::Status::Registered)
             {
-                crate::drop_target::serve();
+                crate::win::drop_target::serve();
             }
         }
 
@@ -293,7 +294,7 @@ impl App {
             dropped: Default::default(),
             updates,
             hwnd,
-            taskbar: hwnd.and_then(crate::taskbar::Taskbar::new),
+            taskbar: hwnd.and_then(crate::win::taskbar::Taskbar::new),
             smtc: None,
             smtc_failed: false,
             volume_hook: None,
@@ -323,15 +324,15 @@ impl App {
             info_request: None,
             view_editor: crate::ui::view_editor::ViewEditor::default(),
             prepare: crate::ui::prepare::PrepareWindow::default(),
-            dialogs: crate::dialog::Dialogs::default(),
-            stats: crate::stats::Stats::load(),
-            favorites: crate::favorites::Favorites::load(),
-            listening: crate::stats::Listening::default(),
+            dialogs: crate::win::dialog::Dialogs::default(),
+            stats: crate::library::stats::Stats::load(),
+            favorites: crate::library::favorites::Favorites::load(),
+            listening: crate::library::stats::Listening::default(),
             eq_window: crate::ui::eq_window::EqWindow::from_env(),
             scheme_window: crate::ui::scheme_window::SchemeWindow::from_env(),
             tray: None,
             off_taskbar: false,
-            notifier: crate::notice::Notifier::default(),
+            notifier: crate::win::notice::Notifier::default(),
             live_noticed: None,
             live_pending: None,
             applied_modes: None,
@@ -370,7 +371,7 @@ impl App {
                         scanned.took.as_millis()
                     );
                     if scanned.read > 0 {
-                        crate::covers::prune(Arc::clone(&scanned.library));
+                        crate::library::covers::prune(Arc::clone(&scanned.library));
                     }
                     self.library_view.covers.look_again();
                     self.favorites.follow(&self.library, &scanned.library);
@@ -636,7 +637,7 @@ impl App {
         // The external input: LRCLIB's, by what its program says it plays
         // (no file: its own lyrics are not looked for, nor written).
         if self.player.live.is_some() {
-            let ask = self.player.live_playing().map(|p| crate::lyrics::Ask {
+            let ask = self.player.live_playing().map(|p| crate::library::lyrics::Ask {
                 // No file can have it (`<` is not allowed in a name), and
                 // its extension is none of a tag's: nothing to write into.
                 path: PathBuf::from(format!("<external input>/{} - {}.external", p.artist, p.title)),
@@ -676,7 +677,7 @@ impl App {
         if artist.trim().is_empty() {
             artist = field(|t| &t.album_artist);
         }
-        let ask = crate::lyrics::Ask {
+        let ask = crate::library::lyrics::Ask {
             artist,
             title: field(|t| &t.title),
             album: field(|t| &t.album),
@@ -702,7 +703,7 @@ impl App {
     /// What the playlist shows under its list.
     fn under_playlist<'a>(
         settings: &'a mut Settings,
-        lyrics: &'a crate::lyrics::Lyrics,
+        lyrics: &'a crate::library::lyrics::Lyrics,
         cover: Option<&'a egui::TextureHandle>,
     ) -> crate::ui::playlist::Under<'a> {
         crate::ui::playlist::Under {
@@ -903,7 +904,7 @@ impl App {
                 let album = &library.albums[library.album_of[t as usize] as usize];
                 Some(covers.source(library, album))
             }
-            None => crate::covers::Source::file(&path?, priority),
+            None => crate::library::covers::Source::file(&path?, priority),
         });
         Some(sharp)
     }
@@ -1023,7 +1024,7 @@ impl App {
             .filter(|_| self.settings.playlist_numbers && self.player.live.is_none())
             .map(|i| format!("{}. ", i + 1));
         let heading = match track {
-            Some(t) => crate::title_format::line(&self.settings.playlist_format, t),
+            Some(t) => crate::player::title_format::line(&self.settings.playlist_format, t),
             // What plays into the external input: "Artist – Title".
             None => match self.player.live_playing() {
                 Some(p) if !p.artist.is_empty() => format!("{} – {}", p.artist, p.title),
@@ -1239,7 +1240,7 @@ impl App {
                     self.player.move_next(&indices);
                 }
                 crate::ui::playlist::PlaylistAction::SaveAs(name) => {
-                    if let Err(e) = crate::playlists::save(&name, &self.playlist_m3u8()) {
+                    if let Err(e) = crate::player::playlists::save(&name, &self.playlist_m3u8()) {
                         log::warn!("cannot save the playlist {name}: {e}");
                     }
                     self.playlist_view.list_playlists_again();
@@ -1484,7 +1485,7 @@ impl App {
     /// except those coming within 300 ms of the last ones (the rest of an
     /// Explorer selection), which are added.
     fn take_handed_over(&mut self) {
-        let received = crate::instance::take();
+        let received = crate::win::instance::take();
         let Some(&(_, first_at)) = received.first() else {
             return;
         };
@@ -1503,7 +1504,7 @@ impl App {
         }
     }
 
-    /// Show a file dialog (`dialog.rs`); its answer comes to
+    /// Show a file dialog (`win/dialog.rs`); its answer comes to
     /// [`Self::answer`].
     fn ask(
         &mut self,
@@ -1667,7 +1668,7 @@ impl App {
                 .iter()
                 .map(|f| f.path().to_path_buf())
                 // A picture dropped while the file info is open is its cover.
-                .filter(|p| !(self.file_info.open && crate::covers::is_picture(p)))
+                .filter(|p| !(self.file_info.open && crate::library::covers::is_picture(p)))
                 .collect()
         });
         if dropped.is_empty() {
@@ -1800,7 +1801,7 @@ impl App {
                 Some(id) => self.library.tracks.get(id as usize),
                 None => self.outside.track(&path),
             };
-            let mut play = crate::history::Play {
+            let mut play = crate::library::history::Play {
                 at: now,
                 zone: crate::win::local_zone(now),
                 ms: u32::try_from(self.player.duration_ms()).unwrap_or(u32::MAX),
@@ -1920,8 +1921,8 @@ impl App {
     /// process ends.
     fn close_now(&mut self) {
         log::info!("closed while minimized: saved, and the process ends");
-        crate::instance::closing();
-        crate::drop_target::revoke();
+        crate::win::instance::closing();
+        crate::win::drop_target::revoke();
         self.finish_preparing();
         self.save_now();
         self.player.close();
@@ -1978,7 +1979,7 @@ impl App {
                     }
                 }
                 win::Hooked::Tray(cmd) => {
-                    use crate::tray::TrayCmd;
+                    use crate::win::tray::TrayCmd;
                     match cmd {
                         TrayCmd::Show => {
                             if let Some(hwnd) = self.hwnd {
@@ -1993,9 +1994,9 @@ impl App {
                     }
                 }
                 win::Hooked::Thumb(id) => match id {
-                    crate::taskbar::PREVIOUS => self.player.previous(),
-                    crate::taskbar::PLAY_PAUSE => self.player.toggle_pause(),
-                    crate::taskbar::NEXT => self.player.next(),
+                    crate::win::taskbar::PREVIOUS => self.player.previous(),
+                    crate::win::taskbar::PLAY_PAUSE => self.player.toggle_pause(),
+                    crate::win::taskbar::NEXT => self.player.next(),
                     _ => {}
                 },
                 win::Hooked::Media(key, via) => {
@@ -2056,7 +2057,7 @@ impl App {
             return;
         };
         let queue = &self.player.queue;
-        let notice = crate::notice::Notice {
+        let notice = crate::win::notice::Notice {
             track: self.shown_track().cloned(),
             told: None,
             place: queue.current().map(|i| (i + 1, queue.len())),
@@ -2083,7 +2084,7 @@ impl App {
                 minimized || !self.settings.mini && !win::is_foreground(hwnd)
             }
         };
-        wanted && crate::notice::may_show()
+        wanted && crate::win::notice::may_show()
     }
 
     /// The external input's program went on to another track: its notice,
@@ -2128,10 +2129,10 @@ impl App {
         if !self.notice_wanted() {
             return;
         }
-        self.notifier.show(crate::notice::Notice {
+        self.notifier.show(crate::win::notice::Notice {
             path: PathBuf::new(),
             track: None,
-            told: Some(crate::notice::Told {
+            told: Some(crate::win::notice::Told {
                 title: p.title,
                 artist: p.artist,
                 album: p.album,
@@ -2187,7 +2188,7 @@ impl App {
         let duration = self.player.duration_ms();
         let progress = (status != Status::Stopped && duration > 0)
             .then(|| (self.player.position_ms().min(duration) * 1000 / duration).min(1000));
-        let shown = crate::taskbar::Shown {
+        let shown = crate::win::taskbar::Shown {
             progress,
             paused: status != Status::Playing,
             has_previous: self.has_previous(),
@@ -2406,7 +2407,7 @@ impl App {
         let only = self.settings.tray_only;
         if self.settings.tray || only {
             if self.tray.is_none() {
-                self.tray = crate::tray::Tray::new(hwnd);
+                self.tray = crate::win::tray::Tray::new(hwnd);
             }
         } else {
             self.tray = None;
@@ -2435,7 +2436,7 @@ impl App {
         win::set_media_keys(wanted != MediaKeys::Off);
         if wanted == MediaKeys::Always {
             if self.smtc.is_none() && !self.smtc_failed {
-                self.smtc = self.hwnd.and_then(crate::smtc::Smtc::new);
+                self.smtc = self.hwnd.and_then(crate::win::smtc::Smtc::new);
                 self.smtc_failed = self.smtc.is_none();
             }
         } else if self.smtc.take().is_some() {
@@ -2452,9 +2453,9 @@ impl App {
             self.volume_hook = None;
             self.volume_hook_failed = false;
         } else {
-            crate::volume_keys::set_only_own(wanted == VolumeKeys::Window);
+            crate::win::volume_keys::set_only_own(wanted == VolumeKeys::Window);
             if self.volume_hook.is_none() && !self.volume_hook_failed {
-                self.volume_hook = crate::volume_keys::Hook::new();
+                self.volume_hook = crate::win::volume_keys::Hook::new();
                 self.volume_hook_failed = self.volume_hook.is_none();
             }
         }
@@ -2469,7 +2470,7 @@ impl App {
             return;
         }
         use crate::player::Status as Player;
-        use crate::smtc::Status;
+        use crate::win::smtc::Status;
         let status = match self.player.status {
             // The program playing into it has its own session: not shown
             // twice in Windows' flyout, nor its media keys taken.
@@ -2484,7 +2485,7 @@ impl App {
             .shown_track()
             .map(|t| t.artist.clone())
             .filter(|a| !a.is_empty());
-        let shown = crate::smtc::Shown {
+        let shown = crate::win::smtc::Shown {
             status,
             has_previous: self.has_previous(),
             has_next: self.has_next(),
@@ -3277,7 +3278,7 @@ impl eframe::App for App {
             palette::set(self.settings.look());
             palette::apply(&ctx);
             if let Some(hwnd) = self.hwnd {
-                crate::caption::set_dark(hwnd, self.settings.theme.is_dark());
+                crate::win::caption::set_dark(hwnd, self.settings.theme.is_dark());
             }
         }
         if changed.keys {
@@ -3305,8 +3306,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        crate::instance::closing();
-        crate::drop_target::revoke();
+        crate::win::instance::closing();
+        crate::win::drop_target::revoke();
         self.finish_preparing();
         self.save_now();
         self.player.close();
@@ -3330,7 +3331,7 @@ fn load_playlist(
         let folder = path.parent().map(PathBuf::from).unwrap_or_default();
         player
             .queue
-            .replace(crate::queue::m3u_paths(&text, &folder));
+            .replace(crate::player::queue::m3u_paths(&text, &folder));
         player.queue.set_current(current);
     }
     (player.queue.revision, player.queue.current())
@@ -3404,7 +3405,7 @@ fn expand_playlists(files: Vec<PathBuf>) -> Vec<PathBuf> {
     for f in files {
         if crate::filetypes::is_playlist(&f) {
             // A playlist's entries as files given (not playlists again).
-            for entry in crate::playlists::tracks_in(&f).unwrap_or_default() {
+            for entry in crate::player::playlists::tracks_in(&f).unwrap_or_default() {
                 expand_file(entry, &mut out);
             }
         } else {

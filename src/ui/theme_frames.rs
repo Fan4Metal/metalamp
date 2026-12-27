@@ -9,7 +9,7 @@ use super::player_bar::{self, NowPlaying};
 use super::visual::Visualizer;
 use crate::palette::{self, Look, Theme};
 use crate::player::Status;
-use crate::queue::Repeat;
+use crate::player::queue::Repeat;
 use crate::settings::{BarLayout, Visual};
 
 const SIZE: Vec2 = vec2(900.0, 430.0);

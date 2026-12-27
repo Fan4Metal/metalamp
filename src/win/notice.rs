@@ -394,7 +394,7 @@ fn cover_of(notice: &Notice, side: u32) -> Option<ColorImage> {
     }
     let path = &notice.path;
     let image = crate::guard::catch(path, || {
-        crate::covers::large(path, side.max(256) * 2, notice.priority)
+        crate::library::covers::large(path, side.max(256) * 2, notice.priority)
     })
     .flatten()?;
     square(&image, side)

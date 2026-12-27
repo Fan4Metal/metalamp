@@ -75,7 +75,7 @@ impl Outside {
             .name("outside".into())
             .spawn(move || {
                 let read = crate::guard::catch(&path, || {
-                    let cover = crate::covers::large(&path, COVER_PX, priority);
+                    let cover = crate::library::covers::large(&path, COVER_PX, priority);
                     let colours = cover
                         .as_ref()
                         .and_then(|c| crate::palette::cover_colours(&c.pixels));

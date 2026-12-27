@@ -185,10 +185,10 @@ pub struct InfoView {
     /// top's link to it and its place in it.
     place: Option<Place>,
     /// The file shown: its plays and rating (`set_stats`).
-    stat: Option<crate::stats::Stat>,
+    stat: Option<crate::library::stats::Stat>,
     /// All the files at once: each one's plays and rating, in `paths`'
     /// order (`set_stats`; empty while one file is shown).
-    stats: Vec<crate::stats::Stat>,
+    stats: Vec<crate::library::stats::Stat>,
     /// A rating given to the file shown, or to a track of the list: the
     /// app takes it after `show`.
     pub rate: Option<(PathBuf, u8)>,
@@ -409,7 +409,7 @@ const ZOOM_SIDE: u32 = 2560;
 enum CoverDone {
     /// The picture (from its file) as it is to be written, its preview
     /// and sizes.
-    Made(PathBuf, Result<crate::covers::ForTag, String>),
+    Made(PathBuf, Result<crate::library::covers::ForTag, String>),
     /// The `folder.jpg` written.
     Saved(Result<PathBuf, String>),
 }
@@ -578,7 +578,7 @@ const LRCLIB_AT_ONCE: usize = 4;
 fn lrclib_of(path: &Path, typed: Option<&(String, String, String)>, fresh: bool) -> (Found, bool) {
     match lrclib_found(path, typed, fresh) {
         Ok(found) => (found, false),
-        Err(e) => (Found::Failed(e.text), e.kind == crate::lyrics::Failed::Unreachable),
+        Err(e) => (Found::Failed(e.text), e.kind == crate::library::lyrics::Failed::Unreachable),
     }
 }
 
@@ -586,8 +586,8 @@ fn lrclib_found(
     path: &Path,
     typed: Option<&(String, String, String)>,
     fresh: bool,
-) -> Result<Found, crate::lyrics::Failure> {
-    use crate::lyrics::Fetched;
+) -> Result<Found, crate::library::lyrics::Failure> {
+    use crate::library::lyrics::Fetched;
     let track = std::fs::metadata(path).ok().and_then(|m| {
         let mtime = m
             .modified()
@@ -612,7 +612,7 @@ fn lrclib_found(
         }
     };
     Ok(
-        match crate::lyrics::fetch(&artist, &title, &album, track.duration_ms, fresh)? {
+        match crate::library::lyrics::fetch(&artist, &title, &album, track.duration_ms, fresh)? {
             Fetched::Lyrics(text) => Found::Lyrics(text),
             Fetched::Instrumental => Found::Instrumental,
             Fetched::None => Found::None,
@@ -890,7 +890,7 @@ impl Form {
                         let failed = down.lock().ok().and_then(|d| d.clone());
                         let found = if let Some(e) = failed {
                             Found::Failed(e)
-                        } else if !one && crate::lyrics::tag_has_lyrics(path) {
+                        } else if !one && crate::library::lyrics::tag_has_lyrics(path) {
                             Found::Has
                         } else {
                             let (found, unreachable) = lrclib_of(path, typed.as_ref(), again);
@@ -1809,7 +1809,7 @@ impl InfoView {
                     return Err(tr!("the picture is too large", "картинка слишком большая").into());
                 }
                 let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                crate::covers::for_tag(bytes, side, details::COVER_SIDE)
+                crate::library::covers::for_tag(bytes, side, details::COVER_SIDE)
             })
             .unwrap_or_else(|| Err(tr!("cannot be read", "не удалось прочитать").into()));
             let made = made.map_err(|e| format!("{name}: {e}"));
@@ -1824,7 +1824,7 @@ impl InfoView {
             return;
         };
         self.cover_job = Some(spawn_cover(ctx, move || {
-            CoverDone::Saved(crate::covers::save_folder_jpg(&folder, &bytes))
+            CoverDone::Saved(crate::library::covers::save_folder_jpg(&folder, &bytes))
         }));
     }
 
@@ -2006,7 +2006,7 @@ impl InfoView {
 
     /// The plays and the rating of the file shown, or of each file when
     /// all of them are (each frame, before `show`).
-    pub fn set_stats(&mut self, stats: &crate::stats::Stats) {
+    pub fn set_stats(&mut self, stats: &crate::library::stats::Stats) {
         self.stat = self
             .at
             .and_then(|i| self.paths.get(i))
@@ -2121,7 +2121,7 @@ impl InfoView {
             if ctx.input(|i| i.viewport().close_requested()) {
                 acts.push(Act::Close);
             }
-            crate::frameless::resize_edges(ui, true);
+            crate::ui::frameless::resize_edges(ui, true);
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::NONE
@@ -2135,7 +2135,7 @@ impl InfoView {
                         ctx.content_rect().min,
                         vec2(ctx.content_rect().width(), 20.0 + COVER),
                     );
-                    crate::frameless::drag_area(
+                    crate::ui::frameless::drag_area(
                         ui,
                         top,
                         ui.id().with("info_drag"),
@@ -2235,13 +2235,13 @@ impl InfoView {
                 .dropped_files
                 .iter()
                 .map(|f| f.path())
-                .find(|p| crate::covers::is_picture(p))
+                .find(|p| crate::library::covers::is_picture(p))
                 .map(Path::to_path_buf);
             let dropping = i
                 .raw
                 .hovered_files
                 .iter()
-                .any(|f| f.path.as_deref().is_none_or(crate::covers::is_picture));
+                .any(|f| f.path.as_deref().is_none_or(crate::library::covers::is_picture));
             (dropped, dropping)
         });
         if let Some(path) = dropped {
@@ -2783,7 +2783,7 @@ struct Top {
     line: String,
     chips: Vec<String>,
     /// One file's plays and rating.
-    stat: Option<crate::stats::Stat>,
+    stat: Option<crate::library::stats::Stat>,
     /// The buttons under the chips (none while editing).
     actions: Actions,
 }
@@ -2801,7 +2801,7 @@ enum Actions {
 impl Top {
     /// One file read: its album a link when the library holds more of its
     /// tracks (`place`), its place in it after the year and the genre.
-    fn of(d: &Details, place: Option<&Place>, stat: Option<crate::stats::Stat>) -> Top {
+    fn of(d: &Details, place: Option<&Place>, stat: Option<crate::library::stats::Stat>) -> Top {
         let title = match value(d, &[ItemKey::TrackTitle]) {
             "" => stem(&d.path),
             t => t.to_owned(),
@@ -3164,7 +3164,7 @@ fn rating_tip(rating: u8) -> &'static str {
 }
 
 /// "12 plays · last played yesterday", or "never played".
-fn plays_line(stat: crate::stats::Stat) -> String {
+fn plays_line(stat: crate::library::stats::Stat) -> String {
     if stat.plays == 0 {
         return tr!("Never played", "Ещё не прослушан").to_owned();
     }
@@ -3803,7 +3803,7 @@ struct TrackList<'a> {
     album: Option<&'a AlbumRows>,
     heard: Option<&'a Path>,
     /// Each file's plays and rating, in `paths`' order.
-    stats: &'a [crate::stats::Stat],
+    stats: &'a [crate::library::stats::Stat],
 }
 
 /// All the files at once, not editing, as an album: the track list, then
@@ -3910,7 +3910,7 @@ struct TrackLine<'a> {
     artist: bool,
     path: &'a Path,
     /// Its plays and rating (none: not known yet).
-    stat: Option<crate::stats::Stat>,
+    stat: Option<crate::library::stats::Stat>,
     /// The plays of the track played most of the list: the popularity bar
     /// is the share of it (none for 0).
     most_plays: u32,
@@ -3939,7 +3939,7 @@ fn star_at(x: f32, left: f32, width: f32) -> u8 {
 
 /// What the album's tracks were heard and rated, for the top's line:
 /// "86 plays  ·  ★ 4.2" (the mean of the tracks rated), "" for none.
-fn album_stats(stats: &[crate::stats::Stat]) -> String {
+fn album_stats(stats: &[crate::library::stats::Stat]) -> String {
     let plays: u64 = stats.iter().map(|s| u64::from(s.plays)).sum();
     let rated: Vec<u8> = stats.iter().map(|s| s.rating).filter(|&r| r > 0).collect();
     let plays = if plays == 0 {
@@ -5287,7 +5287,7 @@ struct CoverMenu {
 }
 
 /// What became of a picture made ready: its size, and the size written.
-fn made_note(made: &crate::covers::ForTag) -> String {
+fn made_note(made: &crate::library::covers::ForTag) -> String {
     let ((w, h), (tw, th)) = (made.from, made.to);
     let size = format::size(made.data.len() as u64);
     if made.from == made.to {
@@ -5321,14 +5321,14 @@ impl CoverSource {
         let bytes = match self {
             CoverSource::Bytes(b) => b,
             CoverSource::Folder(folder) => {
-                let path = crate::covers::folder_picture(&folder)?;
+                let path = crate::library::covers::folder_picture(&folder)?;
                 if std::fs::metadata(&path).ok()?.len() > MAX_PICTURE {
                     return None;
                 }
                 Arc::new(std::fs::read(path).ok()?)
             }
         };
-        let picture = crate::guard::catch(Path::new("cover"), || crate::covers::decode(&bytes))??;
+        let picture = crate::guard::catch(Path::new("cover"), || crate::library::covers::decode(&bytes))??;
         let (w, h) = (picture.width(), picture.height());
         let format = match image::guess_format(&bytes) {
             Ok(image::ImageFormat::Png) => "PNG",
@@ -5340,7 +5340,7 @@ impl CoverSource {
         } else {
             picture
         };
-        Some((crate::covers::color_image(&picture), note))
+        Some((crate::library::covers::color_image(&picture), note))
     }
 }
 
@@ -5456,7 +5456,7 @@ fn cover_items(ui: &mut Ui, menu: &CoverMenu, acts: &mut Vec<Act>) {
         {
             act = Some(CoverAct::Choose);
         }
-        if let Some(found) = menu.folder.as_deref().and_then(crate::covers::folder_picture) {
+        if let Some(found) = menu.folder.as_deref().and_then(crate::library::covers::folder_picture) {
             let name = found
                 .file_name()
                 .unwrap_or_default()
@@ -5520,7 +5520,7 @@ fn cover_items(ui: &mut Ui, menu: &CoverMenu, acts: &mut Vec<Act>) {
         && let Some(folder) = &menu.folder
     {
         ui.separator();
-        let (_, exists) = crate::covers::folder_jpg(folder);
+        let (_, exists) = crate::library::covers::folder_jpg(folder);
         let label = if exists {
             tr!("Replace folder.jpg", "Заменить folder.jpg")
         } else {
@@ -6021,7 +6021,7 @@ mod tests {
 
     #[test]
     fn the_track_lists_plays_and_ratings() {
-        use crate::stats::Stat;
+        use crate::library::stats::Stat;
         // The bar: the share of the most played, a sliver at least.
         assert_eq!(popularity(0, 10), 0.0);
         assert_eq!(popularity(3, 0), 0.0);

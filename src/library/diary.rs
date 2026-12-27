@@ -1,5 +1,5 @@
 //! The listening over a year, worked out of the log of the plays
-//! (`crate::history`) for the statistics window: what each day, hour, day
+//! (`crate::library::history`) for the statistics window: what each day, hour, day
 //! of the week and month had, the album of each month, and what was heard
 //! most. Like `summary`, nothing here depends on the language.
 
@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::summary::{civil, days_of};
 use super::{AlbumId, Library, TrackId};
-use crate::history::Play;
+use crate::library::history::Play;
 
 /// The time looked at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

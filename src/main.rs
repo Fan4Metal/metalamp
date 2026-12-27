@@ -9,45 +9,25 @@
 mod i18n;
 
 mod app;
-mod assoc;
 mod audio;
 mod bench;
-mod caption;
-mod covers;
-mod dialog;
-mod drop_target;
-mod favorites;
 mod filetypes;
 mod format;
-mod frameless;
 mod guard;
-mod history;
-mod icon;
-mod instance;
 mod kept;
 mod keymap;
 mod library;
-mod loudness;
-mod lyrics;
-mod notice;
 mod palette;
 mod player;
-mod playlists;
-mod queue;
-mod sessions;
 mod settings;
-mod smtc;
-mod stats;
-mod taskbar;
-mod title_format;
-mod tray;
 mod ui;
 mod update;
-mod volume_keys;
 mod win;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use win::{assoc, drop_target, icon, instance};
 
 /// The display name, as people read it: the window title, About, the
 /// panic message, the User-Agent of the update check. The identifier

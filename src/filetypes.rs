@@ -2,8 +2,8 @@
 //! Windows 10 (MP3, AAC or ALAC in MP4 or ADTS, WMA, WAV), FLAC, Ogg Vorbis,
 //! Opus and AIFF (Symphonia), DSD (DSF and DSDIFF, `audio::dsd`), the M3U playlists and
 //! CUE sheets. The library scan takes the audio
-//! extensions; `assoc.rs`
-//! registers every type in Windows with its own icon (`type_icon.rs`,
+//! extensions; `win/assoc.rs`
+//! registers every type in Windows with its own icon (`win/type_icon.rs`,
 //! metalmpv's design: a white page with a note or a list and the format's
 //! name on a band). Dependency-free: `build.rs` includes this file to draw
 //! the icons embedded in the executable.

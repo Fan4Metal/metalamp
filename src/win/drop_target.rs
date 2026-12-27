@@ -142,7 +142,7 @@ impl IDropTarget_Impl for Target_Impl {
     ) -> windows::core::Result<()> {
         let paths = data.as_ref().map(paths_of).unwrap_or_default();
         log::debug!("Explorer handed over {} files", paths.len());
-        let main = crate::instance::main_window().filter(|_| !paths.is_empty());
+        let main = crate::win::instance::main_window().filter(|_| !paths.is_empty());
         set(effect, if main.is_some() { DROPEFFECT_COPY } else { DROPEFFECT_NONE });
         let Some(main) = main else {
             return Ok(());
@@ -160,12 +160,12 @@ impl IDropTarget_Impl for Target_Impl {
             .spawn({
                 let paths = paths.clone();
                 move || {
-                    crate::instance::hand_over(in_view_order(paths));
+                    crate::win::instance::hand_over(in_view_order(paths));
                 }
             });
         if let Err(e) = ordered {
             log::warn!("cannot ask Explorer for its order: {e}");
-            crate::instance::hand_over(by_name(paths));
+            crate::win::instance::hand_over(by_name(paths));
         }
         Ok(())
     }

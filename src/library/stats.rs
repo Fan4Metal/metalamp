@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::history::{History, Play};
+use crate::library::history::{History, Play};
 
 const FILE: &str = "stats.json";
 const VERSION: u32 = 1;

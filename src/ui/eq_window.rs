@@ -465,7 +465,7 @@ impl EqWindow {
                 .show(ui, |ui| {
                     // Its free space moves it; the widgets come later and
                     // take their clicks first.
-                    crate::frameless::drag_area(
+                    crate::ui::frameless::drag_area(
                         ui,
                         ctx.content_rect(),
                         ui.id().with("eq_drag"),

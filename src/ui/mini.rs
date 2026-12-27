@@ -182,7 +182,7 @@ impl Cover {
                             .name("mini cover".into())
                             .spawn(move || {
                                 let image = crate::guard::catch(&path, || {
-                                    crate::covers::large(&path, COVER_PX, priority)
+                                    crate::library::covers::large(&path, COVER_PX, priority)
                                 })
                                 .flatten();
                                 let _ = tx.send(image);
@@ -267,7 +267,7 @@ pub fn show(
     // The cover moves the window; a click shows or hides the names (once
     // no second click can follow: a double click goes back to the whole
     // window); the right button opens the menu.
-    let cover = crate::frameless::drag_area(ui, rect, ui.id().with("mini_drag"), Sense::click());
+    let cover = crate::ui::frameless::drag_area(ui, rect, ui.id().with("mini_drag"), Sense::click());
     names_on_click(&ctx, &cover, look, now_s, &mut cmds);
     cover.context_menu(|ui| menu(ui, look, &mut cmds));
 

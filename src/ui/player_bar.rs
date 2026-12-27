@@ -17,7 +17,7 @@ use crate::format;
 use crate::keymap::{Cmd, with_key};
 use crate::palette;
 use crate::player::Status;
-use crate::queue::Repeat;
+use crate::player::queue::Repeat;
 use crate::settings::{BarLayout, Visual};
 use crate::ui::icons::{self, Icon};
 use crate::ui::visual::Visualizer;
@@ -144,7 +144,7 @@ pub fn show(ui: &mut Ui, now: &NowPlaying<'_>, visual: &mut Visualizer) -> Vec<B
         egui::Stroke::new(1.0, palette::line()),
     );
     // The free space drags the window, as the title row does.
-    crate::frameless::drag_area(ui, rect, ui.id().with("bar_drag"), Sense::hover());
+    crate::ui::frameless::drag_area(ui, rect, ui.id().with("bar_drag"), Sense::hover());
     match now.layout {
         BarLayout::Full => full(ui, &painter, rect, now, visual, &mut cmds),
         BarLayout::Classic => classic(ui, &painter, rect, now, &mut cmds),

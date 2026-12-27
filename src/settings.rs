@@ -8,7 +8,7 @@
 //! folder ([`data_dir`]), in files of their own.
 
 use crate::i18n::LangChoice;
-use crate::queue::Repeat;
+use crate::player::queue::Repeat;
 use crate::ui::table::Sort;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -115,7 +115,7 @@ pub struct Settings {
     /// the inner width and height).
     pub lyrics_window: bool,
     pub lyrics_window_place: Option<[f32; 4]>,
-    /// Lyrics a file lacks are looked for on LRCLIB (`lyrics.rs`).
+    /// Lyrics a file lacks are looked for on LRCLIB (`library/lyrics.rs`).
     pub lyrics_online: bool,
     /// The file's own lyrics or LRCLIB's first.
     pub lyrics_priority: LyricsPriority,
@@ -147,7 +147,7 @@ pub struct Settings {
     pub line_in_device: String,
     pub line_in_device_name: String,
     /// The player's previous, next and pause go to the program playing
-    /// into the external input (`sessions.rs`), and a seek in its track.
+    /// into the external input (`win/sessions.rs`), and a seek in its track.
     pub line_in_control: bool,
     pub line_in_seek: bool,
     /// The sound processing (`audio::dsp`).
@@ -183,7 +183,7 @@ pub struct Settings {
     /// When the media keys are the player's.
     pub media_keys: MediaKeys,
     /// When the volume keys (of keyboards, headsets) set the player's
-    /// volume instead of the system's (`volume_keys.rs`).
+    /// volume instead of the system's (`win/volume_keys.rs`).
     pub volume_keys: VolumeKeys,
     /// How far a press of a volume key goes while they are the player's,
     /// in percent (1–`MAX_VOLUME_STEP`): a knob turns in many small steps.
@@ -214,7 +214,7 @@ pub struct Settings {
     /// the window never on the taskbar, shown or minimized.
     pub tray_only: bool,
     /// When a track starting is announced in a small window by the
-    /// notification area (`notice.rs`), and for how many seconds
+    /// notification area (`win/notice.rs`), and for how many seconds
     /// (1–`MAX_NOTICE_SECONDS`).
     pub track_notice: TrackNotice,
     pub track_notice_seconds: u8,
@@ -292,7 +292,7 @@ impl Settings {
 #[serde(rename_all = "lowercase")]
 pub enum MediaKeys {
     /// Also while another window is active, through Windows' media
-    /// controls (`smtc.rs`), whose flyout shows the track.
+    /// controls (`win/smtc.rs`), whose flyout shows the track.
     #[default]
     Always,
     /// Only while the player's window is active.
@@ -314,7 +314,7 @@ impl MediaKeys {
 }
 
 /// When the volume keys (of keyboards, headsets) set the player's volume
-/// and mute instead of the system's (`volume_keys.rs`).
+/// and mute instead of the system's (`win/volume_keys.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VolumeKeys {
@@ -339,7 +339,7 @@ impl VolumeKeys {
     }
 }
 
-/// When a track starting is announced (`notice.rs`).
+/// When a track starting is announced (`win/notice.rs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrackNotice {
@@ -1009,7 +1009,7 @@ impl Default for Settings {
             visual_colours: Default::default(),
             playlist_visual_colours: Default::default(),
             visual_scheme: Default::default(),
-            playlist_format: crate::title_format::DEFAULT.to_owned(),
+            playlist_format: crate::player::title_format::DEFAULT.to_owned(),
             playlist_numbers: true,
             playlist_lengths: true,
             library_folders: Vec::new(),

@@ -1,5 +1,5 @@
 //! Procedurally drawn application icon. Dependency-free so that `build.rs`
-//! can include this file (`#[path = "src/icon.rs"]`) to produce the `.ico`
+//! can include this file (`#[path = "src/win/icon.rs"]`) to produce the `.ico`
 //! embedded in the executable and the raw RGBA the app shows (window icon,
 //! start page, About), so that nothing is rasterised at start-up.
 //!

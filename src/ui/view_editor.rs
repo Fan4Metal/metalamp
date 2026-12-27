@@ -14,10 +14,10 @@ use std::path::PathBuf;
 
 use crate::format::natural_cmp;
 use crate::library::filter::{self, Field, Filter, Kind, Op, Rule, ViewIcon};
+use crate::library::stats::Stats;
 use crate::library::{Library, search_form};
 use crate::palette;
 use crate::settings::Settings;
-use crate::stats::Stats;
 use crate::ui::icons::Icon;
 use crate::ui::settings::{LevelCombo, TOOL, round_widgets, tool};
 
@@ -41,7 +41,7 @@ pub struct ViewEditor {
     /// counted for.
     counted: Option<(Filter, u64, Shape, Counts)>,
     /// The rule whose folder button was clicked: the app shows the
-    /// dialog (on a thread of its own, `dialog.rs`) and gives the folder
+    /// dialog (on a thread of its own, `win/dialog.rs`) and gives the folder
     /// back through [`ViewEditor::set_folder`].
     pub browse: Option<usize>,
     /// Delete was clicked once and asks whether to.

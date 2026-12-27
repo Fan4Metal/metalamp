@@ -705,7 +705,7 @@ fn mask_fields_menu(ui: &mut Ui, text: &mut String) -> bool {
     let mut added = false;
     ui.menu_button("+", |ui| {
         for field in prepare::MASK_FIELDS {
-            let name = crate::title_format::field_label(field).unwrap_or(tr!("Skip a part", "Пропустить часть"));
+            let name = crate::player::title_format::field_label(field).unwrap_or(tr!("Skip a part", "Пропустить часть"));
             if ui.button(format!("{name}  %{field}%")).clicked() {
                 text.push_str(&format!("%{field}%"));
                 added = true;
@@ -1577,7 +1577,7 @@ impl Thumbs {
                         .ok()
                         .and_then(|bytes| {
                             let image =
-                                crate::guard::catch(Path::new("cover"), || crate::covers::thumbnail(&bytes, THUMB))
+                                crate::guard::catch(Path::new("cover"), || crate::library::covers::thumbnail(&bytes, THUMB))
                                     .flatten()?;
                             Some((image, prepare::picture_size(&bytes).unwrap_or_default(), bytes.len()))
                         });
@@ -2920,7 +2920,7 @@ fn cover_tab(ui: &mut Ui, p: &mut Profile) {
                     }
                     ui.separator();
                     for field in ["album", "albumartist", "artist", "year", "genre"] {
-                        let label = crate::title_format::field_label(field).unwrap_or(field);
+                        let label = crate::player::title_format::field_label(field).unwrap_or(field);
                         if ui.button(format!("{label}  %{field}%")).clicked() {
                             p.cover_file_name.push_str(&format!("%{field}%"));
                             ui.close();
@@ -2949,7 +2949,7 @@ fn template(ui: &mut Ui, label: &str, text: &mut String, example: Option<String>
         ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 40.0));
         ui.menu_button("+", |ui| {
             for field in ["track", "title", "artist", "album", "albumartist", "year", "disc", "genre"] {
-                let name = crate::title_format::field_label(field).unwrap_or(field);
+                let name = crate::player::title_format::field_label(field).unwrap_or(field);
                 if ui.button(format!("{name}  %{field}%")).clicked() {
                     text.push_str(&format!("%{field}%"));
                     ui.close();

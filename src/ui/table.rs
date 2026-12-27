@@ -237,7 +237,7 @@ impl Table<'_> {
         let body = Rect::from_min_max(pos2(full.left(), header.bottom()), full.max);
         // Off the window's right edge, which resizes it: the rows (they
         // drag) and the scroll bar would take its presses.
-        let body = crate::frameless::off_right_edge(ui.ctx(), body);
+        let body = crate::ui::frameless::off_right_edge(ui.ctx(), body);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
         let mut scroll = egui::ScrollArea::both()
             .id_salt(self.id.with("rows"))
@@ -424,7 +424,7 @@ pub fn header_row(
     painter.rect_filled(header, 0.0, palette::header_bg());
     // Painted to the window's edges, but not taking their presses: the
     // titles and the columns' edges drag, and the window's edges resize it.
-    ui.set_clip_rect(crate::frameless::inside_edges(ui.ctx(), ui.clip_rect()));
+    ui.set_clip_rect(crate::ui::frameless::inside_edges(ui.ctx(), ui.clip_rect()));
     let n = columns.len();
     widths.resize(n, 100.0);
     let mut out = HeaderResponse::default();
@@ -790,7 +790,7 @@ mod tests {
                     ..Default::default()
                 };
                 let mut out = ctx.run_ui(input, |ui| {
-                    crate::frameless::resize_edges(ui, true);
+                    crate::ui::frameless::resize_edges(ui, true);
                     Table {
                         id: egui::Id::new("t"),
                         columns: &columns,

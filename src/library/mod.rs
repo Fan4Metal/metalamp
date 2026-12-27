@@ -5,20 +5,29 @@
 //! [`Library`] on its own thread; the UI only swaps in the new `Arc`. The
 //! index (`index.rs`) keeps the tracks between runs, so a start shows the
 //! library at once and a rescan reads only the files that changed.
+//!
+//! What is known of the music beyond its tags is here too: the covers, the
+//! lyrics, the starred albums, the plays and ratings (`stats.rs`) and the
+//! log of the plays (`history.rs`).
 
+pub mod covers;
 pub mod cue;
 pub mod details;
 pub mod diary;
 pub mod edit;
+pub mod favorites;
 pub mod filter;
 pub mod genres;
+pub mod history;
 pub mod id3v1;
 pub mod index;
+pub mod lyrics;
 pub mod mkv;
 pub mod ogg_flac;
 pub mod outside;
 pub mod prepare;
 pub mod scan;
+pub mod stats;
 pub mod summary;
 pub mod tags;
 pub mod watch;

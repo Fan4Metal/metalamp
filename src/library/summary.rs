@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use super::{AlbumId, Library, TrackId};
-use crate::stats::Stats;
+use crate::library::stats::Stats;
 
 /// The bit rate classes' lower bounds in kbps, lossy; then the lossless
 /// files (`BITRATE_LOSSLESS`).

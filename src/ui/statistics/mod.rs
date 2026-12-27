@@ -35,14 +35,14 @@ use self::charts::{
 use self::walls::{Headline, Item, LIST_ROW, Pictures, Piles};
 use super::icons::{self, Icon};
 use super::library::LibraryAction;
-use crate::covers::Covers;
 use crate::format;
 use crate::i18n::{Lang, lang, ru_plural};
+use crate::library::covers::Covers;
 use crate::library::diary::{Diary, Period};
+use crate::library::stats::Stats;
 use crate::library::summary::{self, BITRATE_LOSSLESS, Summary};
 use crate::library::{AlbumId, Library, TrackId};
 use crate::palette;
-use crate::stats::Stats;
 
 /// The window's size when the program's window holds it.
 const SIZE: Vec2 = vec2(1060.0, 780.0);
@@ -209,7 +209,7 @@ impl StatisticsView {
         let scroll = self.scroll.filter(|_| ctx.cumulative_frame_nr() < 20);
         let pictures = self
             .pictures
-            .get_or_insert_with(|| Pictures::new(crate::covers::thumbs_dir()));
+            .get_or_insert_with(|| Pictures::new(crate::library::covers::thumbs_dir()));
         pictures.follow(library, summary, self.now / 86_400);
         let mut cx = Cx {
             s: summary,
@@ -254,7 +254,7 @@ fn today() -> i64 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let play = crate::history::Play {
+    let play = crate::library::history::Play {
         at: now,
         zone: crate::win::local_zone(now),
         ..Default::default()
@@ -1535,7 +1535,7 @@ mod tests {
 
     /// A log of `days` days up to `now`: evenings mostly, some days without
     /// music, albums heard whole, a few of them often.
-    fn made_up(library: &Library, now: u64, days: u64) -> Vec<crate::history::Play> {
+    fn made_up(library: &Library, now: u64, days: u64) -> Vec<crate::library::history::Play> {
         let mut seed = 7u64;
         let mut chance = |below: u64| {
             seed ^= seed << 13;
@@ -1558,7 +1558,7 @@ mod tests {
                 for &t in &album.tracks {
                     let t = &library.tracks[t as usize];
                     at += u64::from(t.duration_ms) / 1000;
-                    out.push(crate::history::Play {
+                    out.push(crate::library::history::Play {
                         at,
                         ms: t.duration_ms,
                         path: t.path.clone(),

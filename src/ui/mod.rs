@@ -5,6 +5,7 @@
 
 pub mod about;
 pub mod eq_window;
+pub mod frameless;
 pub mod gain_curve;
 pub mod icons;
 pub mod info;
@@ -112,7 +113,7 @@ impl OwnWindow {
                 if let Some((main, hwnd)) = found {
                     crate::win::cloak(hwnd, true);
                     crate::win::adopt(hwnd, main);
-                    crate::caption::set_dark(hwnd, dark);
+                    crate::win::caption::set_dark(hwnd, dark);
                     self.hwnd = Some(Some(hwnd));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 } else if self.looked > 10 {

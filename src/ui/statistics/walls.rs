@@ -16,7 +16,7 @@ use egui::{
 use super::atlas::{Atlas, side_for};
 use super::charts::{hover_band, tip};
 use super::{Cx, Go, albums, plays, tracks};
-use crate::covers::Covers;
+use crate::library::covers::Covers;
 use crate::library::summary::Summary;
 use crate::library::{Album, AlbumId, Library};
 use crate::palette;
@@ -779,7 +779,7 @@ pub fn heard_note(s: &Summary) -> String {
 mod tests {
     use super::*;
     use crate::library::Track;
-    use crate::stats::Stats;
+    use crate::library::stats::Stats;
 
     /// A click on a cover in the years' piles goes to its album: those
     /// heard most are at the bottom.

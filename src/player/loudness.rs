@@ -108,7 +108,7 @@ impl Loudness {
     /// Files renamed or moved: their measurements go with them.
     /// The paths moved; `now`: written at once (the program ends).
     pub fn moved(&mut self, moved: &[(PathBuf, PathBuf)], now: bool) {
-        if crate::stats::move_keys(&mut self.known, moved) {
+        if crate::library::stats::move_keys(&mut self.known, moved) {
             self.save(now);
         }
     }

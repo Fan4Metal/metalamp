@@ -302,7 +302,7 @@ unsafe extern "system" fn window_proc(
     // takes them (on this, the UI thread), unless closing (then that copy
     // goes on as the first and serves them itself).
     if main.is_some() && wparam == SERVE {
-        crate::drop_target::serve();
+        crate::win::drop_target::serve();
     }
     main.map_or(0, |main| main as LRESULT)
 }

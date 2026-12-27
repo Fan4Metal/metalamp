@@ -260,7 +260,7 @@ impl SchemeWindow {
                         .inner_margin(egui::Margin::same(MARGIN)),
                 )
                 .show(ui, |ui| {
-                    crate::frameless::drag_area(
+                    crate::ui::frameless::drag_area(
                         ui,
                         ctx.content_rect(),
                         ui.id().with("scheme_drag"),

@@ -214,7 +214,7 @@ pub enum PlaylistAction {
     /// Save the list to a file of one's choice.
     Export,
     /// The lyrics' menu: the lyrics looked for again this way.
-    Lyrics(crate::lyrics::How),
+    Lyrics(crate::library::lyrics::How),
     /// The lyrics' menu: LRCLIB's lyrics written into the file's tag.
     SaveLyrics,
 }
@@ -229,7 +229,7 @@ pub struct Under<'a> {
     /// Without the library (the player and playlist layout) the lyrics
     /// are in a window of their own: the microphone's button opens it.
     pub lyrics_window: &'a mut bool,
-    pub lyrics: &'a crate::lyrics::State,
+    pub lyrics: &'a crate::library::lyrics::State,
     /// LRCLIB may be asked (the setting).
     pub online: bool,
 }
@@ -337,7 +337,7 @@ fn describe(
     };
     match track {
         Some(t) => {
-            let line = crate::title_format::line(template, t);
+            let line = crate::player::title_format::line(template, t);
             let search = format!("{line} {} {} {}", t.artist, t.title, t.album);
             (line, search, Some(t.duration_ms))
         }
@@ -371,7 +371,7 @@ pub fn show(
     } = under;
     let mut actions = Vec::new();
     if pv.saved_at.is_none_or(|at| at.elapsed() >= SAVED_FOR) {
-        let own = crate::playlists::list().into_iter().map(|(name, path)| {
+        let own = crate::player::playlists::list().into_iter().map(|(name, path)| {
             Listed {
                 name,
                 path,
@@ -395,12 +395,12 @@ pub fn show(
         let mut counts = std::mem::take(&mut pv.counts);
         counts.retain(|path, _| pv.saved.iter().any(|l| &l.path == path));
         for listed in &pv.saved {
-            let modified = crate::playlists::modified(&listed.path);
+            let modified = crate::player::playlists::modified(&listed.path);
             if counts
                 .get(&listed.path)
                 .is_none_or(|(at, _)| *at != modified)
             {
-                let n = crate::playlists::tracks_in(&listed.path).map_or(0, |p| p.len());
+                let n = crate::player::playlists::tracks_in(&listed.path).map_or(0, |p| p.len());
                 counts.insert(listed.path.clone(), (modified, n));
             }
         }
@@ -556,8 +556,8 @@ pub fn show(
     let list_h = full.height() - HEADER - FOOTER;
     let wanted = *panel_shown && !pv.no_library;
     match lyrics {
-        crate::lyrics::State::Found(_) => pv.auto_lyrics = true,
-        crate::lyrics::State::Looking => {}
+        crate::library::lyrics::State::Found(_) => pv.auto_lyrics = true,
+        crate::library::lyrics::State::Looking => {}
         _ => pv.auto_lyrics = false,
     }
     // Not while they are in their window: the cover here then.
@@ -683,7 +683,7 @@ pub fn show(
     // and the scroll bar would take its presses.
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(crate::frameless::inside_edges(ui.ctx(), body))
+            .max_rect(crate::ui::frameless::inside_edges(ui.ctx(), body))
             .id_salt("playlist_rows"),
     );
     let mut scroll = egui::ScrollArea::vertical()
@@ -1189,7 +1189,7 @@ fn playlists_menu(
             ui.horizontal(|ui| {
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut pv.save_name)
-                        .char_limit(crate::playlists::MAX_NAME)
+                        .char_limit(crate::player::playlists::MAX_NAME)
                         .hint_text(tr!("Name", "Название"))
                         .desired_width(200.0),
                 );
