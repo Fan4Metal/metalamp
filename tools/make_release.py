@@ -174,6 +174,9 @@ def post_close(pid: int) -> None:
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def each(hwnd, _):
+        # A bare int is passed as a C int, which some windows' handles do not fit: the error
+        # stopped the search before the program's own window.
+        hwnd = wintypes.HWND(hwnd)
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
         name = ctypes.create_unicode_buffer(64)

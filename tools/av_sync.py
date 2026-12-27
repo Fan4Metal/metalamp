@@ -85,6 +85,9 @@ def window_of(pid: int):
 
     @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     def each(hwnd, _):
+        # A bare int is passed as a C int, which some windows' handles do not fit: the error
+        # stopped the search before the program's own window.
+        hwnd = wintypes.HWND(hwnd)
         owner = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
         if owner.value == pid and user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
