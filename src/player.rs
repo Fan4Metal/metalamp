@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::audio::dsp::{self, DspSettings};
 use crate::audio::{self, Cmd, Engine, Event};
@@ -181,6 +182,8 @@ impl Player {
         let regain = dsp.normalize
             && (!self.dsp.normalize || dsp.limiter_enabled() != self.dsp.limiter_enabled());
         self.dsp = dsp.clone();
+        // What was changed is to be heard.
+        self.set_compare(false);
         self.engine.send(Cmd::Dsp(dsp.clone()));
         if regain {
             let live: Vec<(u64, PathBuf)> = self
@@ -672,6 +675,16 @@ impl Player {
     /// Closes the files the engine decodes while their tags are written.
     pub fn releaser(&self) -> crate::audio::Releaser {
         self.engine.releaser()
+    }
+
+    /// The sound without the equalizer and the enhancer is heard, as loud
+    /// as with them; not kept, and ended by a change of the settings.
+    pub fn compare(&self) -> bool {
+        self.engine.shared.compare.load(Relaxed)
+    }
+
+    pub fn set_compare(&self, on: bool) {
+        self.engine.shared.compare.store(on, Relaxed);
     }
 
     /// The limiter's least gain since the last call, for its indicator.

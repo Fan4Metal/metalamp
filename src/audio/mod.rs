@@ -290,6 +290,9 @@ pub struct Shared {
     /// The least gain of the limiter since the interface took it, as
     /// `f32` bits (`Engine::take_limited`).
     limited: AtomicU32,
+    /// The sound without the equalizer and the enhancer is heard, as loud
+    /// as with them (`Chain::set_compare`).
+    pub compare: AtomicBool,
     /// The samples heard, for the spectrum analyzer.
     pub vis: Mutex<vis::Tap>,
     /// The least the device held while playing (ms; `u64::MAX` none
@@ -1704,6 +1707,7 @@ impl Player<'_> {
     fn process(&mut self, block: &mut [f32], frames: usize) {
         let Some(chain) = &mut self.chain else { return };
         chain.set_volume(f32::from_bits(self.shared.gain.load(Relaxed)));
+        chain.set_compare(self.shared.compare.load(Relaxed));
         let channels = usize::from(self.format.1.max(1));
         let mut at = 0;
         while at < frames {

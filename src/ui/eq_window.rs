@@ -4,7 +4,8 @@
 //! enhancer (its switch, presets and controls), each a section whose
 //! sliders fold away (kept in the settings), on a card of its own,
 //! the limiter's state beside the cross (a click switches it) and what
-//! it takes off now.
+//! it takes off now, and beside the title the comparison with the
+//! unprocessed sound.
 //! Not modal: the player and its keys go on. The cross, Esc or the bar's
 //! button close it; it can be dragged by its free space. When the
 //! program's window cannot hold it under the button (the player and
@@ -56,6 +57,9 @@ pub struct EqWindow {
     pub bands_open: bool,
     /// What the limiter takes off, fed by the app before `show`.
     pub held: Held,
+    /// The unprocessed sound is heard for comparison, set by the app
+    /// before `show` and taken back after it; ends with the window.
+    pub compare: bool,
 }
 
 /// The indicator's full bar, in dB.
@@ -160,6 +164,33 @@ fn limiter_state(ui: &mut egui::Ui, dsp: &mut DspSettings) {
     }
 }
 
+/// "Unprocessed", lit while the sound is heard without the equalizer and
+/// the enhancer, as loud as with them; greyed with nothing to compare.
+fn compare_button(ui: &mut egui::Ui, dsp: &DspSettings, compare: &mut bool) {
+    // The selection's colour alone is hardly seen on the window's ground.
+    let text = RichText::new(tr!("Unprocessed", "Без обработки")).size(13.0);
+    let button = if *compare {
+        egui::Button::new(text.color(palette::accent()))
+            .stroke(egui::Stroke::new(1.0, palette::accent()))
+    } else {
+        // As wide as the lit one.
+        egui::Button::new(text).stroke(egui::Stroke::new(1.0, palette::line()))
+    };
+    let response = ui
+        .add_enabled(dsp.eq || dsp.enhancer, button)
+        .on_hover_text(tr!(
+            "The sound without the equalizer and the enhancer, as loud as with them: what they change is heard, not how loud it is. Another click, a change of the settings or closing the window brings them back.",
+            "Звук без эквалайзера и улучшения на той же громкости, что с ними: слышно, что они меняют, а не насколько громче. Повторный щелчок, изменение настроек или закрытие окна возвращает обработку."
+        ))
+        .on_disabled_hover_text(tr!(
+            "Nothing to compare: the equalizer and the enhancer are off",
+            "Сравнивать не с чем: эквалайзер и улучшение выключены"
+        ));
+    if response.clicked() {
+        *compare = !*compare;
+    }
+}
+
 /// The window of its own's title, by which it is found.
 fn window_title() -> &'static str {
     tr!("Sound tuning", "Настройка звука")
@@ -199,6 +230,7 @@ impl EqWindow {
         owner: Option<isize>,
     ) {
         if !self.open {
+            self.compare = false;
             return;
         }
         let fresh = std::mem::take(&mut self.fresh);
@@ -289,6 +321,8 @@ impl EqWindow {
                     .strong()
                     .color(palette::text_bright()),
             );
+            ui.add_space(8.0);
+            compare_button(ui, dsp, &mut self.compare);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close |= super::close_cross(ui);
                 ui.add_space(10.0);

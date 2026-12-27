@@ -178,6 +178,13 @@ fn shots() -> Vec<Shot> {
             .open(|a, c| {
                 let now = c.input(|i| i.time);
                 a.eq_window.held.feed(0.7, now);
+                a.player.set_compare(true);
+                a.eq_window
+                    .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));
+            }),
+        shot("eq_off")
+            .with(|s| s.dsp.enhancer = false)
+            .open(|a, _| {
                 a.eq_window
                     .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));
             }),

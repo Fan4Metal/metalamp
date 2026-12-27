@@ -8,7 +8,8 @@
 //! goes past full scale is clipped as the samples are written to the
 //! device, `audio::clip_for_windows`, as in the players of old,
 //! and a raised preamp is heard; while the enhancer is on the switch is
-//! `enhancer_limiter`, off by default). `DspSettings` is
+//! `enhancer_limiter`, off by default); `compare.rs` plays the sound
+//! without them as loud as with them. `DspSettings` is
 //! what the settings window edits (`settings.dsp`); the engine gets a
 //! copy with `Cmd::Dsp` and keeps the filters' state across changes.
 //! Dry and processed sound share a fixed delay, including in bypass:
@@ -16,6 +17,7 @@
 
 pub mod biquad;
 pub mod channels;
+pub mod compare;
 pub mod enhancer;
 mod enhancer_law;
 pub mod eq;
@@ -154,23 +156,22 @@ pub struct Chain {
     eq_mix: f64,
     eq_slide: f64,
     eq_dry: Vec<f32>,
+    compare: compare::Compare,
 }
 
 impl Chain {
     pub fn new(rate: u32, channels: u16, settings: &DspSettings) -> Chain {
         let rate = rate.max(1);
         let channels = usize::from(channels.max(1));
+        let enhancer =
+            enhancer::Enhancer::new(rate, channels, settings.enhancer, &settings.enhancement);
         Chain {
+            compare: compare::Compare::new(rate, channels, enhancer.latency_frames()),
             settings: settings.clone(),
             rate,
             channels,
             eq: eq::Equalizer::new(rate, channels, settings.preamp, &settings.bands),
-            enhancer: enhancer::Enhancer::new(
-                rate,
-                channels,
-                settings.enhancer,
-                &settings.enhancement,
-            ),
+            enhancer,
             limiter: limiter::Limiter::new(rate, channels, ceiling(1.0)),
             volume: 1.0,
             channels_stage: {
@@ -192,7 +193,10 @@ impl Chain {
     /// enhancer starts as after silence, as the recorded one did.
     pub fn reset(&mut self) {
         let (gain, volume) = (self.gain, self.volume);
-        *self = Chain::new(self.rate, self.channels as u16, &self.settings);
+        self.compare.reset();
+        let mut fresh = Chain::new(self.rate, self.channels as u16, &self.settings);
+        std::mem::swap(&mut fresh.compare, &mut self.compare);
+        *self = fresh;
         self.gain = gain;
         self.volume = volume;
         self.limiter.set_ceiling(ceiling(volume), true);
@@ -208,6 +212,13 @@ impl Chain {
             self.volume = gain;
             self.limiter.set_ceiling(ceiling(gain), false);
         }
+    }
+
+    /// The sound without the equalizer and the enhancer, as loud as with
+    /// them (`compare.rs`), under the limiter whatever its switch says:
+    /// a quiet track is raised by it.
+    pub fn set_compare(&mut self, on: bool) {
+        self.compare.set(on);
     }
 
     /// The least gain of the limiter since the last call, for its
@@ -260,7 +271,7 @@ impl Chain {
         // Keep protecting those boosted frames for this entire block, even
         // if they settle before its end, and the enhancer's tail while it
         // drains.
-        let limiting = s.limiter_enabled()
+        let limiting = (s.limiter_enabled() || self.compare.active())
             && (s.active() || self.gain > 1.0 || self.eq_mix > 0.0 || self.enhancer.active());
         let target = if s.normalize {
             f64::from(track_gain)
@@ -278,6 +289,7 @@ impl Chain {
                 *x *= self.gain as f32;
             }
         }
+        self.compare.before(samples);
         self.enhancer.process(samples);
         for frame in samples.chunks_exact_mut(self.channels) {
             if (self.eq_mix - eq_target).abs() > 1e-7 {
@@ -295,6 +307,8 @@ impl Chain {
                 };
             }
         }
+        let processing = self.eq_mix > 0.0 || self.enhancer.active();
+        self.compare.after(samples, processing);
         self.channels_stage.process(samples, s.balance, s.mono);
         self.limiter.set_fast(self.enhancer.active());
         self.limiter.process_enabled(samples, limiting);
@@ -314,6 +328,63 @@ mod tests {
         assert!((biquad::gain_to_db(track_gain(-30.0, 0.5, true)) - 8.02).abs() < 0.05);
         // Without the limiter, up to full scale: +6.
         assert!((biquad::gain_to_db(track_gain(-30.0, 0.5, false)) - 6.02).abs() < 0.05);
+    }
+
+    #[test]
+    fn the_unprocessed_sound_is_as_loud() {
+        // Music-like: noise and a bass, in beats, quiet enough for the
+        // enhancer to raise it and the limiter to have no work.
+        let mut seed = 1u32;
+        let sound: Vec<f32> = (0..48000 * 12)
+            .flat_map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (seed >> 8) as f32 / (1 << 23) as f32 - 1.0;
+                let beat = (-((i % 24000) as f32) / 6000.0).exp();
+                let bass = (i as f32 * 0.01).sin();
+                [0.05 * beat * (noise + bass); 2]
+            })
+            .collect();
+        let run = |s: &DspSettings, compare: bool| {
+            let mut chain = Chain::new(48000, 2, s);
+            // Room under the limiter, which works after the comparison.
+            chain.set_volume(0.1);
+            chain.reset();
+            chain.set_compare(compare);
+            let mut out = sound.clone();
+            for block in out.chunks_mut(960) {
+                chain.process(block, 1.0);
+            }
+            out
+        };
+        let loud = |x: &[f32]| {
+            let mut m = loudness::Meter::new(48000, 2);
+            m.add(&x[48000 * 2 * 5..]);
+            m.integrated().unwrap()
+        };
+        let s = DspSettings {
+            enhancer: true,
+            enhancer_limiter: true,
+            eq: true,
+            bands: eq::PRESETS[3].bands,
+            ..Default::default()
+        };
+        let plain = run(&DspSettings::default(), false);
+        let (with, without) = (run(&s, false), run(&s, true));
+        assert!((loud(&with) - loud(&plain)).abs() > 1.0);
+        let raised = loud(&with) - loud(&plain);
+        let off = loud(&with) - loud(&without);
+        assert!(off.abs() < 0.3, "{off} of {raised}");
+        // The same samples as with nothing on, but for their level.
+        let at = 48000 * 2 * 8..48000 * 2 * 8 + 4800;
+        let dot = |a: &[f32], b: &[f32]| -> f64 {
+            a.iter().zip(b).map(|(x, y)| f64::from(x * y)).sum()
+        };
+        let (a, b) = (&without[at.clone()], &plain[at]);
+        let same = dot(a, b) / (dot(a, a) * dot(b, b)).sqrt();
+        assert!(same > 0.9999, "{same}");
+        // With nothing on there is nothing to compare: not a sample moves.
+        let same = run(&DspSettings::default(), true);
+        assert!(same.iter().zip(&plain).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 
     #[test]

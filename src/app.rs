@@ -3032,6 +3032,8 @@ impl eframe::App for App {
             if !self.settings.mini {
                 ctx.request_repaint();
             }
+            // Its button is not there to end it.
+            self.player.set_compare(false);
             return;
         }
         if let Some(path) = self.info_request.take() {
@@ -3056,6 +3058,7 @@ impl eframe::App for App {
         {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
+        self.eq_window.compare = self.player.compare();
         self.eq_window.show(
             &ctx,
             &mut self.settings.dsp,
@@ -3067,6 +3070,7 @@ impl eframe::App for App {
             &self.settings.keys,
             self.hwnd,
         );
+        self.player.set_compare(self.eq_window.compare);
         for cmd in std::mem::take(&mut self.eq_window.cmds) {
             self.run_key(cmd, &ctx);
         }
