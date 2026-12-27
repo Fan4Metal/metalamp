@@ -121,7 +121,7 @@ pub fn shell_open(target: impl AsRef<OsStr>) -> bool {
 
 /// Whether `path` is on a local fixed drive, the only kind with a recycle
 /// bin: network shares (mapped or not) and removable drives have none.
-fn on_fixed_drive(path: &std::path::Path) -> bool {
+pub fn on_fixed_drive(path: &std::path::Path) -> bool {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
     // `DRIVE_FIXED` (in a feature not otherwise needed).
     const FIXED: u32 = 3;

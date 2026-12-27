@@ -346,7 +346,7 @@ The playlist on the right (`Alt+E` shows or hides it) lists "Artist – Title" w
 - **Between runs**: the playlist is kept as `playlist.m3u8`, with the track playing and the place in it: the first Play after a start takes up from there (another track chosen starts from its beginning; a track stopped starts over).
 - **M3U and M3U8** playlists open as their entries.
 - **Saving**: the playlists button in the playlist's bar saves the list under a name or to a file of one's choice. Saved playlists are M3U8 files in the `playlists` folder next to the settings, so other players open them too.
-- **The playlists' menu** lists the playlists saved and the M3U and M3U8 playlists found in the library's folders, each with its number of tracks: a click opens one in place of the list and plays it, the cross deletes a saved one; one of the library's folders, marked M3U or M3U8, is only taken out of the list, its file staying, and the menu puts those taken out back.
+- **The playlists' menu** lists the playlists saved and the M3U and M3U8 playlists found in the library's folders, each with its number of tracks: a click opens one in place of the list and plays it, the cross puts a saved one into the recycle bin; one of the library's folders, marked M3U or M3U8, is only taken out of the list, its file staying, and the menu puts those taken out back.
 
 </details>
 

@@ -1256,7 +1256,14 @@ impl App {
                     }
                 }
                 crate::ui::playlist::PlaylistAction::Delete(path) => {
-                    if let Err(e) = std::fs::remove_file(&path) {
+                    // Into the recycle bin; for good only where there is
+                    // none (a portable copy on a stick).
+                    let gone = if win::on_fixed_drive(&path) {
+                        win::recycle(std::slice::from_ref(&path))
+                    } else {
+                        std::fs::remove_file(&path).map_err(|e| e.to_string())
+                    };
+                    if let Err(e) = gone {
                         log::warn!("cannot delete playlist {}: {e}", path.display());
                     }
                     self.playlist_view.list_playlists_again();

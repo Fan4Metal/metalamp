@@ -1373,7 +1373,7 @@ fn playlist_rows(ui: &mut Ui, pv: &PlaylistView, actions: &mut Vec<PlaylistActio
                         palette::list_bg(),
                     );
                     let tip = if listed.own {
-                        tr!("Delete this playlist", "Удалить этот плейлист")
+                        tr!("Delete this playlist (into the recycle bin)", "Удалить этот плейлист (в корзину)")
                     } else {
                         tr!(
                             "Take out of the list (the file stays)",

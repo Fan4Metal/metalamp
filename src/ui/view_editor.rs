@@ -43,6 +43,8 @@ pub struct ViewEditor {
     /// dialog (on a thread of its own, `dialog.rs`) and gives the folder
     /// back through [`ViewEditor::set_folder`].
     pub browse: Option<usize>,
+    /// Delete was clicked once and asks whether to.
+    sure: bool,
 }
 
 /// The values the library holds, offered for a rule's value.
@@ -184,6 +186,7 @@ impl ViewEditor {
         self.suggestions = Suggestions::of(library, folders);
         self.counted = None;
         self.browse = None;
+        self.sure = false;
     }
 
     /// The folder chosen for rule `rule`'s value.
@@ -421,13 +424,20 @@ impl ViewEditor {
                 // The buttons.
                 ui.horizontal(|ui| {
                     if self.editing.is_some() {
-                        delete = ui
-                            .button(tr!("Delete", "Удалить"))
+                        // The first click asks, the second deletes.
+                        let clicked = ui
+                            .button(if self.sure {
+                                RichText::new(tr!("Delete the view?", "Удалить представление?"))
+                                    .color(palette::error())
+                            } else {
+                                RichText::new(tr!("Delete", "Удалить"))
+                            })
                             .on_hover_text(tr!(
                                 "Remove this view (the music stays)",
                                 "Убрать это представление (музыка остаётся)"
-                            ))
-                            .clicked();
+                            ));
+                        delete = self.sure && clicked.clicked();
+                        self.sure = clicked.clicked() || self.sure && !clicked.clicked_elsewhere();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         save |= super::main_button(ui, valid, "OK", 80.0).clicked();
