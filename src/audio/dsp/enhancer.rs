@@ -239,6 +239,19 @@ const OUTPUT_TRIM_DB: f32 = -6.0;
 /// The share of the way a changed control's curve and drive go per hop
 /// (a quarter window): about 25 ms at 44.1 and 48 kHz.
 const GLIDE: f32 = 0.25;
+/// The sound's level (dB, its mean square) under which it is raised less,
+/// and the one from which it is not raised at all: hiss in a pause or
+/// under a fade's end, raised by 23 dB like any quiet sound, went from -70
+/// to -47. Within the music of 32 tracks tried no tenth of a second was
+/// under -60 dB, only the first and the last seconds. What the recorded
+/// player does there is not known (it was measured down to -48).
+const HUSH_FROM_DB: f32 = -60.0;
+const HUSH_TO_DB: f32 = -80.0;
+/// Seconds: how slowly that level falls (it rises at once), so a short gap
+/// in quiet music is not one.
+const HUSH_FALL_S: f32 = 0.2;
+/// The first bin that counts in it: an offset and rumble are not sound.
+const HUSH_BIN: usize = 2;
 /// The drive at which a stage's detectors hear the stages before it (the
 /// Loud settings', those the law was recorded at).
 const HEAR_DRIVE: f32 = 1.35;
@@ -373,6 +386,12 @@ fn law_of(e: &Enhancement) -> Law {
     }
 }
 
+/// The share of the raise a sound of the mean square `level` gets.
+fn hush(level: f32) -> f32 {
+    let db = 10. * level.max(1e-12).log10();
+    ((db - HUSH_TO_DB) / (HUSH_FROM_DB - HUSH_TO_DB)).clamp(0., 1.)
+}
+
 /// How much of the parts the drive does not scale apply: all from a drive
 /// of 10 %, none at 0, where the recorded player left the sound as it was
 /// but for the levels.
@@ -446,6 +465,12 @@ pub(crate) struct Enhancer {
     fall: [f32; 3],
     attack: f32,
     release: f32,
+    /// From a bin's energy to its part in the sound's mean square.
+    scale: f32,
+    /// The sound's mean square, falling slowly (`hush`), and the share of
+    /// the way it falls per hop.
+    level: f32,
+    level_fall: f32,
     /// The bins' gains (dB) of the last hops, a ring: the gains applied are
     /// `lag` hops old (whole hops and a share of one more), as the recorded
     /// player's come after the sound they were worked out on.
@@ -508,6 +533,9 @@ impl Enhancer {
             fall: [law::FALL_CORE_S, law::FALL_STAGES_S, law::FALL_STAGES_S].map(smooth),
             attack: smooth(law::ATTACK_S),
             release: smooth(law::RELEASE_S),
+            scale,
+            level: 0.,
+            level_fall: smooth(HUSH_FALL_S),
             history: vec![vec![0.; n / 2 + 1]; lag.0 + 2],
             hop: 0,
             lag,
@@ -526,6 +554,7 @@ impl Enhancer {
             s.env = [0.; K];
             s.gain = s.most;
         }
+        self.level = 0.;
         self.fresh = true;
     }
 
@@ -544,7 +573,7 @@ impl Enhancer {
         let channels = self.channels.len();
         let frames = sound.len() / channels;
         let mut power = [0f32; K];
-        let mut windows = 0f32;
+        let (mut windows, mut level) = (0f32, 0f32);
         let (mut re, mut im) = (vec![0f32; n], vec![0f32; n]);
         for start in (0..=frames.saturating_sub(n)).step_by(n / 2) {
             windows += 1.;
@@ -557,12 +586,16 @@ impl Enhancer {
                 fft(&mut re, &mut im, &self.twiddles);
                 for (i, bin) in self.bins.iter().enumerate() {
                     let energy = re[i] * re[i] + im[i] * im[i];
+                    if i >= HUSH_BIN {
+                        level += energy;
+                    }
                     for (p, w) in power.iter_mut().zip(bin.detector) {
                         *p += energy * w;
                     }
                 }
             }
         }
+        self.level = level * self.scale / windows.max(1.);
         let mut heard = power.map(|p| p / windows.max(1.));
         for s in self.law.stages.iter_mut().filter(|s| s.on) {
             for (k, heard) in heard.iter_mut().enumerate() {
@@ -644,6 +677,7 @@ impl Enhancer {
         let n = self.window.len();
         let mask = n - 1;
         let mut power = [0.; K];
+        let mut level = 0.;
         for ch in self.channels.iter_mut().filter(|c| c.full_range) {
             for (i, (r, &w)) in ch.real.iter_mut().zip(&self.window).enumerate() {
                 *r = ch.delay[(self.pos + i) & mask] * w;
@@ -652,11 +686,17 @@ impl Enhancer {
             fft(&mut ch.real, &mut ch.imag, &self.twiddles);
             for (i, bin) in self.bins.iter().enumerate() {
                 let energy = ch.real[i] * ch.real[i] + ch.imag[i] * ch.imag[i];
+                if i >= HUSH_BIN {
+                    level += energy;
+                }
                 for (p, w) in power.iter_mut().zip(bin.detector) {
                     *p += energy * w;
                 }
             }
         }
+        level *= self.scale;
+        self.level += (level - self.level) * if level > self.level { 1. } else { self.level_fall };
+        let raised = hush(self.level);
         self.drive_now += GLIDE * (self.law.drive - self.drive_now);
         for (now, &to) in self.band_now.iter_mut().zip(&self.law.band_db) {
             *now += GLIDE * (to - *now);
@@ -711,11 +751,12 @@ impl Enhancer {
             }
             let (i, t) = b.place;
             let base = self.band_now[i - 1] + t * (self.band_now[i] - self.band_now[i - 1]);
-            *now = base
+            let db = base
                 + OUTPUT_TRIM_DB
                 + d * 20. * product.max(1e-9).log10()
                 + extra[b.band]
                 + b.blend * (extra[b.band + 1] - extra[b.band]);
+            *now = if db > 0. { db * raised } else { db };
         }
         if self.fresh {
             let first = self.history[slot].clone();
@@ -827,6 +868,51 @@ mod tests {
         let loud = gain_db(&e, 1000., -12.);
         assert!(quiet - loud > 10., "{quiet} {loud}");
         assert!(quiet > 10. && quiet < 35., "{quiet}");
+    }
+
+    #[test]
+    fn hiss_in_a_pause_is_not_raised() {
+        let rate = 48000;
+        // White noise of an RMS of `db`, and how much louder it comes out.
+        let raise = |db: f32| {
+            let mut seed = 99u32;
+            let a = 10f32.powf(db / 20.) * 3f32.sqrt();
+            let mut s: Vec<f32> = (0..rate as usize * 2)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    (seed as f32 / u32::MAX as f32 * 2. - 1.) * a
+                })
+                .collect();
+            Enhancer::new(rate, 1, true, &Enhancement::LOUD).process(&mut s);
+            let s = &s[rate as usize..];
+            10. * (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).log10() - db
+        };
+        // Quiet sound as before, then less and less, at last not at all;
+        // never so much less that a fade would come out growing.
+        let raises = [-50., -58., -65., -70., -75., -85.].map(raise);
+        assert!(raises[0] > 20. && (raises[0] - raises[1]).abs() < 0.5, "{raises:?}");
+        assert!(raises[1..].is_sorted_by(|a, b| a > b), "{raises:?}");
+        assert!(raises[5].abs() < 0.5, "{raises:?}");
+    }
+
+    #[test]
+    fn a_hit_after_silence_is_raised_from_its_start() {
+        // The level under which nothing is raised rises at once: the first
+        // sound after a pause is as loud as it was without it.
+        let rate = 48000;
+        let hit = sine(rate, 1000., -30., 0.2);
+        let first = |before: f32| {
+            let mut s = sine(rate, 1000., before, 1.);
+            s.extend(&hit);
+            let mut fx = Enhancer::new(rate, 1, true, &Enhancement::LOUD);
+            fx.process(&mut s);
+            let at = rate as usize + fx.latency_frames();
+            let s = &s[at + 240..at + 960];
+            10. * (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).log10()
+        };
+        assert!((first(-120.) - first(-50.)).abs() < 1.5, "{} {}", first(-120.), first(-50.));
     }
 
     #[test]

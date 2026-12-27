@@ -63,6 +63,7 @@ Because the later stages hear what the earlier ones did, Fidelity and Ambience t
 
 - **Envelopes.** A detector's level is its power averaged unevenly: it rises with a time constant of 54 ms in the core and 84 ms in Fidelity and Ambience, and falls with 27 and 34 ms. A gain follows its target down within 1 ms and back up with 99 ms. The gains apply 1.6 ms after the sound they were worked out on. Together this lets the first milliseconds of a hit through almost untouched, then lowers the gain over the next 50–100 ms and lets it back slowly, as the original does. The times were fitted on hits; see [Timing on hits](#timing-on-hits).
 - **Start.** At a track's start, a stage begins at its most, as after silence; started from a mid level, the model came 5–11 dB short on the first hit. Begun within a track (the place of the last run, a seek while paused) or switched on while one plays, the detectors settle on the sound they begin with. The original starts at its most there too, and the first 25 ms were then 7–8 dB louder than the same place played through; now 0–1.5 dB.
+- **Pauses.** Sound under −60 dBFS (its mean square, without what lies under about 65 Hz) is raised less, and from −80 dBFS on not at all. Before, hiss in a pause or under a fade's end was raised by 23 dB like any quiet sound, from −70 to −47 dBFS. The level rises at once and falls with 0.2 s, so the first sound after a pause keeps its gain and a short gap does not count as a pause. In 32 tracks tried, no tenth of a second within the music was under −60 dBFS, only the first and the last seconds. The original's behaviour there is not known: it was measured down to −48 dBFS.
 - **Levels.** A fixed three-band equalizer comes after the stages and is linear in dB:
   - Bass: under about 125 Hz;
   - Mid: 315–800 Hz, plus half of 1.6–5 kHz;
@@ -231,6 +232,7 @@ The rig, the recordings and the fitting scripts are kept outside the repository:
 - `metalamp.exe --bench render <file> <out.wav> <start> <seconds> [gain] [raw]` renders a passage through the chain with the settings' sound as a float WAV, with the chain's delay taken out, for comparison with a recording of another player. `raw` leaves the limiter out.
 - Tests in `enhancer.rs` and `mod.rs`:
   - quiet sound is raised more than loud;
+  - hiss in a pause is not raised, and a hit after silence is raised from its start;
   - Drive 0 leaves only the levels;
   - the drive scales the gain;
   - a hit passes before its gain falls;
