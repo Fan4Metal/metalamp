@@ -403,6 +403,13 @@ fn own(base: &[f32; NB]) -> [f32; K] {
     std::array::from_fn(|k| (0..NB).map(|n| law::SHARE[n][k] * base[n]).sum())
 }
 
+/// How many frequencies the gain is told at, for its picture, and the
+/// `i`th of them: evenly over the octaves, 30 Hz to 18 kHz.
+pub const GAIN_POINTS: usize = 32;
+pub fn gain_hz(i: usize) -> f32 {
+    30. * 600f32.powf(i as f32 / (GAIN_POINTS - 1) as f32)
+}
+
 struct Bin {
     detector: [f32; K],
     band: usize,
@@ -465,6 +472,8 @@ pub(crate) struct Enhancer {
     fall: [f32; 3],
     attack: f32,
     release: f32,
+    /// The bins' distance in Hz.
+    step: f32,
     /// From a bin's energy to its part in the sound's mean square.
     scale: f32,
     /// The sound's mean square, falling slowly (`hush`), and the share of
@@ -533,6 +542,7 @@ impl Enhancer {
             fall: [law::FALL_CORE_S, law::FALL_STAGES_S, law::FALL_STAGES_S].map(smooth),
             attack: smooth(law::ATTACK_S),
             release: smooth(law::RELEASE_S),
+            step,
             scale,
             level: 0.,
             level_fall: smooth(HUSH_FALL_S),
@@ -636,6 +646,21 @@ impl Enhancer {
             }
             self.enabled = enabled;
         }
+    }
+
+    /// What it does to the sound now, in dB at `gain_hz` (none while off).
+    pub(crate) fn gains_db(&self) -> [f32; GAIN_POINTS] {
+        if !self.enabled {
+            return [0.; GAIN_POINTS];
+        }
+        std::array::from_fn(|i| {
+            let at = gain_hz(i) / self.step;
+            let bin = at as usize;
+            let Some(&[a, b]) = self.bin_gain.get(bin..bin + 2).and_then(|g| g.first_chunk()) else {
+                return 0.;
+            };
+            20. * (1. + a + at.fract() * (b - a)).max(1e-4).log10()
+        })
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -868,6 +893,22 @@ mod tests {
         let loud = gain_db(&e, 1000., -12.);
         assert!(quiet - loud > 10., "{quiet} {loud}");
         assert!(quiet > 10. && quiet < 35., "{quiet}");
+    }
+
+    #[test]
+    fn the_gains_told_are_those_heard() {
+        // At every rate, and past the end of a low one's spectrum.
+        for rate in [22050, 44100, 96000] {
+            let mut fx = Enhancer::new(rate, 1, true, &Enhancement::LOUD);
+            let mut s = sine(rate, 1000., -30., 2.);
+            fx.process(&mut s);
+            let heard = tone_db(&s[rate as usize..], rate, 1000.) + 30.;
+            let i = (0..GAIN_POINTS).find(|&i| gain_hz(i) > 1000.).unwrap();
+            let told = fx.gains_db();
+            assert!((f64::from(told[i]) - heard).abs() < 1., "{rate}: {} {heard}", told[i]);
+            fx.configure(false, &Enhancement::LOUD);
+            assert_eq!(fx.gains_db(), [0.; GAIN_POINTS]);
+        }
     }
 
     #[test]

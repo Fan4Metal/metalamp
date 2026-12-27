@@ -228,6 +228,11 @@ impl Chain {
         self.limiter.take_least()
     }
 
+    /// What the enhancer does to the sound now (`Enhancer::gains_db`).
+    pub fn enhancer_gains(&self) -> [f32; enhancer::GAIN_POINTS] {
+        self.enhancer.gains_db()
+    }
+
     /// The next sound begins within a track, not at its start: the
     /// enhancer settles on it (`Enhancer::start_within`).
     pub fn start_within(&mut self) {

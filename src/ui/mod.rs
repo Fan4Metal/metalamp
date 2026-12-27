@@ -5,6 +5,7 @@
 
 pub mod about;
 pub mod eq_window;
+pub mod gain_curve;
 pub mod icons;
 pub mod info;
 pub mod library;

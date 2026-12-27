@@ -232,6 +232,7 @@ The rig, the recordings and the fitting scripts are kept outside the repository:
 - `metalamp.exe --bench render <file> <out.wav> <start> <seconds> [gain] [raw]` renders a passage through the chain with the settings' sound as a float WAV, with the chain's delay taken out, for comparison with a recording of another player. `raw` leaves the limiter out.
 - Tests in `enhancer.rs` and `mod.rs`:
   - quiet sound is raised more than loud;
+  - the gains the curve in the sound tuning window shows are those heard;
   - hiss in a pause is not raised, and a hit after silence is raised from its start;
   - Drive 0 leaves only the levels;
   - the drive scales the gain;

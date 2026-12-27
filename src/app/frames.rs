@@ -165,7 +165,30 @@ fn shots() -> Vec<Shot> {
             a.player.clear_playlist();
             a.player.undo_playlist();
         }),
+        shot("eq_controls")
+            .with(|s| {
+                s.eq_bands_open = false;
+                s.eq_enhancer_open = true;
+            })
+            .open(|a, _| {
+                a.eq_window
+                    .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));
+            }),
         shot("eq").open(|a, _| {
+            // As on a passage of music, moved a little a moment ago.
+            const GAINS: [f32; 11] = [2.0, 2.5, 3.0, 5.0, 2.0, 1.0, 2.0, 1.0, 0.0, 7.0, 11.0];
+            let gains = |by: f32| {
+                std::array::from_fn(|i| {
+                    let at = i as f32 / 3.0;
+                    let (k, t) = (at as usize, at.fract());
+                    let next = GAINS[(k + 1).min(10)];
+                    GAINS[k] + t * (next - GAINS[k]) + by * (1.0 + (i as f32 * 0.9).sin())
+                })
+            };
+            a.eq_window.gains.feed(&gains(3.0), 1000.0);
+            a.eq_window.gains.feed(&gains(-1.5), 1000.3);
+            a.eq_window.gains.feed(&gains(0.0), 1000.6);
+            a.eq_window.gains.still = true;
             a.eq_window
                 .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));
         }),

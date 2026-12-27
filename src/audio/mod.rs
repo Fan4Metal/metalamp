@@ -290,6 +290,9 @@ pub struct Shared {
     /// The least gain of the limiter since the interface took it, as
     /// `f32` bits (`Engine::take_limited`).
     limited: AtomicU32,
+    /// What the enhancer does to the sound now, in dB, as `f32` bits
+    /// (`Chain::enhancer_gains`).
+    enhancer_gains: [AtomicU32; dsp::enhancer::GAIN_POINTS],
     /// The sound without the equalizer and the enhancer is heard, as loud
     /// as with them (`Chain::set_compare`).
     pub compare: AtomicBool,
@@ -342,6 +345,11 @@ impl Engine {
     /// The limiter's least gain since the last call (1: it held nothing).
     pub fn take_limited(&self) -> f32 {
         f32::from_bits(self.shared.limited.swap(1.0f32.to_bits(), Relaxed))
+    }
+
+    /// What the enhancer does to the sound, in dB at `enhancer::gain_hz`.
+    pub fn enhancer_gains(&self) -> [f32; dsp::enhancer::GAIN_POINTS] {
+        std::array::from_fn(|i| f32::from_bits(self.shared.enhancer_gains[i].load(Relaxed)))
     }
 
     pub fn position_ms(&self) -> u64 {
@@ -1737,6 +1745,9 @@ impl Player<'_> {
         // are.
         let limited = chain.take_limited();
         self.shared.limited.fetch_min(limited.to_bits(), Relaxed);
+        for (to, gain) in self.shared.enhancer_gains.iter().zip(chain.enhancer_gains()) {
+            to.store(gain.to_bits(), Relaxed);
+        }
     }
 
     /// `open` crossfaded into over `fade_ms` from the sound heard, when it

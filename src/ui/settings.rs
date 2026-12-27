@@ -2251,15 +2251,18 @@ const ENHANCER_ROW_GAP: f32 = 14.0;
 /// The enhancer: its head (`enhancer_head`) and its controls in rows
 /// (`enhancer_grid`), greyed while it is off. With `open` (the sound
 /// tuning window), a section that folds as the equalizer's over it, kept
-/// in the settings: a click on its name or its chevron folds it.
+/// in the settings: a click on its name or its chevron folds it; over the
+/// controls, and with them folded away too, the curve of what it does
+/// (`gain_curve`) while it is on, a line of none while it is not `heard`
+/// (the unprocessed sound compared).
 pub(crate) fn enhancer(
     ui: &mut Ui,
     dsp: &mut DspSettings,
     presets: &mut Vec<EnhancerPreset>,
     naming: &mut Option<String>,
-    open: Option<&mut bool>,
+    open: Option<(&mut bool, &super::gain_curve::GainCurve, bool)>,
 ) {
-    let Some(open) = open else {
+    let Some((open, gains, heard)) = open else {
         enhancer_head(ui, dsp, presets, naming, None);
         ui.add_space(12.0);
         let base = enhancer_base(ui, &dsp.enhancement, presets);
@@ -2274,6 +2277,11 @@ pub(crate) fn enhancer(
     *open = fold.is_open();
     let base = enhancer_base(ui, &dsp.enhancement, presets);
     let on = dsp.enhancer;
+    let mut curve = fold_of(ui, "eq_enhancer_curve", on);
+    curve.show_body_unindented(ui, |ui| {
+        ui.add_space(12.0);
+        super::gain_curve::show(ui, gains, on && heard);
+    });
     fold.show_body_unindented(ui, |ui| {
         ui.add_space(12.0);
         enhancer_grid(ui, &mut dsp.enhancement, base, on);
@@ -4450,7 +4458,7 @@ mod eq_tests {
                     &mut dsp,
                     &mut mine,
                     &mut enhancer_naming,
-                    Some(&mut enhancer_open),
+                    Some((&mut enhancer_open, &Default::default(), true)),
                 );
             });
             out.textures_delta.clear();

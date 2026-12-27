@@ -692,6 +692,16 @@ impl Player {
         self.engine.take_limited()
     }
 
+    /// What the enhancer does to the sound now, for its curve: none while
+    /// nothing plays or the unprocessed sound is heard.
+    pub fn enhancer_gains(&self) -> [f32; audio::dsp::enhancer::GAIN_POINTS] {
+        if self.status == Status::Playing && !self.compare() {
+            self.engine.enhancer_gains()
+        } else {
+            [0.0; _]
+        }
+    }
+
     pub fn set_volume(&mut self, volume: u8) {
         self.volume = volume.min(100);
         if self.volume > 0 {

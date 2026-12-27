@@ -1,8 +1,8 @@
 //! The sound tuning window, opened by the player bar's button under it:
 //! the same equalizer as the settings window's Sound page (the switch,
 //! the presets, one's own presets, the sliders) and under it the
-//! enhancer (its switch, presets and controls), each a section whose
-//! sliders fold away (kept in the settings), on a card of its own,
+//! enhancer (its switch, presets, what it does now (`gain_curve.rs`) and
+//! its controls), each a section whose sliders fold away (kept in the settings), on a card of its own,
 //! the limiter's state beside the cross (a click switches it) and what
 //! it takes off now, and beside the title the comparison with the
 //! unprocessed sound.
@@ -58,6 +58,8 @@ pub struct EqWindow {
     pub bands_open: bool,
     /// What the limiter takes off, fed by the app before `show`.
     pub held: Held,
+    /// What the enhancer does, fed as `held`.
+    pub gains: super::gain_curve::GainCurve,
     /// The unprocessed sound is heard for comparison, set by the app
     /// before `show` and taken back after it; ends with the window.
     pub compare: bool,
@@ -349,7 +351,7 @@ impl EqWindow {
             dsp,
             own,
             &mut self.enhancer_naming,
-            Some(&mut self.enhancer_open),
+            Some((&mut self.enhancer_open, &self.gains, !self.compare)),
         );
         close
     }
