@@ -21,6 +21,8 @@ pub mod start;
 pub mod statistics;
 pub mod status;
 pub mod table;
+#[cfg(test)]
+mod theme_frames;
 pub mod title;
 pub mod track_spectrum;
 pub mod view_editor;

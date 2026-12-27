@@ -51,6 +51,26 @@ pub struct Ticks {
     pub line_in: bool,
 }
 
+/// The row's ground, from `title_top` down to `title_bg`.
+pub fn ground(painter: &egui::Painter, rect: Rect) {
+    let mut mesh = egui::Mesh::default();
+    for (y, colour) in [
+        (rect.top(), palette::title_top()),
+        (rect.bottom(), palette::title_bg()),
+    ] {
+        mesh.colored_vertex(pos2(rect.left(), y), colour);
+        mesh.colored_vertex(pos2(rect.right(), y), colour);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(mesh);
+}
+
+/// The ground at the row's middle, where its icons are.
+fn middle() -> egui::Color32 {
+    palette::title_top().lerp_to_gamma(palette::title_bg(), 0.5)
+}
+
 /// A newer release in `updates` is shown as a button left of the
 /// window's own, with its menu; without `can_maximize` (the player alone)
 /// maximise is greyed and a double click does nothing.
@@ -64,7 +84,7 @@ pub fn row(
     ticks: Ticks,
 ) -> Option<TitleCmd> {
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0.0, palette::title_bg());
+    ground(ui.painter(), rect);
     // First, under the buttons: what they leave drags the window.
     let drag = crate::frameless::drag_area(ui, rect, ui.id().with("title_drag"), Sense::CLICK);
     let mut cmd = None;
@@ -144,7 +164,7 @@ pub fn row(
                 r.center(),
                 12.0,
                 palette::text_weak().gamma_multiply(0.5),
-                palette::title_bg(),
+                middle(),
             );
             continue;
         }
@@ -168,7 +188,7 @@ pub fn row(
             r.center(),
             12.0,
             color,
-            palette::title_bg(),
+            middle(),
         );
         if response.on_hover_text(tip).clicked() {
             cmd = Some(kind);
@@ -195,7 +215,7 @@ pub fn row(
             r.center(),
             13.0,
             color,
-            palette::title_bg(),
+            middle(),
         );
         if response
             .on_hover_text(with_key(tr!("Mini player", "Мини-плеер"), Cmd::Mini))

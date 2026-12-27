@@ -1045,7 +1045,11 @@ pub(crate) fn switch(ui: &mut Ui, on: &mut bool) -> Response {
         } else {
             painter.rect_filled(rect, radius, palette::track());
         }
-        let knob = if *on || hovered {
+        // White on the accent in the light themes too, where the bright
+        // text is black.
+        let knob = if *on {
+            Color32::WHITE
+        } else if hovered {
             palette::text_bright()
         } else {
             palette::text_weak()

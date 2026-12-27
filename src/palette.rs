@@ -75,6 +75,7 @@ impl Look {
         let accent = match (self.theme, self.accent) {
             (Theme::Light, Accent::Theme) => Accent::Custom(0x4aa3f5),
             (Theme::Sepia, Accent::Theme) => Accent::Custom(0xe2905c),
+            (Theme::Lavender, Accent::Theme) => Accent::Custom(0xb794f6),
             (_, accent) => accent,
         };
         if self.theme.is_dark() {
@@ -1556,21 +1557,26 @@ pub enum Theme {
     #[default]
     Dark,
     /// Black lists with steel-blue text, light grey text around them, a
-    /// steel frame.
+    /// steel frame whose title row shines.
     Steel,
+    /// Indigo, the title row lit rose as the sky after sunset.
+    Dusk,
     /// Softer greys with a cool cast, lighter than graphite.
     Dimmed,
     /// Warm paper.
     Sepia,
+    /// Pale lilac.
+    Lavender,
     Light,
 }
 
 impl Theme {
     /// From the darkest to the lightest, as the list shows them (a test
     /// holds the order).
-    pub const ALL: [Theme; 11] = [
+    pub const ALL: [Theme; 13] = [
         Theme::Black,
         Theme::Midnight,
+        Theme::Dusk,
         Theme::Plum,
         Theme::Forest,
         Theme::Espresso,
@@ -1579,6 +1585,7 @@ impl Theme {
         Theme::Steel,
         Theme::Dimmed,
         Theme::Sepia,
+        Theme::Lavender,
         Theme::Light,
     ];
 
@@ -1592,6 +1599,8 @@ impl Theme {
             Theme::Rose => tr!("Rose", "Розовая"),
             Theme::Dark => tr!("Dark", "Тёмная"),
             Theme::Steel => tr!("Steel", "Стальная"),
+            Theme::Dusk => tr!("Dusk", "Сумерки"),
+            Theme::Lavender => tr!("Lavender", "Лавандовая"),
             Theme::Dimmed => tr!("Dimmed", "Приглушённая"),
             Theme::Sepia => tr!("Sepia", "Сепия"),
             Theme::Light => tr!("Light", "Светлая"),
@@ -1599,7 +1608,7 @@ impl Theme {
     }
 
     pub fn is_dark(self) -> bool {
-        !matches!(self, Theme::Sepia | Theme::Light)
+        !matches!(self, Theme::Sepia | Theme::Lavender | Theme::Light)
     }
 
     /// The theme's own accent (`Accent::Theme`), `0xRRGGBB`: the colour
@@ -1622,6 +1631,10 @@ impl Theme {
             Theme::Dark => 0xf5a623,
             // A brighter steel blue than the lists' text.
             Theme::Steel => 0x6fa3c0,
+            // The sunset's rose on indigo.
+            Theme::Dusk => 0xff7aa8,
+            // Violet on lilac.
+            Theme::Lavender => 0x7c4dcc,
             // Periwinkle on the soft cool greys.
             Theme::Dimmed => 0x7aa2f7,
             // Burnt sienna on paper.
@@ -2010,8 +2023,10 @@ pub struct Palette {
     /// The theme it was made of.
     pub theme: Theme,
     pub dark: bool,
-    /// The title row.
+    /// The title row, and its top edge, from which it falls off to the
+    /// former (the same unless the theme says otherwise).
     pub title_bg: Color32,
+    pub title_top: Color32,
     /// The settings window's column of pages (the title row's ground
     /// unless the theme says otherwise).
     pub sidebar_bg: Color32,
@@ -2236,28 +2251,55 @@ impl Palette {
             },
             Theme::Steel => Palette {
                 dark: true,
-                title_bg: hex(0x343946),
-                sidebar_bg: hex(0x1f2223),
-                bar_bg: hex(0x1a1b1c),
-                panel_bg: hex(0x333738),
-                list_bg: hex(0x08090a),
-                list_stripe: hex(0x0d0e0f),
-                header_bg: hex(0x494c4d),
-                card_bg: hex(0x26292a),
-                line: hex(0x404446),
+                // One steel hue throughout: the title row's sheen falls off
+                // into the player bar (it was a violet slab over a black
+                // bar and greenish panels).
+                title_top: hex(0x414b53),
+                title_bg: hex(0x1c2124),
+                bar_bg: hex(0x1c2124),
+                panel_bg: hex(0x2c3338),
+                list_bg: hex(0x090b0c),
+                list_stripe: hex(0x0e1113),
+                header_bg: hex(0x3d464d),
+                card_bg: hex(0x21272b),
+                line: hex(0x3e474e),
                 // Steel blue in the lists, light grey around them and on
                 // the column headers.
-                text: hex(0xd2d2d2),
-                list_text: hex(0x93afb9),
-                header_text: hex(0xd2d2d2),
-                text_weak: hex(0x9a9fa1),
-                text_bright: hex(0xf0f0f0),
-                hover: hex(0x1c1f24),
-                pressed: hex(0x2a2e39),
-                track: hex(0x3a3e40),
-                scroll_handle: hex(0x494c4d),
-                scroll_handle_hover: hex(0x646768),
-                scroll_handle_drag: hex(0x7d8081),
+                text: hex(0xd3d7da),
+                list_text: hex(0x97b1bf),
+                header_text: hex(0xd3d7da),
+                text_weak: hex(0x9ba5ac),
+                text_bright: hex(0xf4f6f7),
+                hover: hex(0x1b2227),
+                pressed: hex(0x39434a),
+                track: hex(0x414c54),
+                scroll_handle: hex(0x4b565e),
+                scroll_handle_hover: hex(0x65727b),
+                scroll_handle_drag: hex(0x7f8c95),
+                close_hover: hex(0xc42b1c),
+                error: hex(0xff8a80),
+                ..Palette::BLANK
+            },
+            Theme::Dusk => Palette {
+                dark: true,
+                title_top: hex(0x44264f),
+                title_bg: hex(0x181430),
+                bar_bg: hex(0x1a1634),
+                panel_bg: hex(0x201b3e),
+                list_bg: hex(0x120f24),
+                list_stripe: hex(0x16132b),
+                header_bg: hex(0x262048),
+                card_bg: hex(0x2a2450),
+                line: hex(0x332c5d),
+                text: hex(0xdcd8ee),
+                text_weak: hex(0x9b94c0),
+                text_bright: hex(0xffffff),
+                hover: hex(0x241f45),
+                pressed: hex(0x3b3368),
+                track: hex(0x443b74),
+                scroll_handle: hex(0x554b89),
+                scroll_handle_hover: hex(0x6e63a4),
+                scroll_handle_drag: hex(0x897ebe),
                 close_hover: hex(0xc42b1c),
                 error: hex(0xff8a80),
                 ..Palette::BLANK
@@ -2308,6 +2350,29 @@ impl Palette {
                 error: hex(0xb3261e),
                 ..Palette::BLANK
             },
+            Theme::Lavender => Palette {
+                dark: false,
+                title_bg: hex(0xe2dcf0),
+                bar_bg: hex(0xeeeaf7),
+                panel_bg: hex(0xe7e2f3),
+                list_bg: hex(0xfcfbff),
+                list_stripe: hex(0xf5f2fb),
+                header_bg: hex(0xded7ed),
+                card_bg: hex(0xdad3ea),
+                line: hex(0xc8bfdd),
+                text: hex(0x2a2438),
+                text_weak: hex(0x625a78),
+                text_bright: hex(0x120c1f),
+                hover: hex(0xe0daef),
+                pressed: hex(0xcdc4e2),
+                track: hex(0xc2b8da),
+                scroll_handle: hex(0xb2a6cd),
+                scroll_handle_hover: hex(0x988bb6),
+                scroll_handle_drag: hex(0x7e709f),
+                close_hover: hex(0xc42b1c),
+                error: hex(0xb3261e),
+                ..Palette::BLANK
+            },
             Theme::Light => Palette {
                 dark: false,
                 title_bg: hex(0xe6e8ec),
@@ -2333,6 +2398,9 @@ impl Palette {
             },
         };
         // What a theme leaves out follows the others.
+        if p.title_top == Color32::TRANSPARENT {
+            p.title_top = p.title_bg;
+        }
         if p.sidebar_bg == Color32::TRANSPARENT {
             p.sidebar_bg = p.title_bg;
         }
@@ -2417,6 +2485,7 @@ impl Palette {
         theme: Theme::Dark,
         dark: true,
         title_bg: Color32::BLACK,
+        title_top: Color32::TRANSPARENT,
         sidebar_bg: Color32::TRANSPARENT,
         bar_bg: Color32::BLACK,
         panel_bg: Color32::BLACK,
@@ -2514,6 +2583,7 @@ macro_rules! colours {
 
 colours!(
     title_bg,
+    title_top,
     sidebar_bg,
     list_text,
     header_text,
@@ -2565,8 +2635,6 @@ pub fn apply(ctx: &egui::Context) {
         v.widgets.noninteractive.fg_stroke.color = p.text;
         v.widgets.noninteractive.bg_stroke.color = p.line;
         v.widgets.inactive.fg_stroke.color = p.text;
-        v.widgets.hovered.weak_bg_fill = p.hover;
-        v.widgets.active.weak_bg_fill = p.pressed;
         v.selection.bg_fill = p.selected_bg;
         v.selection.stroke.color = p.selected_text;
         v.hyperlink_color = p.accent;
@@ -2577,12 +2645,13 @@ pub fn apply(ctx: &egui::Context) {
             floating_width: 6.0,
             ..egui::style::ScrollStyle::thin()
         };
-        // Buttons on a light ground: egui's light grey is the ground's.
-        if !p.dark {
-            v.widgets.inactive.weak_bg_fill = p.pressed;
-            v.widgets.hovered.weak_bg_fill = p.track;
-            v.widgets.active.weak_bg_fill = p.scroll_handle;
-        }
+        // The buttons of the theme's own cast: egui's greys were a dirty
+        // brown on the dark themes' cards and the ground's own on the
+        // light ones.
+        v.widgets.inactive.weak_bg_fill = p.pressed;
+        v.widgets.open.weak_bg_fill = p.pressed;
+        v.widgets.hovered.weak_bg_fill = p.track;
+        v.widgets.active.weak_bg_fill = p.scroll_handle;
         // The handle's colours (egui's are hardly seen on the lists).
         v.widgets.inactive.bg_fill = p.scroll_handle;
         v.widgets.hovered.bg_fill = p.scroll_handle_hover;
