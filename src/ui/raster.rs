@@ -22,6 +22,9 @@ pub struct Renderer {
     /// Textures read between their pixels, as a graphics card does, not at
     /// the nearest (enough for text, drawn a pixel for a pixel).
     pub smooth: bool,
+    /// What the pointer does in the next frame.
+    #[cfg(test)]
+    pub events: Vec<egui::Event>,
 }
 
 impl Renderer {
@@ -31,6 +34,8 @@ impl Renderer {
             textures: HashMap::new(),
             scale,
             smooth: false,
+            #[cfg(test)]
+            events: Vec::new(),
         }
     }
 
@@ -65,6 +70,8 @@ impl Renderer {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, rect.max.to_vec2())),
             ..Default::default()
         };
+        #[cfg(test)]
+        input.events.append(&mut self.events);
         // The fonts rasterised at the picture's pixels, not scaled up.
         input
             .viewports

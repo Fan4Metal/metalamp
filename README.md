@@ -32,7 +32,7 @@ MetalAMP is an audio player for Windows built around a media library: the music 
 - **External input**: what a streaming app plays into a virtual cable, heard through the sound processing and the visualizations, as Winamp's line in (see [External input](#external-input)).
 - **Visualizations**: spectrum analyzers, ridges, a spectrogram, synthwave, hyperspace, a space battle, a star gate, lightning, a vortex, fire, fireworks, an aurora, a cloth, ripples, sound sand, liquid marble, ribbons, a waveform, an oscilloscope, a goniometer, the notes, a piano, guitar strings and a harp (see [Visualizations](#visualizations)).
 - **A playlist** beside the library, kept between runs, and saved playlists (see [The playlist](#the-playlist)).
-- **Library statistics**: the numbers of tracks, albums, artists and genres, the length and size, the plays, and charts of the bit rates, formats, years, genres, artists and the tracks played most (see [Statistics](#statistics)).
+- **Library statistics**: the numbers of tracks, albums, artists and genres, the length and size, the plays, the albums by year built of their covers, the tracks and artists played most, the albums not heard yet, and charts of the genres, the quality and more (see [Statistics](#statistics)).
 - **Preparing an album**: the album's title without the edition, track numbers as `01`, the same album artist, year and genre in every file, the tags' unwanted parts removed, the cover's file (`folder.jpg`, `cover.jpg`…) and the same cover in every tag, the files and the folder renamed, as a preset of one's own says (see [Preparing an album](#preparing-an-album)).
 - **File info and tags**: every field of a track's tag, its cover and its audio properties, in a window opened by a click on the player's cover or `I`, where the tags of one file or of several are also edited (see [File info](#file-info)).
 - **Mini player**: the cover, or a turning vinyl record, in a small window over the others (see [Mini player](#mini-player)).
@@ -138,7 +138,7 @@ Albums are grouped by album artist (else artist) and album title, whatever the y
 
 ### Statistics
 
-The chart button in the library's bar (or `F6`) opens the library's statistics: tiles with the numbers of tracks, albums, artists and genres, the total length and size, the plays and the time heard, and charts under them. Every bar and slice shows its numbers under the pointer; a click on an artist or a track goes to it in the library. The cross, `Esc`, `Enter` or a click outside closes the window. The player and playlist layout, which shows no library, has no statistics either.
+The chart button in the library's bar (or `F6`) opens the library's statistics: how much music there is, over a wall of its covers, the plays and the time heard, and cards under them. The albums by year are piled up of their covers, one for each album; a switch lights up those heard. The tracks and artists played most are listed with their covers, and a shelf shows some of the albums not heard yet (a button on it shows others). The genres are a map, the larger the more tracks they have; the bit rates, formats, sample rates, track lengths, the library's growth, the last plays, the ratings and the tags follow. Every mark shows its numbers under the pointer; a click on an album, an artist or a track goes to it in the library. The cross, `Esc`, `Enter` or a click outside closes the window. The player and playlist layout, which shows no library, has no statistics either.
 
 <details>
 <summary>The charts</summary>

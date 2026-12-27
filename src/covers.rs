@@ -190,6 +190,24 @@ pub struct Covers {
     missing: HashSet<CoverKey>,
 }
 
+/// A cover's thumbnail to be read apart from the worker, on a thread of
+/// the caller's (the statistics' walls of covers).
+pub struct Thumb(Job);
+
+impl Thumb {
+    /// The thumbnail kept in `dir`, made there when there is none; none
+    /// for an album without a cover.
+    pub fn read(&self, dir: Option<&Path>) -> Option<egui::ColorImage> {
+        let source = self.0.tagged.as_deref().unwrap_or(&self.0.folder);
+        crate::guard::catch(source, || cover(&self.0, dir)).flatten()
+    }
+}
+
+/// Where the thumbnails are kept.
+pub fn thumbs_dir() -> Option<PathBuf> {
+    crate::settings::data_dir().map(|d| d.join("covers"))
+}
+
 impl Covers {
     pub fn new(ctx: &egui::Context) -> Covers {
         let queue = Arc::new(Queue {
@@ -199,7 +217,7 @@ impl Covers {
         let (tx, rx) = channel();
         let worker = Arc::clone(&queue);
         let ctx = ctx.clone();
-        let dir = crate::settings::data_dir().map(|d| d.join("covers"));
+        let dir = thumbs_dir();
         let spawned = std::thread::Builder::new()
             .name("covers".into())
             .spawn(move || work(&worker, &tx, dir.as_deref(), &ctx));
@@ -275,12 +293,7 @@ impl Covers {
         if self.missing.contains(&key) {
             return None;
         }
-        let job = Job {
-            key,
-            priority: self.priority,
-            folder: album.folder.clone(),
-            tagged: tagged_of(library, album),
-        };
+        let job = self.job(library, album);
         let mut jobs = self.queue.jobs.lock().unwrap_or_else(|e| e.into_inner());
         if self.asked.insert(key) {
             jobs.push(job);
@@ -291,6 +304,20 @@ impl Covers {
         }
         self.queue.ready.notify_one();
         None
+    }
+
+    fn job(&self, library: &Library, album: &Album) -> Job {
+        Job {
+            key: key_of(library, album, self.priority),
+            priority: self.priority,
+            folder: album.folder.clone(),
+            tagged: tagged_of(library, album),
+        }
+    }
+
+    /// The cover of `album`, to be read by the caller.
+    pub fn thumb(&self, library: &Library, album: &Album) -> Thumb {
+        Thumb(self.job(library, album))
     }
 
     /// Where the cover of `album` is read from.
@@ -356,7 +383,7 @@ pub fn prune(library: Arc<Library>) {
     if library.albums.is_empty() {
         return;
     }
-    let Some(dir) = crate::settings::data_dir().map(|d| d.join("covers")) else {
+    let Some(dir) = thumbs_dir() else {
         return;
     };
     let spawned = std::thread::Builder::new()

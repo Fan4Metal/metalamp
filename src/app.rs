@@ -3173,7 +3173,12 @@ impl eframe::App for App {
             self.outside.read_again(&ctx);
         }
         self.about.show(&ctx);
-        if let Some(action) = self.statistics.show(&ctx, &self.library, &self.stats) {
+        if let Some(action) = self.statistics.show(
+            &ctx,
+            &self.library,
+            &self.stats,
+            &mut self.library_view.covers,
+        ) {
             self.library_action(action, &ctx);
         }
         if self

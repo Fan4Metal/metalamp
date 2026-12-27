@@ -1,4 +1,4 @@
-//! The library's statistics, for the statistics window (`ui/statistics.rs`):
+//! The library's statistics, for the statistics window (`ui/statistics/`):
 //! what it holds (tracks, albums, artists, genres, length, size), in what
 //! quality (bit rates, formats, sample rates), from when (albums by year,
 //! the tracks added by month), how it is tagged, and how it is listened to
@@ -40,7 +40,7 @@ pub struct TopArtist {
     pub tracks: u32,
     pub plays: u64,
     pub length_ms: u64,
-    /// Its first album, to go to.
+    /// Its album played most (else the first), to go to and to show.
     pub album: AlbumId,
 }
 
@@ -91,6 +91,11 @@ pub struct Summary {
     /// where none); the albums without a year apart.
     pub years: Vec<(u16, u64)>,
     pub no_year: u64,
+    /// The albums of each of `years`, the most played first, then by
+    /// artist and title.
+    pub year_albums: Vec<Vec<AlbumId>>,
+    /// Each album's plays.
+    pub album_plays: Vec<u64>,
     /// Tracks added each month (`year * 12 + month - 1`), each month from
     /// the first to the last.
     pub added: Vec<(i32, u64)>,
@@ -337,6 +342,12 @@ impl Summary {
                 .collect();
         }
 
+        s.album_plays = library
+            .albums
+            .iter()
+            .map(|a| a.tracks.iter().map(|&t| u64::from(plays_of[t as usize])).sum())
+            .collect();
+
         let mut years: HashMap<u16, u64> = HashMap::new();
         let latest = u16::try_from(civil((now / 86_400) as i64).0 + 1).unwrap_or(u16::MAX);
         for a in &library.albums {
@@ -356,6 +367,20 @@ impl Summary {
             s.years = (first..=last)
                 .map(|y| (y, years.get(&y).copied().unwrap_or(0)))
                 .collect();
+            let mut piles = vec![Vec::new(); s.years.len()];
+            for (i, a) in library.albums.iter().enumerate() {
+                if (first..=last).contains(&a.year) {
+                    piles[usize::from(a.year - first)].push(i as AlbumId);
+                }
+            }
+            for pile in &mut piles {
+                pile.sort_by(|&a, &b| {
+                    let plays = |x: AlbumId| s.album_plays[x as usize];
+                    let key = |x: AlbumId| &library.albums[x as usize].key;
+                    plays(b).cmp(&plays(a)).then_with(|| key(a).cmp(key(b)))
+                });
+            }
+            s.year_albums = piles;
         }
 
         let artists: Vec<TopArtist> = library
@@ -379,7 +404,13 @@ impl Summary {
                     tracks: a.tracks,
                     plays,
                     length_ms,
-                    album: a.albums[0],
+                    album: a
+                        .albums
+                        .iter()
+                        .copied()
+                        .rev()
+                        .max_by_key(|&al| s.album_plays[al as usize])
+                        .unwrap_or(a.albums[0]),
                 }
             })
             .collect();
@@ -522,6 +553,17 @@ mod tests {
         assert_eq!(s.years.last(), Some(&(2006, 1)));
         assert_eq!(s.years.len(), 15);
         assert_eq!(s.no_year, 1);
+        // The albums of each of those years, and what was played of each.
+        let titles = |i: usize| -> Vec<&str> {
+            let album = |&a: &AlbumId| library.albums[a as usize].title.as_str();
+            s.year_albums[i].iter().map(album).collect()
+        };
+        assert_eq!((titles(0), titles(1)), (vec!["Gold"], vec![]));
+        assert_eq!(s.year_albums.iter().map(Vec::len).sum::<usize>(), 3);
+        assert_eq!(s.album_plays.iter().sum::<u64>(), 3);
+        // An artist is shown by the album played most.
+        let aria = library.albums[s.top_artists[0].album as usize].title.as_str();
+        assert_eq!(aria, "Химера");
         assert_eq!(s.added.iter().map(|(_, n)| n).sum::<u64>(), 5);
         assert_eq!(s.added[0].0, 2020 * 12);
         assert_eq!(s.lengths[2], 5);
