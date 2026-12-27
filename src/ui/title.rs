@@ -302,7 +302,7 @@ fn menu(ui: &mut Ui, ticks: Ticks, cmd: &mut Option<TitleCmd>) {
     if ui
         .checkbox(
             &mut on_top,
-            with_key(tr!("Over the other windows", "Поверх других окон"), Cmd::OnTop),
+            with_key(tr!("Over the other windows", "Поверх всех окон"), Cmd::OnTop),
         )
         .changed()
     {

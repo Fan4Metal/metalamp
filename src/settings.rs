@@ -1119,6 +1119,14 @@ pub struct Location {
 pub fn location() -> &'static Location {
     static LOCATION: OnceLock<Location> = OnceLock::new();
     LOCATION.get_or_init(|| {
+        // The tests that draw the whole program take a copy of its data.
+        #[cfg(test)]
+        if let Some(dir) = std::env::var_os("METALAMP_DATA") {
+            return Location {
+                file: Some(PathBuf::from(dir).join("settings.json")),
+                portable: true,
+            };
+        }
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|e| e.parent().map(Path::to_path_buf));

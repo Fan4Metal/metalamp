@@ -45,6 +45,18 @@ pub fn long_duration(ms: u64) -> String {
     long_duration_in(lang(), ms)
 }
 
+/// A number's text with the decimal comma of Russian: `0.1` / `0,1`.
+pub fn decimal_in(lang: Lang, text: &str) -> String {
+    match lang {
+        Lang::En => text.to_owned(),
+        Lang::Ru => text.replace('.', ","),
+    }
+}
+
+pub fn decimal(text: &str) -> String {
+    decimal_in(lang(), text)
+}
+
 /// A size in binary units with two decimals past a kilobyte, as Windows
 /// shows it: `49.02 GB` / `49,02 ГБ`.
 pub fn size_in(lang: Lang, bytes: u64) -> String {

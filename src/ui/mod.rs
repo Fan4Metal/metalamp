@@ -136,7 +136,9 @@ impl OwnWindow {
 }
 
 /// A toolbar button with `icon` (`icons::SIZE` points) in the button's
-/// text colour; `selected` gives it the look of a toggle that is on.
+/// text colour; `selected`: a toggle that is on, its icon in the accent as
+/// the player bar's (the ground alone, the selected rows', may be fainter
+/// than a button's).
 pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Response {
     let id = ui.id().with(("icon", icon));
     let resp = egui::Button::new(egui::Atom::custom(id, egui::Vec2::splat(icons::SIZE)))
@@ -150,11 +152,40 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Respon
             icon,
             rect.center(),
             icons::SIZE,
-            visuals.text_color(),
+            if selected {
+                crate::palette::accent()
+            } else {
+                visuals.text_color()
+            },
             visuals.weak_bg_fill,
         );
     }
     response
+}
+
+/// The button a window is for (Save, Apply, OK), at least `width` points
+/// wide: on the accent while it can be pressed, so that it stands out from
+/// Cancel beside it.
+pub fn main_button(ui: &mut Ui, enabled: bool, text: &str, width: f32) -> Response {
+    ui.scope(|ui| {
+        if enabled {
+            let ink = crate::palette::on_accent();
+            let widgets = &mut ui.visuals_mut().widgets;
+            for (w, ground) in [
+                (&mut widgets.inactive, crate::palette::accent()),
+                (&mut widgets.hovered, crate::palette::accent_hover()),
+                (&mut widgets.active, crate::palette::accent()),
+            ] {
+                w.weak_bg_fill = ground;
+                w.fg_stroke.color = ink;
+            }
+        }
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(text).min_size(egui::vec2(width, 0.0)),
+        )
+    })
+    .inner
 }
 
 /// A newer release: its version with a download arrow in the link colour,

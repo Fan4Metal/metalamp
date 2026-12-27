@@ -1,0 +1,209 @@
+//! The whole program drawn into PNGs with no window: the main window, its
+//! menus, the settings' pages, the windows over it, to look at them after
+//! a change of the interface.
+
+use eframe::App as _;
+use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
+
+use super::*;
+use crate::settings::{AlbumView, BarLayout};
+use crate::ui::settings::Page;
+
+const WINDOW: Vec2 = vec2(1280.0, 800.0);
+
+type Open = Box<dyn Fn(&mut App, &egui::Context)>;
+
+/// One picture: the program with `change`d settings, then `open`ed on
+/// something, then clicked at.
+struct Shot {
+    name: String,
+    size: Vec2,
+    change: Box<dyn Fn(&mut Settings)>,
+    open: Open,
+    click: Option<(Pos2, PointerButton)>,
+}
+
+fn shot(name: &str) -> Shot {
+    Shot {
+        name: name.to_owned(),
+        size: WINDOW,
+        change: Box::new(|_| {}),
+        open: Box::new(|_, _| {}),
+        click: None,
+    }
+}
+
+impl Shot {
+    fn sized(mut self, w: f32, h: f32) -> Shot {
+        self.size = vec2(w, h);
+        self
+    }
+
+    fn with(mut self, change: impl Fn(&mut Settings) + 'static) -> Shot {
+        self.change = Box::new(change);
+        self
+    }
+
+    fn open(mut self, open: impl Fn(&mut App, &egui::Context) + 'static) -> Shot {
+        self.open = Box::new(open);
+        self
+    }
+
+    fn click(mut self, x: f32, y: f32, button: PointerButton) -> Shot {
+        self.click = Some((pos2(x, y), button));
+        self
+    }
+
+    fn draw(&self, dir: &str) {
+        let mut settings = Settings::load();
+        // Nothing that reaches out of the pictures.
+        settings.check_updates = false;
+        settings.lyrics_online = false;
+        settings.lyrics_window = false;
+        settings.mini = false;
+        settings.tray = false;
+        settings.tray_only = false;
+        settings.volume = 0;
+        settings.window_layout = WindowLayout::Library;
+        if std::env::var_os("METALAMP_EN").is_some() {
+            settings.language = crate::i18n::LangChoice::En;
+        }
+        if let Ok(name) = std::env::var("METALAMP_THEME") {
+            settings.theme = palette::Theme::ALL
+                .into_iter()
+                .find(|t| format!("{t:?}").to_lowercase() == name)
+                .expect("a theme");
+        }
+        (self.change)(&mut settings);
+        let mut renderer = crate::ui::raster::Renderer::new(1.0);
+        renderer.smooth = true;
+        let ctx = renderer.ctx.clone();
+        let wake = Wake::default();
+        let folders = settings.library_folders.clone();
+        let scan = Scan::start(folders, None, true, false, Arc::clone(&wake));
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&cc, settings, scan, wake, Vec::new());
+        let mut frame = eframe::Frame::_new_kittest();
+        let rect = Rect::from_min_size(Pos2::ZERO, self.size);
+        let mut step = |app: &mut App, events: Vec<Event>| {
+            renderer.events = events;
+            app.logic(&ctx, &mut frame);
+            let picture =
+                renderer.frame_ui(rect, palette::panel_bg(), |ui| app.ui(ui, &mut frame));
+            // The covers' thread has its turn.
+            std::thread::sleep(Duration::from_millis(5));
+            picture
+        };
+        let start = Instant::now();
+        while !app.loaded || app.scan.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(60), "the library");
+            step(&mut app, Vec::new());
+        }
+        for _ in 0..12 {
+            step(&mut app, Vec::new());
+        }
+        (self.open)(&mut app, &cc.egui_ctx);
+        for _ in 0..25 {
+            step(&mut app, Vec::new());
+        }
+        if let Some((pos, button)) = self.click {
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            for event in [Event::PointerMoved(pos), press(true), press(false)] {
+                step(&mut app, vec![event]);
+            }
+        }
+        let mut last = Vec::new();
+        for _ in 0..30 {
+            last = step(&mut app, Vec::new());
+        }
+        let [w, h] = [self.size.x as usize, self.size.y as usize];
+        crate::ui::raster::save(&format!("{dir}/{}.png", self.name), &[last], [w, h]);
+        println!("{} {:?}", self.name, start.elapsed());
+    }
+}
+
+fn track(app: &App) -> PathBuf {
+    app.library.tracks[app.library.tracks.len() / 50].path.clone()
+}
+
+/// The tracks of `track`'s folder.
+fn album(app: &App) -> Vec<PathBuf> {
+    let track = track(app);
+    let folder = track.parent().expect("a folder");
+    let tracks = app.library.tracks.iter();
+    tracks
+        .filter(|t| t.path.parent() == Some(folder))
+        .map(|t| t.path.clone())
+        .collect()
+}
+
+fn shots() -> Vec<Shot> {
+    use PointerButton::Secondary;
+    let mut all = vec![
+        shot("main"),
+        shot("main_table").with(|s| s.album_view = AlbumView::Table),
+        shot("main_small").sized(900.0, 560.0),
+        shot("main_classic").with(|s| s.bar_layout = BarLayout::Classic),
+        shot("main_start").with(|s| s.library_folders.clear()),
+        shot("main_playlist")
+            .sized(420.0, 700.0)
+            .with(|s| s.window_layout = WindowLayout::Playlist),
+        shot("menu_title").click(600.0, 14.0, Secondary),
+        shot("menu_display").click(1000.0, 80.0, Secondary),
+        shot("menu_track").click(500.0, 700.0, Secondary),
+        shot("menu_album").click(330.0, 280.0, Secondary),
+        shot("menu_artist").click(80.0, 330.0, Secondary),
+        shot("menu_playlist").click(1150.0, 300.0, Secondary),
+        shot("eq").open(|a, _| {
+            a.eq_window
+                .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));
+        }),
+        shot("view_editor").open(|a, _| {
+            a.view_editor
+                .open_new(&a.library, &a.settings.library_folders);
+        }),
+        shot("about").open(|a, _| a.about.toggle()),
+        shot("info").open(|a, c| a.file_info.open(c, vec![track(a)], false)),
+        shot("info_edit").open(|a, c| a.file_info.open(c, vec![track(a)], true)),
+        shot("info_album").open(|a, c| a.file_info.open_all(c, album(a))),
+        shot("info_album_edit").open(|a, c| a.file_info.open(c, album(a), true)),
+        shot("prepare").open(|a, c| {
+            let folder = track(a).parent().expect("a folder").to_path_buf();
+            a.prepare_folder(&folder, c);
+        }),
+    ];
+    for page in Page::ALL {
+        for n in 0..6 {
+            let name = format!("settings_{page:?}_{n}").to_lowercase();
+            all.push(shot(&name).sized(1000.0, 760.0).open(move |a, _| {
+                a.settings_dialog.open_at(page);
+                a.settings_dialog.scroll_page(450.0 * n as f32);
+            }));
+        }
+    }
+    all
+}
+
+/// `METALAMP_DATA=<a copy of the settings' folder> METALAMP_FRAMES_DIR=<folder>
+/// cargo test program_frames -- --ignored`: `METALAMP_ONLY=<name>,…` those
+/// whose names begin so, `METALAMP_THEME=<a theme>`, `METALAMP_EN=1`.
+#[test]
+#[ignore = "writes picture files"]
+fn program_frames() {
+    let var = |name: &str| std::env::var(name);
+    let dir = var("METALAMP_FRAMES_DIR").expect("METALAMP_FRAMES_DIR=<folder>");
+    // Never the user's own: the program saves into it.
+    var("METALAMP_DATA").expect("METALAMP_DATA=<a copy of the settings' folder>");
+    std::fs::create_dir_all(&dir).unwrap();
+    let only = var("METALAMP_ONLY").unwrap_or_default();
+    for shot in shots() {
+        if only.split(',').any(|o| shot.name.starts_with(o)) {
+            shot.draw(&dir);
+        }
+    }
+}

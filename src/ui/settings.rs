@@ -15,7 +15,7 @@ use crate::audio::dsp::{DspSettings, Enhancement, enhancer, eq};
 use crate::audio::output::Device;
 use crate::i18n::LangChoice;
 use crate::keymap::{Action, Chord, Group, Keymap};
-use crate::palette;
+use crate::{format, palette};
 use crate::palette::{Accent, Palette, Theme, Tint, VisualColours};
 use crate::settings::{
     ApeTag, BarLayout, CoverPriority, EnhancerPreset, EqPreset, Id3Version, Id3v1Encoding,
@@ -43,7 +43,7 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::General, Page::Sound, Page::Keys, Page::Updates];
+    pub const ALL: [Page; 4] = [Page::General, Page::Sound, Page::Keys, Page::Updates];
 
     fn title(self) -> &'static str {
         match self {
@@ -149,6 +149,12 @@ impl SettingsDialog {
             dialog.toggle();
         }
         dialog
+    }
+
+    /// The page scrolled to `at` in the next frame.
+    #[cfg(test)]
+    pub fn scroll_page(&mut self, at: f32) {
+        self.scroll_to = Some(at);
     }
 
     pub fn toggle(&mut self) {
@@ -598,7 +604,15 @@ impl SettingsDialog {
                     .hint_text(tr!("Find an action or a key", "Найти действие или клавишу"))
                     .desired_width(260.0),
             );
-            if !self.key_filter.is_empty() && ui.small_button("×").clicked() {
+            if !self.key_filter.is_empty()
+                && super::icon_button(
+                    ui,
+                    Icon::Clear,
+                    false,
+                    tr!("Clear the search", "Очистить поиск"),
+                )
+                .clicked()
+            {
                 self.key_filter.clear();
             }
         });
@@ -1851,7 +1865,8 @@ fn processing(
                     ui.add(
                         egui::Slider::new(crossfade.2, 0.0..=crate::player::MAX_MANUAL_CROSSFADE)
                             .step_by(0.1)
-                            .fixed_decimals(1)
+                            .custom_formatter(|v, _| format::decimal(&format!("{v:.1}")))
+                            .custom_parser(|t| t.trim().replace(',', ".").parse().ok())
                             .suffix(tr!(" s", " с")),
                     );
                 },
@@ -1904,12 +1919,14 @@ struct Control {
     text: fn(f32) -> String,
 }
 
+/// `+1.8 dB`, `−3.0 dB` (a minus sign, as `gain_text`'s).
 fn level_text(v: f32) -> String {
-    format!("{v:+.1}{}", tr!(" dB", " дБ"))
+    let text = format!("{v:+.1}").replace('-', "\u{2212}");
+    format!("{}{}", format::decimal(&text), tr!(" dB", " дБ"))
 }
 
 fn amount_text(v: f32) -> String {
-    format!("{v:.1}")
+    format::decimal(&format!("{v:.1}"))
 }
 
 /// The controls in rows, as the window lays them out: how much and of
@@ -2811,8 +2828,7 @@ fn gain_text(gain: f32) -> String {
     } else {
         format!("{gain:+.1}")
     };
-    let text = text.replace('-', "\u{2212}");
-    tr!(text.clone(), text.replace('.', ","))
+    format::decimal(&text.replace('-', "\u{2212}"))
 }
 
 /// The bands as metalmpv's: the preamp's column, a scale of ±12 dB, then

@@ -284,10 +284,7 @@ impl ViewEditor {
 
                 // The name.
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        vec2(70.0, ui.spacing().interact_size.y),
-                        egui::Label::new(tr!("Name", "Название")),
-                    );
+                    field_name(ui, tr!("Name", "Название"), ui.spacing().interact_size.y);
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.draft.name)
                             .char_limit(MAX_NAME)
@@ -312,10 +309,7 @@ impl ViewEditor {
                 ui.add_space(4.0);
                 // The icon, one of the set.
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        vec2(70.0, ui.spacing().interact_size.y),
-                        egui::Label::new(tr!("Icon", "Иконка")),
-                    );
+                    field_name(ui, tr!("Icon", "Иконка"), ICON.y);
                     let colour = crate::palette::icon_colour(self.draft.colour);
                     for icon in ViewIcon::ALL {
                         if icon_choice(ui, icon, self.draft.icon == icon, colour) {
@@ -325,10 +319,7 @@ impl ViewEditor {
                 });
                 // Its colour.
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        vec2(70.0, ui.spacing().interact_size.y),
-                        egui::Label::new(tr!("Colour", "Цвет")),
-                    );
+                    field_name(ui, tr!("Colour", "Цвет"), ui.spacing().interact_size.y);
                     super::settings::view_colours(ui, &mut self.draft.colour);
                 });
                 ui.add_space(8.0);
@@ -439,9 +430,7 @@ impl ViewEditor {
                             .clicked();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        save |= ui
-                            .add_enabled(valid, egui::Button::new("OK").min_size(vec2(80.0, 0.0)))
-                            .clicked();
+                        save |= super::main_button(ui, valid, "OK", 80.0).clicked();
                         close |= ui
                             .add(
                                 egui::Button::new(tr!("Cancel", "Отмена"))
@@ -502,6 +491,22 @@ impl ViewEditor {
         }
         changed
     }
+}
+
+/// An icon's cell among the view's.
+const ICON: egui::Vec2 = vec2(32.0, 28.0);
+
+/// A field's name in a row `height` high, all on one left edge and the
+/// fields after them too.
+fn field_name(ui: &mut Ui, text: &str, height: f32) {
+    ui.allocate_ui_with_layout(
+        vec2(70.0, height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_min_width(70.0);
+            ui.label(text);
+        },
+    );
 }
 
 /// What was clicked in a rule's row.
@@ -653,7 +658,7 @@ fn format_choice(ui: &mut Ui, i: usize, value: &mut String, width: f32) {
 /// One of the views' icons to choose: the chosen one in its `colour` on
 /// the selection's ground, as the player bar's toggles. True when clicked.
 fn icon_choice(ui: &mut Ui, icon: ViewIcon, chosen: bool, colour: egui::Color32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(ICON, Sense::click());
     let ground = if chosen {
         palette::selected_bg()
     } else if resp.hovered() {

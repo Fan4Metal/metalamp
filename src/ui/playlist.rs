@@ -193,6 +193,8 @@ pub enum PlaylistAction {
     GoTo(usize, bool),
     /// The tag editor for entries.
     EditTags(Vec<usize>),
+    /// The entries' files rated.
+    Rate(Vec<usize>, u8),
     /// Entries moved right after the current one.
     PlayNext(Vec<usize>),
     /// Stop after the track heard, or not.
@@ -244,6 +246,8 @@ pub fn shows_items(ui: &mut Ui, current: UnderShows) -> Option<UnderShows> {
     chosen
 }
 
+/// The room of the cross that clears the search, its gap with it.
+const CLEAR: f32 = 34.0;
 /// The corner button's side and its room from the corner.
 const SWITCH: f32 = 26.0;
 const SWITCH_MARGIN: f32 = 6.0;
@@ -467,9 +471,17 @@ pub fn show(
         hidden.len(),
         &mut actions,
     );
+    // Less the cross that clears it.
+    let width = if pv.query.is_empty() {
+        f32::INFINITY
+    } else {
+        (bar.available_width() - CLEAR).max(40.0)
+    };
     let edit = egui::TextEdit::singleline(&mut pv.query)
         .hint_text(tr!("Search in the playlist", "Поиск в плейлисте"))
-        .desired_width(f32::INFINITY);
+        .desired_width(width)
+        // Its own whatever its width: the focus stays as the cross comes.
+        .id(bar.id().with("playlist_search"));
     let resp = bar.add(edit);
     if std::mem::take(&mut pv.focus_search) {
         resp.request_focus();
@@ -481,6 +493,17 @@ pub fn show(
     if escape {
         pv.query.clear();
         resp.surrender_focus();
+    }
+    if !pv.query.is_empty()
+        && crate::ui::icon_button(
+            &mut bar,
+            Icon::Clear,
+            false,
+            tr!("Clear the search", "Очистить поиск"),
+        )
+        .clicked()
+    {
+        pv.query.clear();
     }
 
     // The rows the search leaves, as indices into the playlist.
@@ -887,6 +910,36 @@ pub fn show(
                 remove_selected(pv, player);
                 ui.close();
             }
+            // As the library's tracks' menu from here on.
+            // To the library, for an entry it holds.
+            let entry = pv.selected_entry();
+            let known = entry
+                .and_then(|i| player.queue.entries().get(i))
+                .is_some_and(|e| library.track_at(&e.path).is_some());
+            ui.separator();
+            let go_to = if pv.no_library {
+                Vec::new()
+            } else {
+                vec![
+                    (true, super::library::go_to_album_label()),
+                    (false, super::library::go_to_artist_label()),
+                ]
+            };
+            for (to_album, label) in go_to {
+                if ui.add_enabled(known, egui::Button::new(label)).clicked()
+                    && let Some(i) = entry
+                {
+                    actions.push(PlaylistAction::GoTo(i, to_album));
+                    ui.close();
+                }
+            }
+            ui.add_enabled_ui(first.is_some(), |ui| {
+                if let Some(n) = super::library::rating_menu(ui) {
+                    actions.push(PlaylistAction::Rate(pv.selection(), n));
+                    ui.close();
+                }
+            });
+            ui.separator();
             if ui
                 .add_enabled(
                     first.is_some(),
@@ -904,17 +957,6 @@ pub fn show(
             if ui
                 .add_enabled(
                     first.is_some(),
-                    egui::Button::new(with_key(tr!("File info…", "Сведения о файле…"), Cmd::Info)),
-                )
-                .clicked()
-                && let Some(i) = pv.selected_entry()
-            {
-                actions.push(PlaylistAction::Info(i));
-                ui.close();
-            }
-            if ui
-                .add_enabled(
-                    first.is_some(),
                     egui::Button::new(super::library::edit_tags_label()),
                 )
                 .clicked()
@@ -922,27 +964,16 @@ pub fn show(
                 actions.push(PlaylistAction::EditTags(pv.selection()));
                 ui.close();
             }
-            // To the library, for an entry it holds.
-            let entry = pv.selected_entry();
-            let known = entry
-                .and_then(|i| player.queue.entries().get(i))
-                .is_some_and(|e| library.track_at(&e.path).is_some());
-            let go_to = if pv.no_library {
-                Vec::new()
-            } else {
-                ui.separator();
-                vec![
-                    (true, super::library::go_to_album_label()),
-                    (false, super::library::go_to_artist_label()),
-                ]
-            };
-            for (to_album, label) in go_to {
-                if ui.add_enabled(known, egui::Button::new(label)).clicked()
-                    && let Some(i) = entry
-                {
-                    actions.push(PlaylistAction::GoTo(i, to_album));
-                    ui.close();
-                }
+            if ui
+                .add_enabled(
+                    first.is_some(),
+                    egui::Button::new(with_key(tr!("File info…", "Сведения о файле…"), Cmd::Info)),
+                )
+                .clicked()
+                && let Some(i) = pv.selected_entry()
+            {
+                actions.push(PlaylistAction::Info(i));
+                ui.close();
             }
             ui.separator();
             let mut stop_after = player.stop_after;
@@ -1107,8 +1138,8 @@ fn playlists_menu(
         Icon::Playlists,
         false,
         tr!(
-            "Save the playlist: under a name, or to a file",
-            "Сохранить плейлист: под именем или в файл"
+            "Playlists: open one, save this one",
+            "Плейлисты: открыть, сохранить этот"
         ),
     );
     // `METALAMP_PLAYLISTS_MENU`: open at start (GUI checks).

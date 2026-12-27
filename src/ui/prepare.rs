@@ -414,14 +414,7 @@ impl PrepareWindow {
                             }
                         } else {
                             let ready = !busy && self.plan.as_ref().is_some_and(|(_, _, p)| !p.is_empty());
-                            if ui
-                                .add_enabled(
-                                    ready,
-                                    egui::Button::new(RichText::new(tr!("Apply", "Применить")).strong())
-                                        .min_size(vec2(110.0, 0.0)),
-                                )
-                                .clicked()
-                            {
+                            if super::main_button(ui, ready, tr!("Apply", "Применить"), 110.0).clicked() {
                                 self.start_asked = true;
                             }
                             close |= ui
@@ -618,10 +611,13 @@ impl PrepareWindow {
                     *slot = Some(text);
                 }
                 if typed
-                    && ui
-                        .small_button("×")
-                        .on_hover_text(tr!("As the preset makes it", "Как получается по пресету"))
-                        .clicked()
+                    && super::settings::tool(
+                        ui,
+                        tr!("As the preset makes it", "Как получается по пресету"),
+                        true,
+                        Icon::RotateLeft,
+                    )
+                    .clicked()
                 {
                     *slot = None;
                 }
@@ -876,11 +872,7 @@ fn name_of(path: &Path) -> String {
 
 /// A picture's size and bytes as the table shows them.
 fn picture(size: (u32, u32), bytes: usize) -> String {
-    let kb = bytes.div_ceil(1024);
-    tr!(
-        format!("{}×{}, {kb} KB", size.0, size.1),
-        format!("{}×{}, {kb} КБ", size.0, size.1)
-    )
+    format!("{}×{}, {}", size.0, size.1, crate::format::size(bytes as u64))
 }
 
 /// The table's columns: the field's name, before, after.
@@ -3063,10 +3055,13 @@ fn replacements(ui: &mut Ui, table: &mut Vec<prepare::Replacement>) {
                                 .hint_text(tr!("(dropped)", "(удаляется)")),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .small_button("×")
-                                .on_hover_text(tr!("Remove the row", "Удалить строку"))
-                                .clicked()
+                            if super::settings::tool(
+                                ui,
+                                tr!("Remove the row", "Удалить строку"),
+                                true,
+                                Icon::Close,
+                            )
+                            .clicked()
                             {
                                 remove = Some(i);
                             }

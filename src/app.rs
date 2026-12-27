@@ -1278,6 +1278,10 @@ impl App {
                     let paths = self.playlist_paths(&indices);
                     self.file_info.open(ctx, paths, true);
                 }
+                crate::ui::playlist::PlaylistAction::Rate(indices, n) => {
+                    let paths = self.playlist_paths(&indices);
+                    self.stats.rate(&paths, n);
+                }
                 crate::ui::playlist::PlaylistAction::GoTo(i, to_album) => {
                     let track = self
                         .player
@@ -3480,3 +3484,6 @@ mod drop_tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod frames;

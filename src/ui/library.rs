@@ -2603,20 +2603,10 @@ fn context_menu(
                     item(ui, c, label);
                 }
             }
-            if extras.contains(&MenuChoice::Rating) {
-                ui.menu_button(tr!("Rating", "Рейтинг"), |ui| {
-                    for n in (0..=5).rev() {
-                        let label = if n == 0 {
-                            tr!("No rating", "Без рейтинга").to_owned()
-                        } else {
-                            stars(n)
-                        };
-                        if ui.button(label).clicked() {
-                            choice.set(Some(MenuChoice::Rate(n)));
-                            ui.close();
-                        }
-                    }
-                });
+            if extras.contains(&MenuChoice::Rating)
+                && let Some(n) = rating_menu(ui)
+            {
+                choice.set(Some(MenuChoice::Rate(n)));
             }
             ui.separator();
             // An artist's or an album's is its folder, not what the key
@@ -2650,6 +2640,26 @@ fn context_menu(
             }
         });
     choice.get()
+}
+
+/// The menus' "Rating" with its submenu, shared with the playlist's; the
+/// rating chosen (0: none).
+pub fn rating_menu(ui: &mut Ui) -> Option<u8> {
+    let mut chosen = None;
+    ui.menu_button(tr!("Rating", "Рейтинг"), |ui| {
+        for n in (0..=5).rev() {
+            let label = if n == 0 {
+                tr!("No rating", "Без рейтинга").to_owned()
+            } else {
+                stars(n)
+            };
+            if ui.button(label).clicked() {
+                chosen = Some(n);
+                ui.close();
+            }
+        }
+    });
+    chosen
 }
 
 /// The menus' "Play next", shared with the playlist's.

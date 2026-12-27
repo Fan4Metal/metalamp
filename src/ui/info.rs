@@ -4947,9 +4947,11 @@ fn footer_row(
             {
                 acts.push(Act::SaveAndGo(to));
             }
-            let save = looking_tip(ui.add_enabled(
+            let save = looking_tip(super::main_button(
+                ui,
                 can_save,
-                egui::Button::new(tr!("Save", "Сохранить")).min_size(vec2(100.0, 0.0)),
+                tr!("Save", "Сохранить"),
+                100.0,
             ));
             if save.clicked() {
                 acts.push(Act::Save);
