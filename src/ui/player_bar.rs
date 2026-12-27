@@ -361,7 +361,8 @@ fn visual_display(
     let response = ui
         .interact(display, ui.id().with("visual"), Sense::click())
         .on_hover_text(format!("{}. {how}", now.visual.label()));
-    if response.clicked() && now.visual_click {
+    // With the own scheme's panel under it, a click only closes that.
+    if response.clicked() && now.visual_click && !crate::ui::scheme_window::hangs(ui.ctx()) {
         cmds.push(BarCmd::Visual(now.visual.next()));
     }
     // An id of its own: the default one is the tooltip's, and with the

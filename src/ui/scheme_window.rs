@@ -3,8 +3,10 @@
 //! and the tools (`settings::scheme_editor`, shared with the settings'
 //! General page). It hangs under the display as a menu does, so the
 //! visualization itself shows each change: it has no title and cannot be
-//! moved, it follows the display, and a click outside it or Esc close it;
-//! not a click in the player bar, so the visualizations, the tracks and
+//! moved, it follows the display, and a click outside it or Esc close it.
+//! A click on the display closes it too, and does not go on to the next
+//! visualization then (`hangs`); the display's right button and the rest
+//! of the player bar leave it open, so the visualizations, the tracks and
 //! the pause go on beside it. When the program's window cannot hold it
 //! under the display (the player alone, a low window), it is a window of
 //! its own under the program's, with a title and a cross
@@ -49,6 +51,17 @@ pub fn display_id() -> egui::Id {
     egui::Id::new("visual_display_rect")
 }
 
+fn hangs_id() -> egui::Id {
+    egui::Id::new("scheme_window_hangs")
+}
+
+/// Whether the panel hangs under the display (as the last frame left it):
+/// a click on the display closes it (or the picker over it) and does
+/// nothing else.
+pub fn hangs(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(hangs_id())).unwrap_or(false)
+}
+
 /// The title, by which the window of its own is found too.
 fn window_title() -> &'static str {
     tr!("Your own scheme", "Своя схема")
@@ -82,6 +95,20 @@ impl SchemeWindow {
         scheme: &mut VisualScheme,
         look: Look,
         visual: Visual,
+        keys: bool,
+        keymap: &crate::keymap::Keymap,
+        owner: Option<isize>,
+    ) {
+        self.draw(ctx, scheme, (look, visual), keys, keymap, owner);
+        let hangs = self.open && !self.windowed;
+        ctx.data_mut(|d| d.insert_temp(hangs_id(), hangs));
+    }
+
+    fn draw(
+        &mut self,
+        ctx: &egui::Context,
+        scheme: &mut VisualScheme,
+        (look, visual): (Look, Visual),
         keys: bool,
         keymap: &crate::keymap::Keymap,
         owner: Option<isize>,
@@ -140,13 +167,16 @@ impl SchemeWindow {
         if let Some(shown) = shown {
             let panel = shown.response.rect;
             self.height = panel.height();
-            let clicked = ctx.input(|i| {
+            let (clicked, primary) = ctx.input(|i| {
                 let clicked = i.pointer.any_click();
-                i.pointer.interact_pos().filter(|_| clicked)
+                (
+                    i.pointer.interact_pos().filter(|_| clicked),
+                    i.pointer.primary_clicked(),
+                )
             });
             close = !fresh
                 && !popup
-                && clicked.is_some_and(|at| closes(at, panel, anchor));
+                && clicked.is_some_and(|at| closes(at, primary, panel, anchor));
         }
         self.popup = egui::Popup::is_any_open(ctx);
         // Esc: a picker or a menu open over it takes it first.
@@ -250,9 +280,13 @@ impl SchemeWindow {
     }
 }
 
-/// Whether a click at `at` closes the panel: one outside it, not in the
-/// player bar (level with the `display` or over it).
-fn closes(at: Pos2, panel: Rect, display: Rect) -> bool {
+/// Whether a click at `at` closes the panel: one on the `display` (the
+/// left button's: the right one opens its menu) or outside the panel, not
+/// in the rest of the player bar (level with the display or over it).
+fn closes(at: Pos2, primary: bool, panel: Rect, display: Rect) -> bool {
+    if display.contains(at) {
+        return primary;
+    }
     !panel.contains(at) && at.y > display.bottom()
 }
 
@@ -311,12 +345,13 @@ mod tests {
     fn a_click_outside_closes_it_but_not_in_the_bar() {
         let display = Rect::from_min_max(pos2(560.0, 40.0), pos2(1270.0, 150.0));
         let panel = Rect::from_min_size(pos2(560.0, 156.0), vec2(324.0, 150.0));
-        assert!(closes(pos2(100.0, 400.0), panel, display));
-        assert!(closes(pos2(1000.0, 200.0), panel, display));
-        assert!(!closes(panel.center(), panel, display));
-        // The display (the next visualization) and the player's buttons.
-        assert!(!closes(display.center(), panel, display));
-        assert!(!closes(pos2(100.0, 100.0), panel, display));
+        assert!(closes(pos2(100.0, 400.0), true, panel, display));
+        assert!(closes(pos2(1000.0, 200.0), true, panel, display));
+        assert!(!closes(panel.center(), true, panel, display));
+        // The display, but not for its menu; not the player's buttons.
+        assert!(closes(display.center(), true, panel, display));
+        assert!(!closes(display.center(), false, panel, display));
+        assert!(!closes(pos2(100.0, 100.0), true, panel, display));
     }
 
     /// The whole of it, a frame at a time: it hangs under the display and
@@ -376,10 +411,23 @@ mod tests {
         assert!(window.open);
         assert!(!click(&mut window, outside), "the picker closes alone");
         assert!(window.open);
-        click(&mut window, display.center());
-        assert!(window.open);
+        click(&mut window, pos2(100.0, display.center().y));
+        assert!(window.open, "the player's buttons leave it");
         click(&mut window, outside);
         assert!(!window.open);
+        assert!(!hangs(&ctx));
+
+        // On the display: it closes, and the display, drawn before it, sees
+        // it hanging in the frame of the click.
+        window.open_under(display);
+        frame(&mut window, display, Vec::new());
+        frame(&mut window, display, Vec::new());
+        let at = display.center();
+        frame(&mut window, display, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut window, display, vec![button(at, true)]);
+        assert!(window.open && hangs(&ctx));
+        frame(&mut window, display, vec![button(at, false)]);
+        assert!(!window.open && !hangs(&ctx));
     }
 
     #[test]
