@@ -400,8 +400,7 @@ impl Table<'_> {
 /// its widest text), the right button lists the columns to show or hide
 /// and puts them back as they were. The columns start at `span.0` and take
 /// `span.1` (wider than `header` when the table scrolls sideways; what is
-/// outside is cut). Also over the album grid, which sorts by the same
-/// columns.
+/// outside is cut).
 #[allow(clippy::too_many_arguments)]
 pub fn header_row(
     ui: &mut Ui,

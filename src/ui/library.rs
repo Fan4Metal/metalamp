@@ -1982,6 +1982,107 @@ fn year(y: u16) -> String {
     if y == 0 { String::new() } else { y.to_string() }
 }
 
+/// The row over the covers: what they are sorted by, a click opening the
+/// list (the albums' table's columns and the library's own order: the two
+/// views share the sort), the direction, a click turning it round, and how
+/// many albums there are. Whether the sort changed. (The table's header was
+/// here: its columns stood over nothing.)
+fn covers_header(ui: &mut Ui, rect: Rect, sort: &mut Option<Sort>, albums: usize) -> bool {
+    let before = *sort;
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, 0.0, palette::header_bg());
+    let cy = rect.center().y;
+    let text = |text: String, color| painter.layout_no_wrap(text, FontId::proportional(13.0), color);
+    let at = |x: f32, galley: std::sync::Arc<egui::Galley>| {
+        painter.galley(pos2(x, cy - galley.size().y / 2.0), galley, palette::header_text());
+    };
+    let names = || {
+        album_columns().into_iter().enumerate().map(|(i, c)| {
+            let star = i == STAR_COLUMN;
+            let favourites = || tr!("Favourites", "Избранное").to_owned();
+            (i, if star { favourites() } else { c.title })
+        })
+    };
+    let own = tr!("the library's order", "порядок библиотеки");
+    let by = sort
+        .and_then(|s| names().find(|(i, _)| *i == s.column))
+        .map_or(own.to_owned(), |(_, name)| name);
+    let label = text(tr!("Sorted by:", "Сортировка:").to_owned(), palette::text_weak());
+    let by = text(by, palette::header_text());
+    let left = rect.left() + 12.0;
+    let by_left = left + label.size().x + 6.0;
+    let open = Rect::from_min_max(
+        pos2(left - 6.0, rect.top()),
+        pos2(by_left + by.size().x + 20.0, rect.bottom()),
+    );
+    let resp = ui.interact(open, ui.id().with("covers_sort"), Sense::click());
+    if resp.hovered() {
+        painter.rect_filled(open, 0.0, palette::hover());
+    }
+    let tip = pos2(open.right() - 10.0, cy);
+    at(left, label);
+    at(by_left, by);
+    painter.add(Shape::convex_polygon(
+        vec![
+            tip + vec2(-4.0, -2.0),
+            tip + vec2(4.0, -2.0),
+            tip + vec2(0.0, 2.5),
+        ],
+        palette::text_weak(),
+        Stroke::NONE,
+    ));
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.set_min_width(180.0);
+        if ui
+            .radio(sort.is_none(), tr!("The library's order", "Порядок библиотеки"))
+            .clicked()
+        {
+            *sort = None;
+            ui.close();
+        }
+        ui.separator();
+        for (column, name) in names() {
+            if ui.radio(sort.is_some_and(|s| s.column == column), name).clicked() {
+                // The direction stays, turned beside; the favourites first
+                // is what sorting by them is for.
+                let descending = column != STAR_COLUMN && sort.is_some_and(|s| s.descending);
+                *sort = Some(Sort { column, descending });
+                ui.close();
+            }
+        }
+    });
+    if let Some(s) = sort {
+        let turn = Rect::from_min_size(pos2(open.right(), rect.top()), vec2(24.0, rect.height()));
+        let resp = ui.interact(turn, ui.id().with("covers_sort_turn"), Sense::click());
+        let ground = if resp.hovered() {
+            painter.rect_filled(turn, 0.0, palette::hover());
+            palette::hover()
+        } else {
+            palette::header_bg()
+        };
+        let icon = if s.descending { Icon::Down } else { Icon::Up };
+        icons::paint(&painter, icon, turn.center(), 13.0, palette::header_text(), ground);
+        if resp
+            .on_hover_text(if s.descending {
+                tr!("Descending; a click: ascending", "По убыванию; щелчок — по возрастанию")
+            } else {
+                tr!("Ascending; a click: descending", "По возрастанию; щелчок — по убыванию")
+            })
+            .clicked()
+        {
+            s.descending = !s.descending;
+        }
+    }
+    let count = crate::i18n::count(
+        albums as u64,
+        ["album", "albums"],
+        ["альбом", "альбома", "альбомов"],
+    );
+    let count = text(count, palette::text_weak());
+    at(rect.right() - 12.0 - count.size().x, count);
+    *sort != before
+}
+
 #[allow(clippy::too_many_arguments)]
 fn albums_grid(
     ui: &mut Ui,
@@ -1995,42 +2096,10 @@ fn albums_grid(
 ) {
     let Some(view) = &lv.view else { return };
     let ctx = ui.ctx().clone();
-    // The same header as the table: it sorts the grid.
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), table::HEADER_HEIGHT));
-    let columns = album_columns();
-    let mut w = widths(settings, "albums", &ALBUM_WIDTHS);
     let mut sort = settings.sorts.get("albums").copied();
-    let mut arranged = arrangement(settings, "albums");
-    // The edges fit the columns to the albums' table's texts.
-    let painter = ui.painter().clone();
-    let head = table::header_row(
-        ui,
-        egui::Id::new("albums"),
-        header,
-        (header.left(), header.width()),
-        &columns,
-        &mut w,
-        &mut sort,
-        &mut arranged,
-        &mut |i| {
-            table::fit_width(
-                &painter,
-                &columns[i].title,
-                view.albums.len() + 1,
-                &mut |row| album_cell(library, view, row, i),
-            )
-        },
-    );
-    if head.sorted {
+    if covers_header(ui, header, &mut sort, view.albums.len()) {
         store_sort(settings, "albums", sort);
-        *changed = true;
-    }
-    if head.resized {
-        settings.columns.insert("albums".into(), w);
-        *changed = true;
-    }
-    if head.arranged {
-        store_arrangement(settings, "albums", arranged, columns.len());
         *changed = true;
     }
 
