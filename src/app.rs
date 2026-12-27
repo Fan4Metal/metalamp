@@ -3019,11 +3019,24 @@ impl eframe::App for App {
                     }
                     return;
                 }
-                let hint = tr!(
-                    "Add a music folder to the library with Ctrl+Shift+O",
-                    "Добавьте папку с музыкой в библиотеку: Ctrl+Shift+O"
+                let tip = crate::keymap::with_key(
+                    tr!(
+                        "The library is made of the music in it",
+                        "Из музыки в ней составится библиотека"
+                    ),
+                    crate::keymap::Cmd::AddFolder,
                 );
-                crate::ui::start::show(ui, &mut self.start_icon, hint);
+                let hint = crate::keymap::with_key(
+                    tr!(
+                        "To play without a library, drop files on the window or open them",
+                        "Чтобы слушать без библиотеки, перетащите файлы в окно или откройте их"
+                    ),
+                    crate::keymap::Cmd::Open,
+                );
+                let first = (tr!("Add a music folder…", "Добавить папку с музыкой…"), &*tip);
+                if crate::ui::start::show(ui, &mut self.start_icon, first, &hint) {
+                    self.pick_folder(&ctx);
+                }
             });
         }
         // The windows and modals that ended the mini player show once the

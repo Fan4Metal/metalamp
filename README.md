@@ -62,7 +62,7 @@ The portable archive holds an empty `metalamp.json`. While that file is next to 
 
 ### The library
 
-On the first start the window offers to add a music folder: `Ctrl+Shift+O`, or **Add a folder…** in the folders' menu of the library bar. The library has three panes: the artists on the left, the albums (covers or a table) at the top right and the tracks under them; choosing an artist narrows the albums, an album the tracks. The search field (`Ctrl+F`) narrows all three panes as it is typed. A double click or `Enter` plays.
+On the first start the window offers to add a music folder: its button, `Ctrl+Shift+O`, or **Add a folder…** in the folders' menu of the library bar. The library has three panes: the artists on the left, the albums (covers or a table) at the top right and the tracks under them; choosing an artist narrows the albums, an album the tracks. The search field (`Ctrl+F`) narrows all three panes as it is typed. A double click or `Enter` plays.
 
 <details>
 <summary>Reading the folders, the index, watching the folders</summary>
