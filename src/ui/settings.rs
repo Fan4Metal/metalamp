@@ -3476,11 +3476,11 @@ pub(crate) fn scheme_editor(
             .size(12.0)
             .color(palette::text_weak()),
         );
-        if look.theme.is_dark() && scheme.three().into_iter().any(VisualScheme::too_dark) {
+        if scheme.three().into_iter().any(VisualScheme::too_dark) {
             ui.label(
                 RichText::new(tr!(
-                    "A colour too dark for a dark ground is shown lighter.",
-                    "Слишком тёмный для тёмного фона цвет показывается светлее."
+                    "A colour too dark for the display is shown lighter.",
+                    "Слишком тёмный для экрана цвет показывается светлее."
                 ))
                 .size(12.0)
                 .color(palette::text_weak()),

@@ -116,7 +116,7 @@ fn sand_sheet() {
                 v.scene_as::<Sand>().unwrap().show(figure, fine);
             }
         }
-        frames.push(renderer.frame(rect, palette::list_bg(), |p| v.paint(p, rect)));
+        frames.push(renderer.frame(rect, palette::on_screen(palette::list_bg), |p| v.paint(p, rect)));
     }
     crate::ui::raster::save(&out, &frames, renderer.pixels(size));
 }
@@ -596,7 +596,7 @@ fn visual_frames() {
             gate.play(act, None);
         }
         if frame >= 250 && (frame - 250) % every == 0 {
-            frames.push(renderer.frame(rect, palette::list_bg(), |p| v.paint(p, rect)));
+            frames.push(renderer.frame(rect, palette::on_screen(palette::list_bg), |p| v.paint(p, rect)));
         }
     }
     crate::ui::raster::save(&out, &frames, renderer.pixels(size));
@@ -646,7 +646,7 @@ fn star_gate_acts() {
             v.feed(Visual::StarGate, Some((&s, Heard { rate, end })), None, Some(size));
         }
         v.scene_as::<StarGate>().unwrap().play(act, slab);
-        frames.push(renderer.frame(rect, palette::list_bg(), |p| v.paint(p, rect)));
+        frames.push(renderer.frame(rect, palette::on_screen(palette::list_bg), |p| v.paint(p, rect)));
     }
     crate::ui::raster::save(&out, &frames, renderer.pixels(size));
 }
@@ -697,7 +697,7 @@ fn vortex_scenes() {
                 v.scene_as::<Vortex>().unwrap().play_scene(scene);
             }
             if frame == 250 || frame == 300 {
-                frames.push(renderer.frame(rect, palette::list_bg(), |p| v.paint(p, rect)));
+                frames.push(renderer.frame(rect, palette::on_screen(palette::list_bg), |p| v.paint(p, rect)));
             }
         }
     }

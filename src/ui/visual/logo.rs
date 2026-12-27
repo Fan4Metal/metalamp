@@ -613,7 +613,7 @@ mod tests {
         let mut logo = Logo::default();
         let frames: Vec<_> = [None, Some(0.22), Some(0.32), Some(0.40), Some(0.48), Some(0.58), Some(0.75), Some(0.88)]
             .into_iter()
-            .map(|phase| renderer.frame(rect, palette::list_bg(), |p| logo.draw(p, rect, phase)))
+            .map(|phase| palette::on_screen(|| renderer.frame(rect, palette::list_bg(), |p| logo.draw(p, rect, phase))))
             .collect();
         crate::ui::raster::save(&out, &frames, renderer.pixels(size));
     }

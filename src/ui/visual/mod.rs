@@ -50,6 +50,7 @@ use egui::{Painter, Rect, Vec2};
 use crate::audio::analysis::Analysis;
 pub use crate::audio::analysis::{AHEAD_S, FETCH};
 use crate::audio::vis::Heard;
+use crate::palette;
 use crate::settings::Visual;
 use scene::{Scene, Sound, scene_for};
 
@@ -127,7 +128,7 @@ impl Visualizer {
             side: side.filter(|d| stereo && heard.is_some_and(|(s, _)| d.len() == s.len())),
             analysis: &self.analysis,
         };
-        self.scene.hear(&sound, size);
+        palette::on_screen(|| self.scene.hear(&sound, size));
     }
 
     /// Where the last segment (a track, a place sought) starts in the tap's
@@ -164,9 +165,10 @@ impl Visualizer {
         self.scene.active()
     }
 
-    /// Paints the visualization in `rect`.
+    /// Paints the visualization in `rect`, in the display's colours (dark
+    /// in any theme, `palette::on_screen`).
     pub fn paint(&mut self, painter: &Painter, rect: Rect) {
-        self.scene.paint(painter, rect);
+        palette::on_screen(|| self.scene.paint(painter, rect));
     }
 }
 

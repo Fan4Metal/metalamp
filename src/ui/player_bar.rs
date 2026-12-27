@@ -233,13 +233,7 @@ fn full(
     // The visualization: a dark display in the room on the right; a click
     // goes on to the next one, the right button lists them.
     if let Some(display) = analyzer_rect(rect) {
-        painter.rect(
-            display,
-            4.0,
-            palette::list_bg(),
-            egui::Stroke::new(1.0, palette::line()),
-            egui::StrokeKind::Inside,
-        );
+        screen(painter, display);
         visual_display(
             ui,
             painter,
@@ -251,6 +245,13 @@ fn full(
             cmds,
         );
     }
+}
+
+/// The display's ground: a screen, dark in a light theme too.
+fn screen(painter: &egui::Painter, display: Rect) {
+    let (ground, line) = palette::on_screen(|| (palette::list_bg(), palette::line()));
+    let edge = egui::Stroke::new(1.0, line);
+    painter.rect(display, 4.0, ground, edge, egui::StrokeKind::Inside);
 }
 
 /// The time played (or left) in large digits in `time_rect`, the largest
@@ -420,13 +421,7 @@ fn winamp(
     cmds: &mut Vec<BarCmd>,
 ) {
     let display = winamp_display(rect);
-    painter.rect(
-        display,
-        4.0,
-        palette::list_bg(),
-        egui::Stroke::new(1.0, palette::line()),
-        egui::StrokeKind::Inside,
-    );
+    screen(painter, display);
     // The state at the left of the time, the time in the accent.
     let state = match now.status {
         Status::Playing => Icon::Play,
@@ -437,14 +432,16 @@ fn winamp(
         pos2(display.left() + 26.0, display.top() + 4.0),
         pos2(display.right() - 8.0, display.top() + 40.0),
     );
-    icons::paint(
-        painter,
-        state,
-        pos2(display.left() + 14.0, time_rect.center().y),
-        10.0,
-        palette::accent(),
-        palette::list_bg(),
-    );
+    palette::on_screen(|| {
+        icons::paint(
+            painter,
+            state,
+            pos2(display.left() + 14.0, time_rect.center().y),
+            10.0,
+            palette::accent(),
+            palette::list_bg(),
+        );
+    });
     visual_display(
         ui,
         painter,
@@ -457,7 +454,7 @@ fn winamp(
     );
     // After the display, whose click covers it: a widget registered later
     // takes the click, and the time's went on to the next visualization.
-    time(ui, painter, time_rect, now, palette::accent(), cmds);
+    palette::on_screen(|| time(ui, painter, time_rect, now, palette::accent(), cmds));
 
     // The title in a field, the facts under it, the volume.
     let right = Rect::from_min_max(
@@ -1191,7 +1188,13 @@ mod tests {
             std::env::var("METALAMP_FRAMES_DIR").expect("METALAMP_FRAMES_DIR=<folder>"),
         );
         std::fs::create_dir_all(&dir).unwrap();
-        crate::palette::set(crate::palette::Look::default());
+        let theme = match std::env::var("METALAMP_THEME").as_deref() {
+            Ok("light") => crate::palette::Theme::Light,
+            Ok("sepia") => crate::palette::Theme::Sepia,
+            _ => crate::palette::Theme::Dark,
+        };
+        let look = crate::palette::Look { theme, ..Default::default() };
+        crate::palette::set(look);
         for (name, layout, width) in [("full", BarLayout::Full, 900.0), ("narrow", BarLayout::Winamp, 440.0)] {
             let size = vec2(width, height(layout));
             let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
@@ -1219,7 +1222,7 @@ mod tests {
                     repeat: Repeat::Off,
                     visual_enabled: false,
                     visual_click: false,
-                    look: crate::palette::Look::default(),
+                    look,
                     eq: false,
                     enhancer: true,
                     stop_after: false,

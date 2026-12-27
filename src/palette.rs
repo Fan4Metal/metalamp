@@ -13,6 +13,7 @@
 //! colour alike, so the look is of one hue (the slate selection and light
 //! blue track amber had at first looked out of place, the user found).
 
+use std::cell::Cell;
 use std::sync::RwLock;
 
 use egui::Color32;
@@ -65,6 +66,25 @@ pub struct Look {
     pub scheme: VisualScheme,
 }
 
+impl Look {
+    /// The look of the player's display, where the visualizations are: a
+    /// screen is dark whatever its case (the user's wish), so in a light
+    /// theme it is the graphite one's with the light theme's own accent
+    /// made to show there; in a dark one the look itself.
+    pub fn of_screen(self) -> Look {
+        let accent = match (self.theme, self.accent) {
+            (Theme::Light, Accent::Theme) => Accent::Custom(0x4aa3f5),
+            (Theme::Sepia, Accent::Theme) => Accent::Custom(0xe2905c),
+            (_, accent) => accent,
+        };
+        if self.theme.is_dark() {
+            self
+        } else {
+            Look { theme: Theme::Dark, accent, ..self }
+        }
+    }
+}
+
 /// The visualization's colours, apart from the theme's: each
 /// visualization's own (`Own`, the default: `scheme`), the accent's
 /// shades, a rainbow across the frequencies, Winamp's green to red by the
@@ -76,8 +96,8 @@ pub struct Look {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum VisualColours {
-    /// Colours chosen for each visualization (`scheme`), the same on any
-    /// dark theme; made readable on a light one.
+    /// Colours chosen for each visualization (`scheme`), the same in any
+    /// theme.
     #[default]
     Own,
     Accent,
@@ -2387,7 +2407,8 @@ impl Palette {
         }
         // The visualization's shades: the accent's (also for the scheme
         // and the cover until they are laid out, `with_own`, `visual_for`).
-        p.visual = VisualPalette {
+        // They are shown on the display, dark in any theme.
+        p.visual = if !p.dark { Palette::of(look.of_screen()).visual } else { VisualPalette {
             colours: visual,
             low: p.spectrum_low,
             high: p.spectrum_high,
@@ -2397,7 +2418,7 @@ impl Palette {
             cover: None,
             own: None,
             scheme,
-        };
+        } };
         p.on_accent = if luminance(p.accent) > 0.32 {
             hex(0x1a1b1f)
         } else {
@@ -2490,23 +2511,43 @@ impl Palette {
     };
 }
 
-/// The palette in use.
-static CURRENT: RwLock<Option<Palette>> = RwLock::new(None);
+/// The palette in use, and the display's (`Look::of_screen`).
+static CURRENT: RwLock<Option<[Palette; 2]>> = RwLock::new(None);
+
+thread_local! {
+    /// The colours asked for are the display's (`on_screen`).
+    static ON_SCREEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `paint` with the display's palette in place of the window's:
+/// `current` and every colour's function give the screen's.
+pub fn on_screen<T>(paint: impl FnOnce() -> T) -> T {
+    /// Puts the palette back, also when `paint` panics.
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            ON_SCREEN.set(self.0);
+        }
+    }
+    let _back = Back(ON_SCREEN.replace(true));
+    paint()
+}
 
 /// Use `look` from now on (then `apply` for egui's own).
 pub fn set(look: Look) {
-    let p = Palette::of(look);
+    let both = [Palette::of(look), Palette::of(look.of_screen())];
     if let Ok(mut current) = CURRENT.write() {
-        *current = Some(p);
+        *current = Some(both);
     }
 }
 
-/// The palette in use (the default before `set`).
+/// The palette in use, the display's within `on_screen` (the default
+/// before `set`).
 pub fn current() -> Palette {
     CURRENT
         .read()
         .ok()
-        .and_then(|p| *p)
+        .and_then(|p| p.map(|[window, screen]| if ON_SCREEN.get() { screen } else { window }))
         .unwrap_or_else(|| Palette::of(Look::default()))
 }
 
@@ -2728,15 +2769,10 @@ mod tests {
             Visual::Ridges,
         );
         assert!(luminance(black.at(1.0, 0.5)) >= LEAST_LIGHT - 0.005);
-        // On a light ground every colour shown reads.
-        let light = Palette::of(look(Theme::Light)).visual;
+        // The display is dark in a light theme too.
+        let [light, dark] = [Theme::Light, Theme::Dark].map(|t| Palette::of(look(t)).visual);
         for v in Visual::ALL {
-            let shades = with_own(light, v);
-            for i in 0..=4 {
-                let c = shades.at(i as f32 / 4.0, 0.5);
-                assert!(luminance(c) <= 0.22 + 0.005, "{v:?} {c:?}");
-            }
-            assert!(luminance(shades.peak(0.5)) <= 0.22 + 0.005, "{v:?}");
+            assert_eq!(with_own(light, v).own, with_own(dark, v).own, "{v:?}");
         }
         // A visualization's own colours as a scheme are where its layout
         // puts them.
@@ -2745,17 +2781,32 @@ mod tests {
         assert_eq!(hex(fire.high), own.at(1.0, 0.5));
         assert_eq!(VisualScheme::default().swapped().low, VisualScheme::default().high);
     }
+    #[test]
+    fn the_display_is_dark_in_any_theme() {
+        for theme in Theme::ALL {
+            let look = Look { theme, ..Look::default() };
+            let (window, screen) = (Palette::of(look), Palette::of(look.of_screen()));
+            assert!(screen.dark && luminance(screen.list_bg) < 0.02, "{theme:?}");
+            assert!(contrast(screen.accent, screen.list_bg) > 4.5, "{theme:?}");
+            assert_eq!(window == screen, window.dark, "{theme:?}");
+            assert_eq!(window.visual, screen.visual, "{theme:?}");
+        }
+        // An accent chosen stays the same on it.
+        let teal = Look { theme: Theme::Light, accent: Accent::Teal, ..Look::default() };
+        assert_eq!(teal.of_screen().accent, Accent::Teal);
+        // Within `on_screen` alone, however it is left.
+        assert!(!ON_SCREEN.get());
+        on_screen(|| assert!(ON_SCREEN.get()));
+        let _ = std::panic::catch_unwind(|| on_screen(|| panic!("a scene's")));
+        assert!(!ON_SCREEN.get());
+    }
+
     /// Each visualization's own colours: a well-formed scheme, its own
-    /// (no two alike), as written on a dark ground and readable on a
-    /// light one; the fire and the spectrogram by the level.
+    /// (no two alike), as written; the fire and the spectrogram by the
+    /// level.
     #[test]
     fn own_colours() {
         let dark = Palette::of(Look::default()).visual;
-        let light = Palette::of(Look {
-            theme: Theme::Light,
-            ..Look::default()
-        })
-        .visual;
         assert_eq!(dark.colours, VisualColours::Own);
         let mut seen = Vec::new();
         for v in Visual::ALL {
@@ -2774,12 +2825,6 @@ mod tests {
                 let shades: Vec<_> = (0..=4).map(|i| own.at(i as f32 / 4.0, 0.3)).collect();
                 assert!(!seen.contains(&shades), "{v:?} is like another");
                 seen.push(shades);
-            }
-            // On a light ground nothing is paler than the cover's bound.
-            let own = with_own(light, v);
-            for i in 0..=4 {
-                let c = own.at(i as f32 / 4.0, 0.5);
-                assert!(luminance(c) <= 0.23, "{v:?} {c:?}");
             }
         }
         assert!(with_own(dark, Visual::Fire).by_level());
