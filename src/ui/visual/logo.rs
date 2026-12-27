@@ -1,7 +1,7 @@
 //! No visualization: the app icon and the name in the middle of the
 //! display, "AMP" in the accent, over a faint glow of it. Now and then,
-//! rarely, light passes over them, one of two ways by turns: a searchlight
-//! in the dark (`spotlight`), or a gleam of light that sweeps across the bolt and the name, slanted
+//! rarely, something happens to them, one of three by turns: a searchlight
+//! in the dark (`spotlight`), a discharge (`discharge`), or a gleam of light that sweeps across the bolt and the name, slanted
 //! as a reflection on metal and broken into colours as by a prism: azure
 //! before it, white in it, violet and rose cooling behind. A soft light
 //! goes behind it, sparks fly off where it passes (`sparks`), and a star
@@ -11,7 +11,9 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, TextureHandle, Vec2, pos2, vec2};
 
 use super::draw::{Rng, ellipse, glow, lerp, smoothstep, spot};
 use super::scene::{Scene, Sound};
-use super::spotlight::{self, Glyph, Shapes, Spotlight};
+use super::discharge::{self, Discharge};
+use super::relief::{self, Glyph, Relief, Shapes};
+use super::spotlight::{self, Spotlight};
 use crate::palette;
 
 /// How long a gleam lasts, and the part of it the band takes to cross.
@@ -28,11 +30,12 @@ const BETWEEN_S: (f32, f32) = (90.0, 240.0);
 /// another time, not shown late.
 const LATE_S: f64 = 1.0;
 
-/// The light passing over the logo.
+/// What happens to the logo.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Effect {
     Gleam,
     Spotlight,
+    Discharge,
 }
 
 impl Effect {
@@ -40,13 +43,31 @@ impl Effect {
         match self {
             Effect::Gleam => SHINE_S,
             Effect::Spotlight => spotlight::LASTS_S,
+            Effect::Discharge => discharge::LASTS_S,
         }
     }
 
-    fn other(self) -> Effect {
+    /// The one after it.
+    fn next(self) -> Effect {
         match self {
             Effect::Gleam => Effect::Spotlight,
-            Effect::Spotlight => Effect::Gleam,
+            Effect::Spotlight => Effect::Discharge,
+            Effect::Discharge => Effect::Gleam,
+        }
+    }
+}
+
+/// The logo made ready for the effect that goes on in its place.
+enum Stage {
+    Spotlight(Spotlight),
+    Discharge(Discharge),
+}
+
+impl Stage {
+    fn relief(&self) -> &Relief {
+        match self {
+            Stage::Spotlight(s) => s.relief(),
+            Stage::Discharge(d) => d.relief(),
         }
     }
 }
@@ -64,8 +85,9 @@ pub struct Logo {
     shine: Option<f64>,
     /// The effect going on, else the last one; the first at random.
     effect: Effect,
-    /// The logo made ready for the searchlight, while it goes on.
-    spotlight: Option<Spotlight>,
+    /// The logo made ready for the searchlight or the discharge, while it
+    /// goes on.
+    stage: Option<Stage>,
     /// `METALAMP_LOGO_SHINE=<seconds>`: an effect that often, from the
     /// start, to look at them.
     every: Option<f32>,
@@ -82,8 +104,8 @@ impl Default for Logo {
             mask: None,
             next: None,
             shine: None,
-            effect: if rng.unit() < 0.5 { Effect::Gleam } else { Effect::Spotlight },
-            spotlight: None,
+            effect: [Effect::Gleam, Effect::Spotlight, Effect::Discharge][(rng.unit() * 3.0) as usize],
+            stage: None,
             every: std::env::var("METALAMP_LOGO_SHINE")
                 .ok()
                 .and_then(|s| s.trim().parse::<f32>().ok())
@@ -170,7 +192,8 @@ impl Logo {
             Some(at) if now >= at => {
                 if now - at <= LATE_S {
                     self.shine = Some(now);
-                    self.effect = self.effect.other();
+                    self.effect = self.effect.next();
+                    self.stage = None;
                     self.seed = self.rng.between(0.0, 1000.0);
                     return Some(0.0);
                 }
@@ -222,23 +245,25 @@ impl Logo {
         let painter = &painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let layout = self.layout(painter, rect);
         match (self.effect, phase) {
-            (Effect::Spotlight, Some(t)) => self.draw_lit(painter, rect, &layout, t),
+            (Effect::Spotlight | Effect::Discharge, Some(t)) => self.draw_stage(painter, rect, &layout, t),
             _ => {
-                self.spotlight = None;
+                self.stage = None;
                 self.draw_gleam(painter, rect, &layout, phase);
             }
         }
     }
 
-    /// In the searchlight at `t` of it.
-    fn draw_lit(&mut self, painter: &Painter, rect: Rect, layout: &Layout, t: f32) {
+    /// The searchlight or the discharge at `t` of it, in the logo's place.
+    fn draw_stage(&mut self, painter: &Painter, rect: Rect, layout: &Layout, t: f32) {
         let mut mesh = Mesh::default();
-        let glow = 0.11 * (1.0 - spotlight::down(t));
+        let discharged = self.effect == Effect::Discharge;
+        let down = if discharged { discharge::down(t) } else { spotlight::down(t) };
+        let glow = 0.11 * (1.0 - down);
         soft(&mut mesh, rect.center(), glow_reach(layout, rect), palette::accent(), glow);
         painter.add(mesh);
         let side = layout.icon.height();
         let icon = crate::ui::app_icon(painter.ctx(), side, &mut self.icon);
-        if !spotlight::alone(t) {
+        if relief::swapped(t) < 1.0 {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             painter.image(icon.id(), layout.icon, uv, Color32::WHITE);
             if let Some((galley, at)) = &layout.name {
@@ -247,12 +272,20 @@ impl Logo {
         }
         let shapes = Shapes { display: rect, icon: layout.icon, glyphs: layout.glyphs(painter) };
         let ppp = painter.ctx().pixels_per_point();
-        if self.spotlight.as_ref().is_none_or(|s| !s.fits(&shapes, ppp)) {
+        if self.stage.as_ref().is_none_or(|s| !s.relief().fits(&shapes, ppp)) {
             let pixels = crate::embedded_icon(icon.size()[0] as u32);
-            self.spotlight = Some(Spotlight::new(painter, shapes, pixels, self.seed));
+            self.stage = Some(if discharged {
+                let relief = Relief::new(painter, shapes, pixels, discharge::PAST);
+                Stage::Discharge(Discharge::new(relief, self.seed))
+            } else {
+                let relief = Relief::new(painter, shapes, pixels, spotlight::PAST);
+                Stage::Spotlight(Spotlight::new(relief, self.seed))
+            });
         }
-        if let Some(spotlight) = &mut self.spotlight {
-            spotlight.paint(painter, t);
+        match &mut self.stage {
+            Some(Stage::Spotlight(s)) => s.paint(painter, t),
+            Some(Stage::Discharge(d)) => d.paint(painter, t),
+            None => {}
         }
     }
 
@@ -598,11 +631,13 @@ impl Scene for Logo {
 mod tests {
     use super::*;
 
+    const EFFECTS: [Effect; 3] = [Effect::Gleam, Effect::Spotlight, Effect::Discharge];
+
     #[test]
     fn gleams_come_rarely_and_are_not_shown_late() {
         let mut logo = Logo {
             every: None,
-            effect: Effect::Spotlight,
+            effect: Effect::Discharge,
             ..Logo::default()
         };
         assert_eq!(logo.step(10.0), None);
@@ -618,13 +653,14 @@ mod tests {
         assert_eq!(logo.step(over), None);
         let between = logo.next.unwrap() - over;
         assert!((f64::from(BETWEEN_S.0)..=f64::from(BETWEEN_S.1)).contains(&between), "{between}");
-        // The two by turns.
+        // One after another.
         assert_eq!(logo.effect, Effect::Gleam);
         let at = logo.next.unwrap();
         assert_eq!(logo.step(at), Some(0.0));
         assert_eq!(logo.effect, Effect::Spotlight);
         assert!(logo.step(at + spotlight::LASTS_S - 0.01).is_some());
         assert_eq!(logo.step(at + spotlight::LASTS_S + 0.01), None);
+        assert_eq!(logo.effect.next(), Effect::Discharge);
         // Due while not painted, found long after: put off, not shown.
         let late = logo.next.unwrap() + 30.0;
         assert_eq!(logo.step(late), None);
@@ -635,10 +671,10 @@ mod tests {
     fn the_effects_paint_in_any_display() {
         let ctx = egui::Context::default();
         let sizes = [vec2(1.0, 1.0), vec2(40.0, 12.0), vec2(164.0, 36.0), vec2(760.0, 118.0)];
-        for (size, effect) in sizes.iter().flat_map(|&s| [(s, Effect::Gleam), (s, Effect::Spotlight)]) {
+        for (size, effect) in sizes.iter().flat_map(|&s| EFFECTS.map(|e| (s, e))) {
             let rect = Rect::from_min_size(pos2(3.0, 3.0), size);
             let mut logo = Logo { effect, ..Logo::default() };
-            for phase in [None, Some(0.0), Some(0.3), Some(0.5), Some(0.99)] {
+            for phase in [None, Some(0.0), Some(0.2), Some(0.3), Some(0.33), Some(0.42), Some(0.5), Some(0.99)] {
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     logo.draw(ui.painter(), rect, phase);
                 });
@@ -667,15 +703,17 @@ mod tests {
         assert_eq!(sweep.band(1.0).fade, 0.0);
     }
 
-    /// The searchlight's picture of the logo, in its place before the
+    /// The effects' picture of the logo, in its place before the
     /// lights go down and after they come up, is the logo's own.
     #[test]
-    fn the_spotlight_takes_the_logos_place_unseen() {
+    fn the_relief_takes_the_logos_place_unseen() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 118.0));
-        for scale in [1.0, 1.5, 2.0] {
+        let scales = [1.0, 1.5, 2.0];
+        let both = [Effect::Spotlight, Effect::Discharge];
+        for (scale, effect) in scales.iter().flat_map(|&s| both.map(|e| (s, e))) {
             let mut renderer = crate::ui::raster::Renderer::new(scale);
             renderer.smooth = true;
-            let mut logo = Logo { effect: Effect::Spotlight, ..Logo::default() };
+            let mut logo = Logo { effect, ..Logo::default() };
             let ground = palette::list_bg();
             let rest = renderer.frame(rect, ground, |p| logo.draw(p, rect, None));
             for t in [0.0, 0.015, 0.03, 0.985, 1.0] {
@@ -685,19 +723,20 @@ mod tests {
                 };
                 let most = rest.iter().zip(&lit).map(apart).fold(0.0, f32::max);
                 let mean = rest.iter().zip(&lit).map(apart).sum::<f32>() / rest.len() as f32;
-                assert!(most < 0.25 && mean < 0.002, "{scale} {t}: {most} {mean}");
+                assert!(most < 0.25 && mean < 0.002, "{effect:?} {scale} {t}: {most} {mean}");
             }
         }
     }
 
-    /// What the searchlight takes: made ready, then a frame.
+    /// What an effect takes: made ready, then a frame.
     #[test]
     #[ignore]
-    fn spotlight_costs() {
+    fn logo_costs() {
         let ctx = egui::Context::default();
-        for (size, scale) in [(vec2(760.0, 118.0), 1.0), (vec2(760.0, 118.0), 2.0), (vec2(1400.0, 118.0), 2.0)] {
+        let displays = [(vec2(760.0, 118.0), 1.0), (vec2(1400.0, 118.0), 2.0)];
+        for ((size, scale), effect) in displays.iter().flat_map(|&d| EFFECTS.map(|e| (d, e))) {
             let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
-            let mut logo = Logo { effect: Effect::Spotlight, ..Logo::default() };
+            let mut logo = Logo { effect, ..Logo::default() };
             let mut took = Vec::new();
             for i in 0..60 {
                 let mut input = egui::RawInput::default();
@@ -713,7 +752,7 @@ mod tests {
             }
             let first = took.remove(0);
             took.sort_by(f64::total_cmp);
-            println!("{size:?} at {scale}: ready in {first:.2} ms, a frame {:.2} ms, at most {:.2}", took[29], took[58]);
+            println!("{effect:?} in {size:?} at {scale}: ready in {first:.2} ms, a frame {:.2} ms, at most {:.2}", took[29], took[58]);
         }
     }
 
@@ -732,6 +771,13 @@ mod tests {
     #[ignore]
     fn logo_spotlight_frames() {
         frames(Effect::Spotlight, &[0.10, 0.24, 0.34, 0.42, 0.50, 0.58, 0.68, 0.78, 0.92]);
+    }
+
+    /// Likewise of the discharge.
+    #[test]
+    #[ignore]
+    fn logo_discharge_frames() {
+        frames(Effect::Discharge, &[0.16, 0.23, 0.29, 0.302, 0.32, 0.345, 0.38, 0.42, 0.47, 0.55, 0.65, 0.8]);
     }
 
     fn frames(effect: Effect, phases: &[f32]) {

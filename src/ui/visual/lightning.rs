@@ -35,7 +35,7 @@ use std::f32::consts::TAU;
 use crate::palette;
 use crate::audio::analysis::{Needs, OnsetLayout};
 use super::scene::{Beat, Scene, Sound};
-use super::draw::{Rng, blob, ellipse, glow, ribbon, ring};
+use super::draw::{Rng, blob, ellipse, glow, jagged, ribbon, ring};
 
 /// The bands of the levels fed.
 pub const BANDS: usize = 32;
@@ -990,41 +990,6 @@ impl Lightning {
         ellipse(&mut mesh, centre, Vec2::splat((r * (0.2 + 0.14 * f)).max(2.0)), glow(heart, 0.35 + 0.65 * g));
         painter.add(mesh);
     }
-}
-
-/// A jagged path from `a` to `b`: its spans halved `depth` times, each
-/// middle moved across its span by up to `roughness` of it; within
-/// `height`, moved the other way where it would leave it.
-fn jagged(
-    rng: &mut Rng,
-    a: Pos2,
-    b: Pos2,
-    depth: u32,
-    roughness: f32,
-    height: Option<f32>,
-) -> Vec<Pos2> {
-    let mut points = vec![a, b];
-    for _ in 0..depth {
-        let mut next = Vec::with_capacity(points.len() * 2);
-        for w in points.windows(2) {
-            let (p, q) = (w[0], w[1]);
-            let span = q - p;
-            let across = vec2(-span.y, span.x);
-            let shift = (rng.unit() * 2.0 - 1.0) * roughness;
-            let mut middle = p + span / 2.0 + across * shift;
-            if let Some(h) = height
-                && !(h * 0.03..=h * 0.97).contains(&middle.y)
-            {
-                middle = p + span / 2.0 - across * shift;
-                middle.y = middle.y.clamp(0.0, h.max(0.0));
-            }
-            next.push(p);
-            next.push(middle);
-        }
-        next.push(b);
-        points = next;
-    }
-    points
 }
 
 impl Scene for Lightning {

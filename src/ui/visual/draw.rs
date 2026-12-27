@@ -53,6 +53,14 @@ impl Rng {
         rng
     }
 
+    /// The sequence of `seed`, the same each time.
+    pub fn of(seed: u64) -> Self {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        rng.next();
+        rng.next();
+        rng
+    }
+
     /// `items` in a random order (Fisher-Yates).
     pub fn shuffle<T>(&mut self, items: &mut [T]) {
         for i in (1..items.len()).rev() {
@@ -159,6 +167,41 @@ pub fn ribbon(
             mesh.add_triangle(a + k, b + k + 1, b + k);
         }
     }
+}
+
+/// A jagged path from `a` to `b`: its spans halved `depth` times, each
+/// middle moved across its span by up to `roughness` of it; within
+/// `height`, moved the other way where it would leave it.
+pub fn jagged(
+    rng: &mut Rng,
+    a: Pos2,
+    b: Pos2,
+    depth: u32,
+    roughness: f32,
+    height: Option<f32>,
+) -> Vec<Pos2> {
+    let mut points = vec![a, b];
+    for _ in 0..depth {
+        let mut next = Vec::with_capacity(points.len() * 2);
+        for w in points.windows(2) {
+            let (p, q) = (w[0], w[1]);
+            let span = q - p;
+            let across = vec2(-span.y, span.x);
+            let shift = (rng.unit() * 2.0 - 1.0) * roughness;
+            let mut middle = p + span / 2.0 + across * shift;
+            if let Some(h) = height
+                && !(h * 0.03..=h * 0.97).contains(&middle.y)
+            {
+                middle = p + span / 2.0 - across * shift;
+                middle.y = middle.y.clamp(0.0, h.max(0.0));
+            }
+            next.push(p);
+            next.push(middle);
+        }
+        next.push(b);
+        points = next;
+    }
+    points
 }
 
 /// A soft light `half` points above and below a line running to the right:
