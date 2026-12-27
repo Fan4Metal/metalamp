@@ -431,7 +431,14 @@ pub fn show(
         &mut bar,
         Icon::Delete,
         false,
-        tr!("Clear the playlist", "Очистить плейлист"),
+        &format!(
+            "{}\n{}",
+            tr!("Clear the playlist", "Очистить плейлист"),
+            with_key(
+                tr!("It can be brought back", "Его можно вернуть"),
+                Cmd::UndoPlaylist
+            ),
+        ),
     );
     if clear.clicked() {
         player.clear_playlist();
@@ -997,7 +1004,22 @@ pub fn show(
                 player.clear_playlist();
                 ui.close();
             }
+            if ui
+                .add_enabled(player.queue.can_undo(), egui::Button::new(undo_label()))
+                .clicked()
+            {
+                player.undo_playlist();
+                ui.close();
+            }
         });
+    // Emptied: the way back at hand.
+    if count == 0 && player.queue.can_undo() {
+        let size = vec2((body.width() - 16.0).min(270.0), 26.0);
+        let place = Rect::from_center_size(body.center(), size);
+        if ui.put(place, egui::Button::new(undo_label()).truncate()).clicked() {
+            player.undo_playlist();
+        }
+    }
 
     // Keys, while the playlist has them.
     let keys_free = keys && !ui.ctx().memory(|m| m.focused().is_some());
@@ -1088,6 +1110,14 @@ pub fn show(
     }
     ui.advance_cursor_after_rect(full);
     actions
+}
+
+/// Taking back the playlist's last change, with its key.
+fn undo_label() -> String {
+    with_key(
+        tr!("Bring the last list back", "Вернуть прежний список"),
+        Cmd::UndoPlaylist,
+    )
 }
 
 fn remove_selected(pv: &mut PlaylistView, player: &mut Player) {

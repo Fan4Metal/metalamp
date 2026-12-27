@@ -438,6 +438,37 @@ impl Player {
         self.queue.clear();
     }
 
+    /// The playlist as it was before the last change of it. What plays goes
+    /// on when that list has it; else what was heard then is taken up
+    /// where it was (played if it played), and the external input is left
+    /// alone.
+    pub fn undo_playlist(&mut self) {
+        let playing = self.playing.or(self.queue.current_entry().map(|e| e.id));
+        let Some(place) = self.queue.undo() else {
+            return;
+        };
+        if self.live.is_some() {
+            return;
+        }
+        let held = playing.is_some_and(|id| self.queue.index_of(id).is_some());
+        if self.status != Status::Stopped {
+            if held {
+                self.refresh_preload();
+                return;
+            }
+            self.stop();
+        }
+        if let Some((id, ms, sounding)) = place
+            && let Some(i) = self.queue.index_of(id)
+        {
+            self.queue.set_current(Some(i));
+            self.resume = Some((id, ms));
+            if sounding {
+                self.play_index(i);
+            }
+        }
+    }
+
     /// The entry after the current one (round to the first with repeat
     /// all); with repeat one, still the next one: the button asks for it.
     pub fn next(&mut self) {
@@ -708,6 +739,10 @@ impl Player {
     /// The engine's events.
     pub fn poll(&mut self) -> Changes {
         let mut changes = Changes::default();
+        self.queue.place = match self.playing.filter(|_| self.live.is_none()) {
+            Some(id) => Some((id, self.position_ms(), self.status == Status::Playing)),
+            None => self.resume.map(|(id, ms)| (id, ms, false)),
+        };
         // The external input's program paused or played (in its own
         // window, or as it was told): the player follows.
         if self.live.is_some()

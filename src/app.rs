@@ -1402,6 +1402,7 @@ impl App {
             }
             Cmd::Open => self.open_files(ctx),
             Cmd::AddFolder => self.pick_folder(ctx),
+            Cmd::UndoPlaylist => self.player.undo_playlist(),
             Cmd::Rescan => self.rescan(),
             Cmd::ShowInFolder => {
                 if let Some(path) = self.info_path() {

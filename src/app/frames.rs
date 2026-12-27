@@ -159,6 +159,11 @@ fn shots() -> Vec<Shot> {
         shot("menu_album").click(330.0, 280.0, Secondary),
         shot("menu_artist").click(80.0, 330.0, Secondary),
         shot("menu_playlist").click(1150.0, 300.0, Secondary),
+        shot("playlist_cleared").open(|a, _| a.player.clear_playlist()),
+        shot("playlist_undone").open(|a, _| {
+            a.player.clear_playlist();
+            a.player.undo_playlist();
+        }),
         shot("eq").open(|a, _| {
             a.eq_window
                 .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));

@@ -36,6 +36,21 @@ pub struct Entry {
     pub path: PathBuf,
 }
 
+/// What is heard of the list, kept with it for [`Queue::undo`]: the
+/// entry's id, the position in it (ms), and whether it sounds.
+pub type Place = (u64, u64, bool);
+
+/// The list as it was before a change.
+struct Past {
+    entries: Vec<Entry>,
+    current: Option<u64>,
+    order: Vec<u64>,
+    place: Option<Place>,
+}
+
+/// The most changes taken back.
+const MOST_PAST: usize = 20;
+
 #[derive(Default)]
 pub struct Queue {
     entries: Vec<Entry>,
@@ -48,6 +63,11 @@ pub struct Queue {
     seed: u64,
     /// Counts the changes, for views made of the list.
     pub revision: u64,
+    /// The lists before the last changes, the latest at the end.
+    past: Vec<Past>,
+    /// What is heard now, told by the player before anything changes the
+    /// list.
+    pub place: Option<Place>,
 }
 
 impl Queue {
@@ -83,8 +103,54 @@ impl Queue {
         }
     }
 
+    /// The list as it is, kept to be taken back; an empty one is not (the
+    /// playlist of the last run is put into one too).
+    fn keep(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+        if self.past.len() == MOST_PAST {
+            self.past.remove(0);
+        }
+        self.past.push(Past {
+            entries: self.entries.clone(),
+            current: self.current_entry().map(|e| e.id),
+            order: self.order_ids(),
+            place: self.place,
+        });
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    /// The list as it was before the last change, its entries with their
+    /// ids, so one still playing goes on as an entry of it; what was heard
+    /// then (`None` within: nothing), or `None` with nothing to take back.
+    pub fn undo(&mut self) -> Option<Option<Place>> {
+        let past = self.past.pop()?;
+        let now = self.current_entry().map(|e| e.id);
+        self.entries = past.entries;
+        self.current = now
+            .and_then(|id| self.index_of(id))
+            .or_else(|| past.current.and_then(|id| self.index_of(id)));
+        if past.order.len() == self.entries.len() {
+            self.reorder(&past.order);
+        } else {
+            // Shuffled since.
+            self.reshuffle();
+        }
+        self.revision += 1;
+        Some(past.place)
+    }
+
     /// The list becomes `paths`, nothing current.
     pub fn replace(&mut self, paths: Vec<PathBuf>) {
+        // The same list again (another track of the album played) is no
+        // change worth a step back.
+        if !self.entries.iter().map(|e| &e.path).eq(paths.iter()) {
+            self.keep();
+        }
         self.entries = paths.into_iter().map(|p| self.new_entry(p)).collect();
         self.current = None;
         self.reshuffle();
@@ -93,6 +159,7 @@ impl Queue {
 
     /// `paths` at the list's end; the index of the first added.
     pub fn add(&mut self, paths: Vec<PathBuf>) -> usize {
+        self.keep();
         let first = self.entries.len();
         let new: Vec<Entry> = paths.into_iter().map(|p| self.new_entry(p)).collect();
         self.entries.extend(new);
@@ -117,6 +184,7 @@ impl Queue {
     /// `next`, right after the current entry, in their order (Play next);
     /// else shuffled into what is still to come, as [`Queue::add`].
     pub fn insert(&mut self, at: usize, paths: Vec<PathBuf>, next: bool) -> usize {
+        self.keep();
         let at = at.min(self.entries.len());
         let mut ids = self.order_ids();
         let current_id = self.current_entry().map(|e| e.id);
@@ -147,6 +215,7 @@ impl Queue {
     /// it in the order of play (round to the first with repeat all), to go
     /// on with. The order of play stays as it was for the rest.
     pub fn remove(&mut self, indices: &[usize]) -> Option<usize> {
+        self.keep();
         let mut keep = vec![true; self.entries.len()];
         for &i in indices {
             if i < keep.len() {
@@ -185,6 +254,7 @@ impl Queue {
     /// `slot` (an index counted before the move; the length for the end).
     /// Returns where they now start.
     pub fn move_to(&mut self, indices: &[usize], slot: usize) -> usize {
+        self.keep();
         let mut sorted: Vec<usize> = indices
             .iter()
             .copied()
@@ -247,6 +317,11 @@ impl Queue {
             .map(|(from, to)| (from.to_string_lossy().to_lowercase(), to))
             .collect();
         let mut any = false;
+        for entry in self.past.iter_mut().flat_map(|p| &mut p.entries) {
+            if let Some(new) = to.get(&entry.path.to_string_lossy().to_lowercase()) {
+                entry.path = (*new).clone();
+            }
+        }
         for entry in &mut self.entries {
             if let Some(new) = to.get(&entry.path.to_string_lossy().to_lowercase()) {
                 entry.path = (*new).clone();
@@ -506,6 +581,56 @@ mod tests {
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn undo_brings_the_list_back() {
+        let names = |q: &Queue| -> Vec<PathBuf> { q.entries().iter().map(|e| e.path.clone()).collect() };
+        let mut q = Queue::default();
+        // The last run's list: nothing before it.
+        q.replace(paths(&["a", "b", "c"]));
+        assert!(!q.can_undo());
+        q.set_current(Some(1));
+        let b = q.entries()[1].id;
+        q.place = Some((b, 5000, true));
+        // Another list played: the old one, its current entry, the place.
+        q.replace(paths(&["x", "y"]));
+        q.set_current(Some(0));
+        q.place = Some((q.entries()[0].id, 100, true));
+        // The same list played again takes no step.
+        q.replace(paths(&["x", "y"]));
+        assert_eq!(q.undo(), Some(Some((b, 5000, true))));
+        assert_eq!(names(&q), paths(&["a", "b", "c"]));
+        assert_eq!((q.current(), q.entries()[1].id), (Some(1), b));
+        assert!(!q.can_undo());
+        assert_eq!(q.undo(), None);
+        // A change of the list, "c" playing since: it stays current.
+        q.remove(&[0]);
+        q.set_current(Some(1));
+        q.undo();
+        assert_eq!((names(&q), q.current()), (paths(&["a", "b", "c"]), Some(2)));
+        // Shuffled, the order of play comes back too.
+        q.set_shuffle(true);
+        let order = q.play_order();
+        q.move_to(&[0], 3);
+        q.undo();
+        assert_eq!(q.play_order(), order);
+        // Shuffled since the change: every entry has a turn.
+        q.set_shuffle(false);
+        q.clear();
+        q.set_shuffle(true);
+        q.undo();
+        assert_eq!(q.play_order().len(), 3);
+        // Files renamed meanwhile.
+        q.clear();
+        q.moved(&[("a".into(), "z".into())]);
+        q.undo();
+        assert_eq!(names(&q), paths(&["z", "b", "c"]));
+        // No more than so many.
+        for _ in 0..MOST_PAST + 5 {
+            q.move_to(&[0], 3);
+        }
+        assert_eq!(q.past.len(), MOST_PAST);
     }
 
     #[test]

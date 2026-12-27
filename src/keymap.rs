@@ -55,6 +55,8 @@ pub enum Cmd {
     /// takes it, or the one the file info shows.
     Spectrum,
     EditTags,
+    /// The playlist as it was before its last change.
+    UndoPlaylist,
     /// The library's album (true) or artist (false) of a track: the
     /// playlist's selection when it has the keys, the tracks' table's
     /// when it has them, else the track heard.
@@ -427,6 +429,7 @@ actions! {
     AddFolder "add_folder" Library Cmd::AddFolder, [Chord::of(Press::Key(Key::O), true, false, true)];
     Rescan "rescan" Library Cmd::Rescan, [];
     ShowInFolder "show_in_folder" Library Cmd::ShowInFolder, [Chord::ctrl(Key::R)];
+    UndoPlaylist "undo_playlist" Library Cmd::UndoPlaylist, [Chord::ctrl(Key::Z)];
     Info "info" Library Cmd::Info, [Chord::key(Key::I), Chord::alt(Key::Num3)];
     Spectrum "spectrum" Library Cmd::Spectrum, [Chord::shift(Key::I)];
     EditTags "edit_tags" Library Cmd::EditTags, [Chord::ctrl(Key::E)];
@@ -508,6 +511,10 @@ impl Action {
             Action::Open => tr!(
                 "Open files (in place of the playlist)",
                 "Открыть файлы (вместо плейлиста)"
+            ),
+            Action::UndoPlaylist => tr!(
+                "The playlist as it was before the last change",
+                "Вернуть плейлист, каким он был до изменения"
             ),
             Action::AddFolder => tr!("Add a folder to the library", "Добавить папку в библиотеку"),
             Action::Rescan => tr!("Read the folders again", "Перечитать папки"),
