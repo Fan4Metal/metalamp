@@ -595,6 +595,9 @@ struct Player<'a> {
     fade: Option<Fade>,
     ring: VecDeque<f32>,
     written: u64,
+    /// The blocks written and not heard yet: the frame each ends at and
+    /// its peak (`held_gain`).
+    peaks: VecDeque<(u64, f32)>,
     segments: VecDeque<Segment>,
     heard_id: Option<u64>,
     paused: bool,
@@ -709,6 +712,7 @@ fn run_player(
         fade: None,
         ring: VecDeque::new(),
         written: 0,
+        peaks: VecDeque::new(),
         segments: VecDeque::new(),
         heard_id: None,
         paused: false,
@@ -1200,6 +1204,8 @@ impl Player<'_> {
         };
         clip_for_windows(&mut block, f32::from_bits(self.shared.gain.load(Relaxed)));
         out.write(&block)?;
+        let peak = block.iter().fold(0f32, |m, x| m.max(x.abs()));
+        self.peaks.push_back((self.written + frames as u64, peak));
         self.shared
             .vis
             .lock()
@@ -1261,6 +1267,7 @@ impl Player<'_> {
         self.paused = false;
         self.started = false;
         self.written = 0;
+        self.peaks.clear();
         self.vis().clear();
         if let Some(out) = &mut self.out {
             let _ = out.reset();
@@ -1334,6 +1341,7 @@ impl Player<'_> {
         self.live_level = None;
         self.ring.clear();
         self.written = 0;
+        self.peaks.clear();
         self.vis().clear();
         self.segments.clear();
         self.segments.push_back(Segment {
@@ -1480,8 +1488,16 @@ impl Player<'_> {
             return Ok(());
         };
         // The device applies the gain to what it plays, so a change is
-        // heard at once, not after the buffer written ahead.
-        out.set_gain(f32::from_bits(self.shared.gain.load(Relaxed)))?;
+        // heard at once, not after the buffer written ahead; only raised
+        // no further than that buffer's peaks allow, until it is heard.
+        let heard = out.heard()?;
+        while self.peaks.front().is_some_and(|&(end, _)| end <= heard) {
+            self.peaks.pop_front();
+        }
+        out.set_gain(held_gain(
+            f32::from_bits(self.shared.gain.load(Relaxed)),
+            &self.peaks,
+        ))?;
         let room = out.room()? as usize;
         let held = (out.buffer_frames() as usize).saturating_sub(room);
         if self.started && !self.holding && !self.eos && !self.format_change {
@@ -1670,6 +1686,7 @@ impl Player<'_> {
     /// `self.written`, a piece per track it spans, each with its gain.
     fn process(&mut self, block: &mut [f32], frames: usize) {
         let Some(chain) = &mut self.chain else { return };
+        chain.set_volume(f32::from_bits(self.shared.gain.load(Relaxed)));
         let channels = usize::from(self.format.1.max(1));
         let mut at = 0;
         while at < frames {
@@ -2095,9 +2112,31 @@ fn clip_for_windows(block: &mut [f32], gain: f32) {
     }
 }
 
+/// The device's gain while `asked` is the volume's and `peaks` are of what
+/// is written and not heard yet: that was limited or clipped for the volume
+/// of its time, so a volume turned up reaches its place as it is heard out
+/// (`WRITE_AHEAD`), never passing `WINDOWS_CEILING` before.
+fn held_gain(asked: f32, peaks: &VecDeque<(u64, f32)>) -> f32 {
+    let peak = peaks.iter().fold(0f32, |m, &(_, p)| m.max(p));
+    if asked * peak > WINDOWS_CEILING {
+        WINDOWS_CEILING / peak
+    } else {
+        asked
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raised_volume_waits_for_the_peaks_written() {
+        let peaks = VecDeque::from([(480, 0.5), (960, 2.0)]);
+        assert_eq!(held_gain(0.25, &peaks), 0.25);
+        assert_eq!(held_gain(1.0, &peaks), 0.49);
+        assert_eq!(held_gain(1.0, &VecDeque::from([(480, 0.5)])), 1.0);
+        assert_eq!(held_gain(1.0, &VecDeque::new()), 1.0);
+    }
 
     #[test]
     fn what_windows_would_hold_down_is_clipped() {
@@ -2177,6 +2216,7 @@ mod tests {
                 fade: None,
                 ring: original.iter().copied().collect(),
                 written: 0,
+                peaks: VecDeque::new(),
                 segments: [1, 2]
                     .into_iter()
                     .map(|id| Segment {

@@ -30,8 +30,12 @@ pub use enhancer::Enhancement;
 /// Where loudness normalisation brings a track: ReplayGain 2.0's
 /// reference.
 pub const TARGET_LUFS: f32 = -18.0;
-/// The limiter's ceiling in dBFS.
+/// The limiter's ceiling in dBFS, as heard: after the player's volume,
+/// which the device applies (`Chain::set_volume`).
 pub const CEILING_DB: f32 = -1.0;
+/// The volume's gain under which it gives the limiter no more room (20 dB
+/// of it are far more than the processing raises).
+const LEAST_VOLUME: f32 = 0.1;
 /// How far over the ceiling a raised track's peaks may go before the
 /// limiter: a quiet track with a few high peaks is still brought up.
 const PEAK_HEADROOM_DB: f32 = 3.0;
@@ -109,6 +113,11 @@ impl DspSettings {
     }
 }
 
+/// The limiter's ceiling before a volume whose gain is `volume`.
+fn ceiling(volume: f32) -> f32 {
+    db_to_gain(CEILING_DB) / volume.clamp(LEAST_VOLUME, 1.0)
+}
+
 /// The gain that brings a track measured at `lufs` with a sample peak of
 /// `peak` (1 = full scale) to `TARGET_LUFS`, capped so that its peaks
 /// stay within `PEAK_HEADROOM_DB` of the limiter's ceiling; without the
@@ -132,6 +141,8 @@ pub struct Chain {
     eq: eq::Equalizer,
     enhancer: enhancer::Enhancer,
     limiter: limiter::Limiter,
+    /// The gain of the player's volume (`set_volume`).
+    volume: f32,
     channels_stage: channels::Channels,
     /// The track gain applied now; it slides to the one asked for.
     gain: f64,
@@ -156,7 +167,8 @@ impl Chain {
                 settings.enhancer,
                 &settings.enhancement,
             ),
-            limiter: limiter::Limiter::new(rate, channels, db_to_gain(CEILING_DB)),
+            limiter: limiter::Limiter::new(rate, channels, ceiling(1.0)),
+            volume: 1.0,
             channels_stage: {
                 let mut c = channels::Channels::new(rate, channels);
                 c.settle(settings.balance, settings.mono);
@@ -175,9 +187,23 @@ impl Chain {
     /// they hold is the sound before (another track, a seek). The
     /// enhancer starts as after silence, as the recorded one did.
     pub fn reset(&mut self) {
-        let gain = self.gain;
+        let (gain, volume) = (self.gain, self.volume);
         *self = Chain::new(self.rate, self.channels as u16, &self.settings);
         self.gain = gain;
+        self.volume = volume;
+        self.limiter.set_ceiling(ceiling(volume), true);
+    }
+
+    /// The gain the device plays this at (the player's volume): the
+    /// limiter's ceiling is as far over -1 dBFS as the volume is under
+    /// full. Held at -1 dBFS whatever the volume, it squeezed loud tracks
+    /// 1-2 dB for 80-90 % of the time with the Bass preset, for nothing at
+    /// a volume of 80 % and less.
+    pub fn set_volume(&mut self, gain: f32) {
+        if gain != self.volume {
+            self.volume = gain;
+            self.limiter.set_ceiling(ceiling(gain), false);
+        }
     }
 
     /// New settings; every stage's history and delay are kept. Only a
@@ -494,6 +520,27 @@ mod tests {
                     "{rate} Hz, {channels} channels"
                 );
             }
+        }
+    }
+
+    /// A quieter volume leaves the limiter that much more room, and none
+    /// less than full does it leave over the ceiling as heard.
+    #[test]
+    fn the_volume_gives_the_limiter_room() {
+        let settings = DspSettings {
+            eq: true,
+            preamp: 6.0,
+            ..Default::default()
+        };
+        for (volume, wanted) in [(1.0, CEILING_DB), (0.7, CEILING_DB), (0.25, 5.0 - 12.04)] {
+            let mut c = Chain::new(48000, 2, &settings);
+            c.set_volume(volume);
+            let a = db_to_gain(-1.0);
+            let mut s: Vec<f32> = (0..96000).map(|i| a * ((i / 2) as f32 * 0.13).sin()).collect();
+            c.process(&mut s, 1.0);
+            let peak = s[72000..].iter().fold(0f32, |m, x| m.max(x.abs())) * volume;
+            let heard = biquad::gain_to_db(peak);
+            assert!((heard - wanted).abs() < 0.25, "{volume}: {heard}");
         }
     }
 

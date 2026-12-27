@@ -14,6 +14,9 @@ const FAST_RELEASE: f64 = 0.01;
 const TAPS: usize = 32;
 const DETECTOR_DELAY: usize = TAPS / 2;
 const SAFETY: f32 = 0.98;
+/// The time constant of a change of the ceiling (the player's volume), in
+/// seconds: slower than the attack, so it is never a step.
+const CEILING_S: f64 = 0.03;
 
 /// Windowed-sinc interpolation of the interval DETECTOR_DELAY frames
 /// back. Three fractional phases plus the original sample, DC-normalized.
@@ -89,12 +92,16 @@ impl TruePeak {
 
 pub struct Limiter {
     channels: usize,
+    /// Now, and the one asked for, which it slides to.
     ceiling: f32,
+    ceiling_to: f32,
+    ceiling_slide: f32,
     delay: Vec<f32>,
     frames: usize,
     at: usize,
     lookahead: usize,
-    needs: VecDeque<(u64, f32)>,
+    /// The peaks ahead, falling: the first is the highest.
+    peaks: VecDeque<(u64, f32)>,
     index: u64,
     gain: f64,
     attack_step: f64,
@@ -115,11 +122,13 @@ impl Limiter {
         Self {
             channels,
             ceiling,
+            ceiling_to: ceiling,
+            ceiling_slide: (1.0 - (-1.0 / (f64::from(rate) * CEILING_S)).exp()) as f32,
             delay: vec![0.0; frames * channels],
             frames,
             at: 0,
             lookahead,
-            needs: VecDeque::with_capacity(lookahead + 3),
+            peaks: VecDeque::with_capacity(lookahead + 3),
             index: 0,
             gain: 1.0,
             attack_step: 1.0 / lookahead as f64,
@@ -146,6 +155,13 @@ impl Limiter {
             (k(0.06), k(0.24))
         };
     }
+    /// Another ceiling, slid to; `at_once` before any sound.
+    pub(crate) fn set_ceiling(&mut self, ceiling: f32, at_once: bool) {
+        self.ceiling_to = ceiling;
+        if at_once {
+            self.ceiling = ceiling;
+        }
+    }
     /// The audio delay stays in place while limiting is bypassed.
     pub(crate) fn latency_frames(&self) -> usize {
         self.frames
@@ -163,20 +179,26 @@ impl Limiter {
                     *x = 0.0;
                 }
             }
-            let peak = self.detector.feed(frame);
-            let need = (self.ceiling * SAFETY / peak.max(1e-12)).min(1.0);
-            while self.needs.back().is_some_and(|&(_, g)| g >= need) {
-                self.needs.pop_back();
+            if self.ceiling != self.ceiling_to {
+                self.ceiling += (self.ceiling_to - self.ceiling) * self.ceiling_slide;
+                if (self.ceiling - self.ceiling_to).abs() < 1e-4 * self.ceiling_to {
+                    self.ceiling = self.ceiling_to;
+                }
             }
-            self.needs.push_back((self.index, need));
+            let peak = self.detector.feed(frame);
+            while self.peaks.back().is_some_and(|&(_, p)| p <= peak) {
+                self.peaks.pop_back();
+            }
+            self.peaks.push_back((self.index, peak));
             // Include the interval of the sample being emitted. Keeping
             // one extra interval protects its interpolated neighbourhood.
             let oldest = self.index.saturating_sub(self.lookahead as u64 + 1);
-            while self.needs.front().is_some_and(|&(i, _)| i < oldest) {
-                self.needs.pop_front();
+            while self.peaks.front().is_some_and(|&(i, _)| i < oldest) {
+                self.peaks.pop_front();
             }
             let target = if enabled {
-                f64::from(self.needs.front().map_or(1.0, |&(_, g)| g))
+                let peak = self.peaks.front().map_or(0.0, |&(_, p)| p);
+                f64::from((self.ceiling * SAFETY / peak.max(1e-12)).min(1.0))
             } else {
                 1.0
             };
@@ -344,6 +366,25 @@ mod tests {
         }
         assert!(gains[0] < 0.8, "{gains:?}");
         assert!(gains[1] > 0.99, "{gains:?}");
+    }
+    /// The ceiling lowered in the middle of a sound held at the higher
+    /// one: slid to, without a step, and then kept.
+    #[test]
+    fn a_changed_ceiling_is_slid_to() {
+        let rate = 48000usize;
+        let mut l = Limiter::new(rate as u32, 1, 2.0);
+        let mut s = vec![1.5f32; rate];
+        l.process(&mut s[..rate / 2]);
+        l.set_ceiling(0.9, false);
+        l.process(&mut s[rate / 2..]);
+        assert_eq!(s[rate / 2 - 1], 1.5);
+        let step = s[rate / 4..]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0f32, f32::max);
+        assert!(step < 0.01, "{step}");
+        let last = s[rate - 1];
+        assert!(last <= 0.9 && last > 0.87, "{last}");
     }
     #[test]
     fn limiter_is_independent_of_block_boundaries() {
