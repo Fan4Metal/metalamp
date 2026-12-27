@@ -122,6 +122,10 @@ pub struct SettingsDialog {
     /// key taken from another action, an action's own keys reset) and the
     /// keys before, for Undo.
     taken: Option<(String, Keymap)>,
+    /// The page put back to its defaults last, and what was before: Undo
+    /// stands in Reset's place until something is changed or the window
+    /// is closed.
+    was: Option<(Page, Box<Settings>, bool)>,
     /// What the Keys page shows: actions whose name or keys have it.
     key_filter: String,
     /// Open in a window of its own (decided as it opens), and that
@@ -160,6 +164,7 @@ impl SettingsDialog {
     pub fn toggle(&mut self) {
         self.open = !self.open;
         self.fresh = self.open;
+        self.was = None;
         if self.open {
             self.devices = crate::audio::output::list_devices();
             self.inputs = crate::audio::capture::list_inputs();
@@ -189,6 +194,7 @@ impl SettingsDialog {
         }
         let fresh = std::mem::take(&mut self.fresh);
         let before = settings.clone();
+        let undo = self.was.is_some();
         if self.page != Page::Keys {
             self.capture = None;
         }
@@ -254,6 +260,13 @@ impl SettingsDialog {
         changed.look = settings.look() != before.look();
         changed.keys = settings.keys != before.keys;
         changed.any = *settings != before || updates.enabled != checking;
+        if settings.language != before.language {
+            crate::i18n::set_lang(settings.language.resolve());
+        }
+        // Changed after the reset: undoing it would lose that.
+        if changed.any && undo {
+            self.was = None;
+        }
         changed
     }
 
@@ -329,22 +342,7 @@ impl SettingsDialog {
             vec2(sidebar_width - 24.0, BUTTON),
         );
         let reset_rect = close_rect.translate(vec2(0.0, -BUTTON - 8.0));
-        if child(ui, reset_rect)
-            .add_sized(
-                reset_rect.size(),
-                egui::Button::new(tr!("Reset", "Сбросить")),
-            )
-            .on_hover_text(tr!(
-                "Put the settings of this window back to their defaults",
-                "Вернуть настройкам этого окна значения по умолчанию"
-            ))
-            .clicked()
-        {
-            reset(settings, updates);
-            self.naming = (None, None);
-            self.capture = None;
-            self.taken = None;
-        }
+        self.reset_button(ui, reset_rect, settings, updates);
         close |= child(ui, close_rect)
             .add_sized(
                 close_rect.size(),
@@ -394,6 +392,63 @@ impl SettingsDialog {
                 });
         });
         close
+    }
+
+    /// Reset, of the page shown alone (one button for every page's settings
+    /// lost them all at a click), off while they are the defaults; after
+    /// it Undo in its place.
+    fn reset_button(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        settings: &mut Settings,
+        updates: &mut Updates,
+    ) {
+        let button = |ui: &mut Ui, text: &str| {
+            child(ui, rect).add_sized(rect.size(), egui::Button::new(text))
+        };
+        if let Some((_, was, checked)) = self.was.take_if(|(page, ..)| *page == self.page) {
+            if button(ui, tr!("Undo the reset", "Отменить сброс"))
+                .on_hover_text(tr!(
+                    "Bring back this page's settings as they were",
+                    "Вернуть настройки этой страницы, какими они были"
+                ))
+                .clicked()
+            {
+                copy_page(self.page, settings, &was);
+                updates.enabled = checked;
+            } else {
+                self.was = Some((self.page, was, checked));
+            }
+            return;
+        }
+        let d = Settings::default();
+        let mut reset = settings.clone();
+        copy_page(self.page, &mut reset, &d);
+        let of_updates = self.page == Page::Updates;
+        let changed = reset != *settings || of_updates && updates.enabled != d.check_updates;
+        ui.add_enabled_ui(changed, |ui| {
+            if button(ui, tr!("Reset the page", "Сбросить страницу"))
+                .on_hover_text(tr!(
+                    "Put this page's settings back to their defaults",
+                    "Вернуть настройкам этой страницы значения по умолчанию"
+                ))
+                .on_disabled_hover_text(tr!(
+                    "This page's settings are the defaults",
+                    "Настройки этой страницы — по умолчанию"
+                ))
+                .clicked()
+            {
+                let was = std::mem::replace(settings, reset);
+                self.was = Some((self.page, Box::new(was), updates.enabled));
+                if of_updates {
+                    updates.enabled = d.check_updates;
+                }
+                self.naming = (None, None);
+                self.capture = None;
+                self.taken = None;
+            }
+        });
     }
 
     /// The settings in a window of their own (metalmpv's playlist window's
@@ -3974,62 +4029,90 @@ fn update_status(ui: &mut Ui, updates: &mut Updates) {
     }
 }
 
-/// The settings of this window back to their defaults.
-fn reset(settings: &mut Settings, updates: &mut Updates) {
-    let d = Settings::default();
-    if settings.language != d.language {
-        crate::i18n::set_lang(d.language.resolve());
+/// The settings of `page` in `to` made those of `from`: the page's reset
+/// takes them from the defaults, its undo from the settings before. What
+/// the user made (the equalizer's and the enhancer's presets, the own
+/// scheme of colours) is not a setting of a page and stays. The update
+/// check is `Updates`' (`SettingsDialog::reset`).
+fn copy_page(page: Page, to: &mut Settings, from: &Settings) {
+    macro_rules! copy {
+        ($($field:ident),* $(,)?) => {{ $(to.$field = from.$field.clone();)* }};
     }
-    settings.language = d.language;
-    settings.bar_layout = d.bar_layout;
-    settings.cover_priority = d.cover_priority;
-    settings.lyrics_online = d.lyrics_online;
-    settings.lyrics_priority = d.lyrics_priority;
-    settings.window_layout = d.window_layout;
-    settings.visualization = d.visualization;
-    settings.playlist_visualization = d.playlist_visualization;
-    settings.visual_enabled = d.visual_enabled;
-    settings.visual_click = d.visual_click;
-    settings.visual_colours = d.visual_colours;
-    settings.playlist_visual_colours = d.playlist_visual_colours;
-    settings.playlist_format = d.playlist_format;
-    settings.playlist_numbers = d.playlist_numbers;
-    settings.playlist_lengths = d.playlist_lengths;
-    settings.theme = d.theme;
-    settings.accent = d.accent;
-    settings.selection = d.selection;
-    settings.playing = d.playing;
-    settings.media_keys = d.media_keys;
-    settings.volume_keys = d.volume_keys;
-    settings.volume_keys_step = d.volume_keys_step;
-    settings.id3v2_version = d.id3v2_version;
-    settings.id3v1 = d.id3v1;
-    settings.id3v1_encoding = d.id3v1_encoding;
-    settings.ape = d.ape;
-    settings.keys = d.keys;
-    settings.output_device = d.output_device;
-    settings.output_device_name = d.output_device_name;
-    settings.line_in_device = d.line_in_device;
-    settings.line_in_device_name = d.line_in_device_name;
-    settings.line_in_control = d.line_in_control;
-    settings.line_in_seek = d.line_in_seek;
-    settings.dsp = d.dsp;
-    settings.crossfade = d.crossfade;
-    settings.crossfade_in_albums = d.crossfade_in_albums;
-    settings.crossfade_manual = d.crossfade_manual;
-    settings.crossfade_seek = d.crossfade_seek;
-    settings.seek_step = d.seek_step;
-    settings.volume_step = d.volume_step;
-    settings.tray = d.tray;
-    settings.tray_only = d.tray_only;
-    settings.track_notice = d.track_notice;
-    settings.track_notice_seconds = d.track_notice_seconds;
-    updates.enabled = d.check_updates;
+    match page {
+        Page::General => copy!(
+            language,
+            theme,
+            accent,
+            selection,
+            playing,
+            window_layout,
+            bar_layout,
+            visualization,
+            playlist_visualization,
+            visual_enabled,
+            visual_click,
+            visual_colours,
+            playlist_visual_colours,
+            cover_priority,
+            playlist_format,
+            playlist_numbers,
+            playlist_lengths,
+            seek_step,
+            volume_step,
+            media_keys,
+            volume_keys,
+            volume_keys_step,
+            tray,
+            tray_only,
+            track_notice,
+            track_notice_seconds,
+            lyrics_online,
+            lyrics_priority,
+            id3v2_version,
+            id3v1,
+            id3v1_encoding,
+            ape,
+        ),
+        Page::Sound => copy!(
+            output_device,
+            output_device_name,
+            line_in_device,
+            line_in_device_name,
+            line_in_control,
+            line_in_seek,
+            dsp,
+            crossfade,
+            crossfade_in_albums,
+            crossfade_manual,
+            crossfade_seek,
+        ),
+        Page::Keys => copy!(keys),
+        Page::Updates => {}
+    }
 }
 
 #[cfg(test)]
 mod eq_tests {
     use super::*;
+
+    /// A page's reset touches that page alone, and its undo brings back
+    /// what was.
+    #[test]
+    fn a_reset_is_of_one_page() {
+        let d = Settings::default();
+        let mine = Settings {
+            seek_step: d.seek_step + 3,
+            crossfade: d.crossfade + 4,
+            ..Settings::default()
+        };
+        let mut s = mine.clone();
+        copy_page(Page::General, &mut s, &d);
+        assert_eq!((s.seek_step, s.crossfade), (d.seek_step, mine.crossfade));
+        copy_page(Page::General, &mut s, &mine);
+        assert!(s == mine);
+        copy_page(Page::Sound, &mut s, &d);
+        assert_eq!((s.seek_step, s.crossfade), (mine.seek_step, d.crossfade));
+    }
 
     #[test]
     fn a_list_is_level_with_the_switch() {

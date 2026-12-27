@@ -352,7 +352,7 @@ The playlist on the right (`Alt+E` shows or hides it) lists "Artist – Title" w
 
 ### Settings
 
-The settings window (`F5`, or `Ctrl+P`, or the gear in the library's bar) lists its pages on the left: **General**, **Sound**, **Keyboard shortcuts** and **Updates**. **Reset** puts the settings back to their defaults.
+The settings window (`F5`, or `Ctrl+P`, or the gear in the library's bar) lists its pages on the left: **General**, **Sound**, **Keyboard shortcuts** and **Updates**. **Reset the page** puts the settings of the page shown back to their defaults; until something else is changed or the window is closed, **Undo the reset** in its place brings them back.
 
 <details>
 <summary>General</summary>
