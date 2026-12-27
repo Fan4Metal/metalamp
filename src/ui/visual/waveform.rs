@@ -243,7 +243,6 @@ impl Waveform {
             return;
         }
         let colours = palette::visual_for(Visual::Waveform);
-        let dark = colours.is_dark();
         let shift = self.part * PITCH;
         let x_of = |i: usize| rect.right() - shift - PITCH * (n - 1 - i) as f32;
         // The columns in sight.
@@ -294,9 +293,9 @@ impl Waveform {
             for (k, &x) in xs.iter().enumerate() {
                 let c = colour(k);
                 let more = 1.0 + 1.2 * lights[k];
-                let edge = glow(c, rim * fade[k] * more, dark);
+                let edge = glow(c, rim * fade[k] * more);
                 mesh.colored_vertex(pos2(x, cy - high[k]), edge);
-                mesh.colored_vertex(pos2(x, cy), glow(c, core * fade[k] * more, dark));
+                mesh.colored_vertex(pos2(x, cy), glow(c, core * fade[k] * more));
                 mesh.colored_vertex(pos2(x, cy + high[k]), edge);
             }
             for k in 0..xs.len() as u32 - 1 {
@@ -322,7 +321,7 @@ impl Waveform {
                     &mut mesh,
                     &line,
                     |_| 1.3 * thin,
-                    |k, _| glow(colour(k), 0.75 * thin * room[k].sqrt() * fade[k], dark),
+                    |k, _| glow(colour(k), 0.75 * thin * room[k].sqrt() * fade[k]),
                     true,
                 );
             }
@@ -351,7 +350,7 @@ impl Waveform {
                     |k| (0.7 + 0.7 * front[k]) * thin,
                     |k, _| {
                         let c = colour(k).lerp_to_gamma(colours.peak(place), 0.35 * front[k]);
-                        glow(c, (0.1 + 0.6 * front[k] * front[k]) * room[k] * fade[k], dark)
+                        glow(c, (0.1 + 0.6 * front[k] * front[k]) * room[k] * fade[k])
                     },
                     true,
                 );
@@ -368,8 +367,8 @@ impl Waveform {
             let radii = vec2(3.0 + 0.5 * half * (1.0 - left), wide * (1.2 - 0.3 * left));
             let ink = colours.peak(0.0).lerp_to_gamma(colours.at(1.0, 0.0), 1.0 - left);
             let at = pos2(xs[k], cy);
-            hoop(&mut mesh, at, radii, 2.4, glow(ink, 1.3 * c.kick * left, dark));
-            let halo = glow(colours.at(1.0, 0.0), 0.45 * c.kick * left.powi(4), dark);
+            hoop(&mut mesh, at, radii, 2.4, glow(ink, 1.3 * c.kick * left));
+            let halo = glow(colours.at(1.0, 0.0), 0.45 * c.kick * left.powi(4));
             ellipse(&mut mesh, at, vec2(half * 0.55, half), halo);
         }
         // Where the sound comes in: a light as wide as it is loud.
@@ -377,7 +376,7 @@ impl Waveform {
             let level = (c.peak * self.gains[0]).min(1.0);
             let at = pos2(rect.right(), cy);
             let ink = colours.at(1.0, 0.0).lerp_to_gamma(colours.peak(0.0), 0.5);
-            ellipse(&mut mesh, at, vec2(half * 0.4, level * half).max(Vec2::splat(1.0)), glow(ink, 0.7 * level, dark));
+            ellipse(&mut mesh, at, vec2(half * 0.4, level * half).max(Vec2::splat(1.0)), glow(ink, 0.7 * level));
         }
         painter.add(mesh);
     }

@@ -278,7 +278,6 @@ impl Harp {
         }
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let colours = palette::visual_for(Visual::Harp);
-        let dark = colours.is_dark();
         let harp = Harp::shape(rect);
         let scale = harp.scale;
         let spacing = (rect.width() / n as f32).min(rect.height() * 0.35);
@@ -302,8 +301,8 @@ impl Harp {
         // running into the next one's.
         for d in &strings {
             let line = [d.foot, d.foot.lerp(d.head, 0.5), d.head];
-            let light = AIR * d.ringing * if dark { 1.0 } else { 0.7 };
-            ribbon(&mut mesh, &line, |_| 1.9 * spacing, |i, _| glow(d.tint, light * [0.5, 1.0, 0.4][i], dark), true);
+            let light = AIR * d.ringing;
+            ribbon(&mut mesh, &line, |_| 1.9 * spacing, |i, _| glow(d.tint, light * [0.5, 1.0, 0.4][i]), true);
         }
 
         self.body(&mut mesh, &harp, colours);
@@ -318,7 +317,7 @@ impl Harp {
             }).collect();
             let light = 0.16 + 0.75 * d.ringing;
             ribbon(&mut mesh, &line, |_| scale * (1.2 + 2.0 * d.ringing),
-                |i, _| glow(d.tint, light * (1.0 - i as f32 / 6.0).powf(1.4), dark), true);
+                |i, _| glow(d.tint, light * (1.0 - i as f32 / 6.0).powf(1.4)), true);
         }
         // The beat's light runs along the soundbox's edge.
         let (from, to) = harp.soundbox();
@@ -326,7 +325,7 @@ impl Harp {
         let edge: Vec<Pos2> = (0..=96).map(|i| harp.foot(place(i))).collect();
         // Out at the very ends.
         let run = |i: usize| self.sweep_at(place(i)) * (i.min(96 - i) as f32 / 4.0).min(1.0);
-        ribbon(&mut mesh, &edge, |_| 9.0 * scale, |i, _| glow(colours.at(1.0, place(i)), 0.6 * run(i), dark), true);
+        ribbon(&mut mesh, &edge, |_| 9.0 * scale, |i, _| glow(colours.at(1.0, place(i)), 0.6 * run(i)), true);
         ribbon(&mut mesh, &edge[1..96], |i| scale * (0.4 + 0.5 * run(i + 1)), |i, _| {
             let (i, t) = (i + 1, place(i + 1));
             colours.at(0.75, t).lerp_to_gamma(colours.peak(t), 0.8 * run(i)).gamma_multiply(0.55 + 0.45 * run(i))
@@ -339,8 +338,8 @@ impl Harp {
             // them at once: brighter at the ends of the swing.
             if w.swing + w.level > 0.05 {
                 let base = mesh.vertices.len() as u32;
-                let edge = glow(d.tint, 0.42 * d.ringing, dark);
-                let middle = glow(d.tint, 0.17 * d.ringing, dark);
+                let edge = glow(d.tint, 0.42 * d.ringing);
+                let middle = glow(d.tint, 0.17 * d.ringing);
                 for i in 0..=SEGMENTS {
                     let s = i as f32 / SEGMENTS as f32;
                     let (p, wide) = (rest(s), self.spread(k, s) * spacing);
@@ -366,14 +365,14 @@ impl Harp {
             // A soft halo around a fine core. The strongest part travels
             // along the vibrating string.
             ribbon(&mut mesh, &points, |i| scale * (2.6 + 4.0 * d.ringing + 4.0 * light(i)),
-                |i, _| glow(d.tint, 0.30 * d.ringing * d.ringing + 0.56 * light(i), dark), true);
+                |i, _| glow(d.tint, 0.30 * d.ringing * d.ringing + 0.56 * light(i)), true);
             ribbon(&mut mesh, &points, |_| scale * (0.25 + 0.42 * d.ringing),
                 |i, _| d.tint.lerp_to_gamma(d.peak, (0.45 * d.ringing + light(i)).min(1.0))
                     .gamma_multiply(0.42 + 0.58 * d.ringing), false);
-            ellipse(&mut mesh, d.foot, vec2(10.0, 6.0) * scale, glow(d.tint, 0.5 * d.ringing + d.hit, dark));
+            ellipse(&mut mesh, d.foot, vec2(10.0, 6.0) * scale, glow(d.tint, 0.5 * d.ringing + d.hit));
             if w.spark > 0.05 {
                 for s in sparks {
-                    glint(&mut mesh, at(s), scale, w.spark, d.tint, d.peak, dark);
+                    glint(&mut mesh, at(s), scale, w.spark, d.tint, d.peak);
                 }
             }
         }
@@ -385,7 +384,7 @@ impl Harp {
             let left = 1.0 - m.age / m.life;
             let light = left * (m.age / 0.05).min(1.0) * (0.75 + 0.25 * (m.age * m.twinkle).sin());
             let r = scale * m.size * (0.6 + 0.4 * left);
-            spot(&mut mesh, p, 4.2 * r, glow(colours.at(1.0, m.place), 0.55 * light, dark));
+            spot(&mut mesh, p, 4.2 * r, glow(colours.at(1.0, m.place), 0.55 * light));
             spot(&mut mesh, p, 1.5 * r, colours.peak(m.place).gamma_multiply(light));
         }
         painter.add(mesh);
@@ -393,7 +392,6 @@ impl Harp {
 
     /// The soundbox under the strings, lacquered, and the pillar.
     fn body(&self, mesh: &mut Mesh, harp: &Shape, colours: palette::VisualPalette) {
-        let dark = colours.is_dark();
         let scale = harp.scale;
         let (from, to) = harp.soundbox();
         let pillar: Vec<Pos2> = (0..=16).map(|i| {
@@ -404,7 +402,7 @@ impl Harp {
         bar(mesh, &pillar, |i| scale * (3.4 + 2.2 * ((i as f32 / 8.0 - 1.0).abs()).powi(6)), |_, across| {
             // Fluted: fine grooves along it.
             let gloss = (1.0 - ((across + 0.35) / 0.3).abs()).max(0.0) * 0.55 + 0.08 * (across * 14.0).cos();
-            lacquer(colours, 0.0, across, gloss, dark)
+            lacquer(colours, 0.0, across, gloss)
         });
 
         // The soundbox's ends are round: its rows lie closer there.
@@ -427,14 +425,13 @@ impl Harp {
             // Lit by the beat that runs over it, and by itself along a
             // streak under the edge.
             let gloss = (1.0 - ((across + 0.62) / 0.22).abs()).max(0.0) * 0.30 + 0.35 * self.sweep_at(t) * (0.5 - 0.5 * across);
-            lacquer(colours, t, across, gloss, dark)
+            lacquer(colours, t, across, gloss)
         });
     }
 
     /// The neck over the strings' upper ends with its pins, the shoulder
     /// down to the soundbox, the scroll over the pillar.
     fn neck(&self, mesh: &mut Mesh, harp: &Shape, colours: palette::VisualPalette, strings: &[Drawn]) {
-        let dark = colours.is_dark();
         let scale = harp.scale;
         let from = harp.head_at(harp.pillar);
         let mut path: Vec<Pos2> = (0..=64).map(|i| harp.head(lerp(from, 1.0, i as f32 / 64.0))).collect();
@@ -451,22 +448,21 @@ impl Harp {
         let place = |i: usize| (i as f32 / 64.0).min(1.0);
         bar(mesh, &path, |i| scale * lerp(4.6, 2.7, place(i)), |i, across| {
             let gloss = (1.0 - ((across + 0.4) / 0.3).abs()).max(0.0) * 0.55;
-            lacquer(colours, place(i), across, gloss, dark)
+            lacquer(colours, place(i), across, gloss)
         });
         // The pins the strings go round, each lit by its string.
         for d in strings {
-            ellipse(mesh, d.head, vec2(7.0, 6.0) * scale, glow(d.tint, 0.55 * d.ringing, dark));
-            let pin = if dark { d.peak } else { Color32::WHITE };
-            blob(mesh, d.head, vec2(1.3, 1.3) * scale, 0.0, d.tint.lerp_to_gamma(pin, 0.4 + 0.6 * d.ringing));
+            ellipse(mesh, d.head, vec2(7.0, 6.0) * scale, glow(d.tint, 0.55 * d.ringing));
+            blob(mesh, d.head, vec2(1.3, 1.3) * scale, 0.0, d.tint.lerp_to_gamma(d.peak, 0.4 + 0.6 * d.ringing));
         }
         let scroll = egui::pos2(harp.pillar, harp.top());
         let r = 8.0 * scale;
-        blob(mesh, scroll, vec2(r, r), 0.0, lacquer(colours, 0.0, 0.2, 0.0, dark));
+        blob(mesh, scroll, vec2(r, r), 0.0, lacquer(colours, 0.0, 0.2, 0.0));
         let spiral: Vec<Pos2> = (0..=48).map(|i| {
             let t = i as f32 / 48.0;
             scroll + egui::Vec2::angled(TAU * (0.25 + 1.75 * t)) * r * (1.0 - 0.88 * t)
         }).collect();
-        ribbon(mesh, &spiral, |i| scale * lerp(0.9, 0.5, i as f32 / 48.0), |_, _| lacquer(colours, 0.0, 0.0, 0.75, dark), false);
+        ribbon(mesh, &spiral, |i| scale * lerp(0.9, 0.5, i as f32 / 48.0), |_, _| lacquer(colours, 0.0, 0.0, 0.75), false);
     }
 }
 
@@ -533,8 +529,8 @@ struct Drawn {
 
 /// The lacquer's colour at `place` along the harp and `across` a part of
 /// it (-1: the side to the light, 1: the other), `gloss` of light on it.
-fn lacquer(colours: palette::VisualPalette, place: f32, across: f32, gloss: f32, dark: bool) -> Color32 {
-    let deep = colours.at(0.0, place).lerp_to_gamma(Color32::BLACK, if dark { 0.45 } else { 0.10 });
+fn lacquer(colours: palette::VisualPalette, place: f32, across: f32, gloss: f32) -> Color32 {
+    let deep = colours.at(0.0, place).lerp_to_gamma(Color32::BLACK, 0.45);
     let round = (1.0 - across * across).max(0.0).sqrt();
     let lit = deep.lerp_to_gamma(colours.at(0.45, place), 0.12 + 0.30 * round * (0.6 - 0.4 * across));
     // The light from below catches the far edge.
@@ -573,10 +569,10 @@ fn bar(mesh: &mut Mesh, path: &[Pos2], half: impl Fn(usize) -> f32, colour: impl
     strips(mesh, base, last as u32, ACROSS as u32 + 3);
 }
 
-fn glint(mesh: &mut Mesh, p: Pos2, scale: f32, power: f32, tint: Color32, peak: Color32, dark: bool) {
+fn glint(mesh: &mut Mesh, p: Pos2, scale: f32, power: f32, tint: Color32, peak: Color32) {
     let r = scale * power.sqrt();
-    ellipse(mesh, p, vec2(11.0, 11.0) * r, glow(tint, 0.6 * power, dark));
-    ellipse(mesh, p, vec2(8.0, 1.2) * r, glow(peak, 0.7 * power, dark));
+    ellipse(mesh, p, vec2(11.0, 11.0) * r, glow(tint, 0.6 * power));
+    ellipse(mesh, p, vec2(8.0, 1.2) * r, glow(peak, 0.7 * power));
     ellipse(mesh, p, vec2(3.2, 3.2) * r, peak.gamma_multiply(power.sqrt()));
 }
 

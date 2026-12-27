@@ -217,7 +217,6 @@ impl Staff {
     /// The lines, the clefs and the bar lines.
     fn staves(&self, mesh: &mut Mesh, page: &Page, colours: VisualPalette) {
         let rect = page.rect;
-        let dark = colours.is_dark();
         let line = palette::text_weak();
         let n = (rect.width() / (rect.height() * 0.06).clamp(2.5, 6.0)) as usize + 2;
         let xs: Vec<f32> = (0..n)
@@ -249,14 +248,14 @@ impl Staff {
                 |i, p| {
                     let near = (p.x - rect.left()) / rect.width();
                     let c = line.lerp_to_gamma(colours.peak(0.5), light[i]);
-                    glow(c, (0.3 + 0.35 * near + 0.5 * light[i]) * self.lit, dark)
+                    glow(c, (0.3 + 0.35 * near + 0.5 * light[i]) * self.lit)
                 },
                 true,
             );
         }
         for &born in &self.bars {
             let x = page.now - (self.heard.clock - born) as f32 * page.speed;
-            let ink = glow(line, 0.8 * page.fade(x) * self.lit, dark);
+            let ink = glow(line, 0.8 * page.fade(x) * self.lit);
             let ends: &[(f32, f32)] =
                 if page.grand() { &[(25.0, 45.0)] } else { &[(37.0, 45.0)] };
             for &(low, high) in ends {
@@ -266,7 +265,7 @@ impl Staff {
         }
         // The clefs, on the G and the F their curls mark.
         let s = page.step * FAR;
-        let ink = glow(line.lerp_to_gamma(palette::text(), 0.4), 0.85 * self.lit, dark);
+        let ink = glow(line.lerp_to_gamma(palette::text(), 0.4), 0.85 * self.lit);
         let x = rect.left() + 3.4 * s + 1.0;
         let sign = |mesh: &mut Mesh, step: f32, points: &[(f32, f32)], x: f32| {
             let centre = self.at(page, step, x);
@@ -309,7 +308,6 @@ impl Staff {
         if to - from < 1.0 {
             return;
         }
-        let dark = colours.is_dark();
         let (step, _) = page.place(note.midi);
         let colour = Self::colour(note, colours);
         let n = ((to - from) / (page.rect.height() * 0.06).clamp(2.5, 6.0)) as usize + 2;
@@ -327,7 +325,7 @@ impl Staff {
                 mesh,
                 &points,
                 |i| half * page.step * page.size(points[i].x) * thin(i),
-                |_, p| glow(colour, alpha * bright * page.fade(p.x) * self.lit, dark),
+                |_, p| glow(colour, alpha * bright * page.fade(p.x) * self.lit),
                 true,
             );
         }
@@ -339,7 +337,6 @@ impl Staff {
         if fade <= 0.0 {
             return;
         }
-        let dark = colours.is_dark();
         let (step, sharp) = page.place(note.midi);
         let s = page.step * page.size(x);
         let age = (self.heard.clock - note.born) as f32;
@@ -356,7 +353,7 @@ impl Staff {
             for l in (from..=to).filter(|l| l % 2 != 0) {
                 let y = self.at(page, l as f32, x);
                 let half = vec2(2.3 * s, 0.0);
-                ribbon(mesh, &[y - half, y + half], |_| 0.9, |_, _| glow(ledger, 1.0, dark), true);
+                ribbon(mesh, &[y - half, y + half], |_| 0.9, |_, _| glow(ledger, 1.0), true);
             }
         };
         match step {
@@ -394,17 +391,17 @@ impl Staff {
             }
         }
         let shine = if sounding { 0.3 } else { 0.16 } + 0.25 * flash;
-        ellipse(mesh, at, Vec2::splat((3.2 + 1.6 * flash) * s), glow(colour, shine * fade, dark));
+        ellipse(mesh, at, Vec2::splat((3.2 + 1.6 * flash) * s), glow(colour, shine * fade));
         blob(mesh, at, vec2(1.32, 0.98) * s, -0.38, ink);
         if flash > 0.0 {
             let open = 1.0 - flash;
-            ring(mesh, at, (1.5 + 7.0 * open) * s, 1.2, glow(bright, 0.6 * flash * fade, dark));
+            ring(mesh, at, (1.5 + 7.0 * open) * s, 1.2, glow(bright, 0.6 * flash * fade));
         }
         // Where it sounds now, a light runs at its trail's end.
         if sounding && to - x > 2.0 * s {
             let end = self.at(page, step as f32, to);
             let r = page.step * (1.6 + 1.2 * note.level);
-            ellipse(mesh, end, Vec2::splat(r), glow(bright, 0.8 * self.lit, dark));
+            ellipse(mesh, end, Vec2::splat(r), glow(bright, 0.8 * self.lit));
         }
     }
 

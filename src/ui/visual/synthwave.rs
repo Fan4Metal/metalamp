@@ -294,8 +294,6 @@ impl Synthwave {
             let low = (r.len() / 6).max(1).min(r.len());
             r[..low].iter().sum::<f32>() / low.max(1) as f32
         });
-
-        let dark = colours.is_dark();
         let kick = self.beat.kick();
         let r = ((horizon - rect.top()) * SUN * (1.0 + 0.06 * bass)).min(rect.width() / 3.0);
         let sun = pos2(cx, horizon);
@@ -306,7 +304,7 @@ impl Synthwave {
         let (near, far) = (rect.bottom(), horizon + 1.0);
         let lit = |half: f32, y: f32, light: f32, mesh: &mut Mesh, to: (f32, f32, f32)| {
             let c = colours.at(0.45, 0.5).lerp_to_gamma(colours.at(1.0, 0.5), 0.4);
-            let (a, b) = (glow(c, light, dark), glow(c, to.2, dark));
+            let (a, b) = (glow(c, light), glow(c, to.2));
             for side in [-1.0, 1.0] {
                 quad(
                     mesh,
@@ -393,7 +391,7 @@ impl Synthwave {
                     &mut mesh,
                     line,
                     |_| half,
-                    |_, p| glow(colours.at(0.85, place(p)), 0.32 * light * shade, colours.is_dark()),
+                    |_, p| glow(colours.at(0.85, place(p)), 0.32 * light * shade),
                     true,
                 );
             }
@@ -450,7 +448,6 @@ impl Synthwave {
 
     /// The sky: its glow over the horizon, the stars and the one falling.
     fn paint_sky(&self, mesh: &mut Mesh, rect: Rect, sun: Pos2, r: f32, colours: palette::VisualPalette) {
-        let dark = colours.is_dark();
         let high = sun.y - rect.top();
         let middle = sun.y - high * 0.45;
         let (low, up) = (colours.at(0.45, 0.5), colours.at(0.15, 0.5));
@@ -467,30 +464,28 @@ impl Synthwave {
                 [a, a, b, b],
             );
         }
-        if dark {
-            let treble = self.rows.back().map_or(0.0, |r| {
-                let high = &r[r.len() * 2 / 3..];
-                high.iter().sum::<f32>() / high.len().max(1) as f32
-            });
-            // As thick in a narrow display as in a wide one.
-            let shown = (STARS as f32 * rect.width() / 760.0) as usize;
-            for star in self.stars.iter().take(shown) {
-                let p = pos2(rect.left() + rect.width() * star.at.x, rect.top() + high * star.at.y);
-                if (p - sun).length() < r * 1.15 {
-                    continue;
-                }
-                // Whole turns in a `ROUND`.
-                let turn = self.time * (0.25 + 0.5 * (star.phase * 4.0).floor() / 4.0) + star.phase;
-                let twinkle = 0.5 + 0.5 * (turn * std::f32::consts::TAU).sin();
-                let light = (0.35 + (0.4 + 1.2 * treble) * twinkle) * (1.0 - 0.7 * star.at.y);
-                let c = colours.peak(star.at.x).lerp_to_gamma(colours.at(0.85, star.at.x), star.phase * 0.7);
-                let size = star.size * (1.0 + 0.4 * treble * twinkle);
-                ellipse(mesh, p, Vec2::splat(size * 3.2), glow(c, 0.35 * light, true));
-                mesh.add_colored_rect(
-                    Rect::from_center_size(p, Vec2::splat(size * 1.6)),
-                    c.gamma_multiply(light.min(1.0)),
-                );
+        let treble = self.rows.back().map_or(0.0, |r| {
+            let high = &r[r.len() * 2 / 3..];
+            high.iter().sum::<f32>() / high.len().max(1) as f32
+        });
+        // As thick in a narrow display as in a wide one.
+        let shown = (STARS as f32 * rect.width() / 760.0) as usize;
+        for star in self.stars.iter().take(shown) {
+            let p = pos2(rect.left() + rect.width() * star.at.x, rect.top() + high * star.at.y);
+            if (p - sun).length() < r * 1.15 {
+                continue;
             }
+            // Whole turns in a `ROUND`.
+            let turn = self.time * (0.25 + 0.5 * (star.phase * 4.0).floor() / 4.0) + star.phase;
+            let twinkle = 0.5 + 0.5 * (turn * std::f32::consts::TAU).sin();
+            let light = (0.35 + (0.4 + 1.2 * treble) * twinkle) * (1.0 - 0.7 * star.at.y);
+            let c = colours.peak(star.at.x).lerp_to_gamma(colours.at(0.85, star.at.x), star.phase * 0.7);
+            let size = star.size * (1.0 + 0.4 * treble * twinkle);
+            ellipse(mesh, p, Vec2::splat(size * 3.2), glow(c, 0.35 * light));
+            mesh.add_colored_rect(
+                Rect::from_center_size(p, Vec2::splat(size * 1.6)),
+                c.gamma_multiply(light.min(1.0)),
+            );
         }
         if let Some((from, way, since)) = self.falling {
             let t = since / FALL_S;
@@ -510,7 +505,7 @@ impl Synthwave {
                 |i, _| c.gamma_multiply(light * (i as f32 / 7.0).powi(2)),
                 false,
             );
-            ellipse(mesh, at(t), Vec2::splat(5.0), glow(c, 0.7 * light, dark));
+            ellipse(mesh, at(t), Vec2::splat(5.0), glow(c, 0.7 * light));
         }
     }
 
@@ -523,7 +518,7 @@ impl Synthwave {
         let kick = self.beat.kick();
         let halo = r * (1.75 + 0.35 * kick);
         let warm = colours.at(0.45, 0.5).lerp_to_gamma(colours.at(1.0, 0.85), 0.35);
-        ellipse(mesh, sun, vec2(halo * 1.25, halo), glow(warm, 0.42 + 0.25 * kick, colours.is_dark()));
+        ellipse(mesh, sun, vec2(halo * 1.25, halo), glow(warm, 0.42 + 0.25 * kick));
         let (top, foot) = (colours.at(1.0, 0.85), colours.at(0.45, 0.0));
         let pitch = (r * STRIPES).max(3.0);
         let sunk = (self.flown / STRIPE_ROWS).fract() * pitch;
@@ -629,7 +624,6 @@ fn panel(mesh: &mut Mesh, p: &impl Fn(f32, f32) -> Pos2, rows: &[(f32, f32, Colo
 /// tail lights across it, flaring on a `kick` as its exhausts flash, and
 /// their light on the road.
 fn car(mesh: &mut Mesh, at: Pos2, half: f32, kick: f32, colours: palette::VisualPalette) {
-    let dark = colours.is_dark();
     let p = |x: f32, y: f32| at + vec2(x * half, -y * half);
     // Its paint, black for the rubber and the grilles, and what lights it.
     let red = colours.at(0.45, 0.5);
@@ -641,7 +635,7 @@ fn car(mesh: &mut Mesh, at: Pos2, half: f32, kick: f32, colours: palette::Visual
 
     // Its shadow, and the tail lights on the road behind it.
     ellipse(mesh, p(0.0, 0.04), vec2(1.35, 0.3) * half, black.gamma_multiply(0.85));
-    ellipse(mesh, p(0.0, -0.06), vec2(1.7, 0.36) * half, glow(red, 0.3 + 0.55 * kick, dark));
+    ellipse(mesh, p(0.0, -0.06), vec2(1.7, 0.36) * half, glow(red, 0.3 + 0.55 * kick));
 
     // The wheels: wide, round at the road, a little light on their edge.
     for side in [-1.0, 1.0] {
@@ -715,7 +709,7 @@ fn car(mesh: &mut Mesh, at: Pos2, half: f32, kick: f32, colours: palette::Visual
     }
     for side in [-1.0, 1.0] {
         let light = vec2(0.55 + 0.35 * kick, 0.26 + 0.24 * kick) * half;
-        ellipse(mesh, p(side * 0.66, 0.4), light, glow(red, 0.4 + 0.5 * kick, dark));
+        ellipse(mesh, p(side * 0.66, 0.4), light, glow(red, 0.4 + 0.5 * kick));
     }
     // The plate, and the exhausts, flashing on a beat.
     let plate = coat(0.55).lerp_to_gamma(colours.peak(0.5), 0.55);
@@ -724,7 +718,7 @@ fn car(mesh: &mut Mesh, at: Pos2, half: f32, kick: f32, colours: palette::Visual
     for x in [-0.46f32, -0.36, 0.36, 0.46] {
         blob(mesh, p(x, 0.14), Vec2::splat(0.034 * half), 0.0, coat(0.75));
         blob(mesh, p(x, 0.14), Vec2::splat(0.02 * half), 0.0, black.lerp_to_gamma(sunlight, kick));
-        ellipse(mesh, p(x, 0.13), Vec2::splat(0.13 * half), glow(sunlight, 0.8 * kick * kick, dark));
+        ellipse(mesh, p(x, 0.13), Vec2::splat(0.13 * half), glow(sunlight, 0.8 * kick * kick));
     }
 
     // The sun ahead of it draws its outline.
@@ -756,7 +750,7 @@ fn car(mesh: &mut Mesh, at: Pos2, half: f32, kick: f32, colours: palette::Visual
         |_| 0.3,
         |_, q| {
             let up = ((at.y - q.y) / half - 0.2) / 0.74;
-            let light = if dark { 0.35 + 0.6 * up } else { 0.8 };
+            let light = 0.35 + 0.6 * up;
             rim.lerp_to_gamma(sunlight, (up * 1.2).clamp(0.0, 1.0)).gamma_multiply(light.clamp(0.0, 1.0))
         },
         false,

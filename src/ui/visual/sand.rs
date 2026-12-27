@@ -497,7 +497,6 @@ impl Sand {
         if field.at.is_empty() {
             return;
         }
-        let dark = colours.is_dark();
         let (cols, rows) = (field.cols.div_ceil(2), ROWS / 2);
         let base = mesh.vertices.len() as u32;
         let turn = (self.time * 5.0).sin();
@@ -523,7 +522,7 @@ impl Sand {
                 let lit = swing * (0.16 + 0.75 * self.body) * (1.0 + 0.35 * way)
                     + 0.6 * front * (0.35 + swing);
                 let colour = colours.at(0.12 * (1.0 + way * swing.min(1.0)), pos.x);
-                let ink = glow(colour, lit * self.light, dark);
+                let ink = glow(colour, lit * self.light);
                 mesh.colored_vertex(rect.min + pos * rect.size(), ink);
             }
         }
@@ -544,12 +543,11 @@ impl Sand {
         let colours = palette::visual_for(Visual::Sand);
         let mut mesh = Mesh::default();
         let scale = (rect.height() / 90.0).sqrt().clamp(0.85, 1.6);
-        let dark = colours.is_dark();
-        let shade = if dark { Color32::BLACK } else { Color32::WHITE };
+        let shade = Color32::BLACK;
         self.plate(&mut mesh, rect, colours);
         let height = rect.height();
         // The shadows first, under every grain.
-        let shadow = Color32::from_black_alpha((self.light * if dark { 100.0 } else { 40.0 }) as u8);
+        let shadow = Color32::from_black_alpha((self.light * 100.0) as u8);
         for g in self.grains.iter().filter(|g| g.up > 0.015) {
             let at = rect.min + g.pos * rect.size() + vec2(0.35, 0.2) * (g.up * height);
             grain(&mut mesh, at, g.corner * scale * (0.75 + 0.55 * g.size), g.narrow, shadow);
@@ -572,7 +570,7 @@ impl Sand {
             // Opaque specks: a heap stays the colour of sand, only a
             // glint is added to the ground.
             let ink = colour.gamma_multiply(self.light * (0.8 + 0.2 * g.size));
-            let ink = if flash > 0.0 { glow(ink, 1.0, dark) } else { ink };
+            let ink = if flash > 0.0 { glow(ink, 1.0) } else { ink };
             // Nearer the eye, it is larger.
             let r = scale * (0.75 + 0.55 * g.size + 0.3 * flash) * (1.0 + 1.6 * g.up);
             grain(&mut mesh, at, g.corner * r, g.narrow, ink);

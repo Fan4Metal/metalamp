@@ -352,12 +352,11 @@ impl Goniometer {
 
     /// The round tube in `square`: its glass and guides, the trace.
     fn tube(&mut self, painter: &Painter, square: Rect, colours: palette::VisualPalette) {
-        let dark = colours.is_dark();
         let (c, r) = (square.center(), square.width() / 2.0 - 1.0);
         let weak = palette::text_weak();
         let mut glass = Mesh::default();
         for (share, light) in [(1.0, 0.10), (0.6, 0.08)] {
-            ellipse(&mut glass, c, Vec2::splat(r * share), glow(colours.at(0.5, 0.5), light * if dark { 1.0 } else { 0.6 }, dark));
+            ellipse(&mut glass, c, Vec2::splat(r * share), glow(colours.at(0.5, 0.5), light));
         }
         painter.add(glass);
         // The guides: the mid's line up and the side's across, the
@@ -420,7 +419,7 @@ impl Goniometer {
         let mut haze = ColorImage::filled([cells, cells], Color32::TRANSPARENT);
         for (i, (pixel, light)) in haze.pixels.iter_mut().zip(&bloom).enumerate() {
             let place = 0.5 + 1.5 * ((i % cells) as f32 / (cells - 1) as f32 - 0.5);
-            *pixel = glow(colours.at(0.6, place.clamp(0.0, 1.0)), (BLOOM * light).min(0.7), colours.is_dark());
+            *pixel = glow(colours.at(0.6, place.clamp(0.0, 1.0)), (BLOOM * light).min(0.7));
         }
         let ctx = painter.ctx();
         for (kept, image, name) in [(&mut self.trace, trace, "goniometer"), (&mut self.bloom, haze, "goniometer bloom")] {
@@ -450,7 +449,6 @@ struct Dial<'a> {
 /// An instrument in `rect`: a lit face, a scale round a pivot under its
 /// lower edge, a needle.
 fn instrument(painter: &Painter, rect: Rect, colours: palette::VisualPalette, dial: Dial) {
-    let dark = colours.is_dark();
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     let (w, h) = (rect.width(), rect.height());
     let named = h >= NAMED;
@@ -458,13 +456,13 @@ fn instrument(painter: &Painter, rect: Rect, colours: palette::VisualPalette, di
     let ink = palette::text_weak();
     let corner = (0.07 * h).min(8.0);
     // The face, lit by a lamp from below.
-    let face = palette::list_bg().lerp_to_gamma(colours.at(0.25, dial.place), if dark { 0.30 } else { 0.06 });
+    let face = palette::list_bg().lerp_to_gamma(colours.at(0.25, dial.place), 0.30);
     painter.rect_filled(rect, corner, face);
     let mut lamp = Mesh::default();
     let foot = rect.center_bottom();
-    let light = dial.light.clamp(0.0, 1.0) * if dark { 0.36 } else { 0.22 };
-    ellipse(&mut lamp, foot, vec2(0.62 * w, 1.05 * h), glow(colours.at(0.55, dial.place), light, dark));
-    ellipse(&mut lamp, foot, vec2(0.36 * w, 0.60 * h), glow(own, 0.6 * light, dark));
+    let light = dial.light.clamp(0.0, 1.0) * 0.36;
+    ellipse(&mut lamp, foot, vec2(0.62 * w, 1.05 * h), glow(colours.at(0.55, dial.place), light));
+    ellipse(&mut lamp, foot, vec2(0.36 * w, 0.60 * h), glow(own, 0.6 * light));
     painter.add(lamp);
 
     let pivot = foot + vec2(0.0, 0.20 * h);
@@ -517,7 +515,7 @@ fn instrument(painter: &Painter, rect: Rect, colours: palette::VisualPalette, di
         painter.circle_filled(at, size, ink.gamma_multiply(0.35));
         if over > 0.0 {
             let mut lamp = Mesh::default();
-            ellipse(&mut lamp, at, Vec2::splat(5.0 * size), glow(own, 0.7 * over, dark));
+            ellipse(&mut lamp, at, Vec2::splat(5.0 * size), glow(own, 0.7 * over));
             painter.add(lamp);
             painter.circle_filled(at, size, own.lerp_to_gamma(colours.peak(dial.place), 0.6).gamma_multiply(over));
         }
@@ -527,17 +525,15 @@ fn instrument(painter: &Painter, rect: Rect, colours: palette::VisualPalette, di
     let tip = pivot + way(dial.needle) * (radius + 0.045 * h);
     let foot = pivot + way(dial.needle) * 0.2 * h;
     let mut needle = Mesh::default();
-    let shadow = Color32::BLACK.gamma_multiply(if dark { 0.45 } else { 0.15 });
+    let shadow = Color32::BLACK.gamma_multiply(0.45);
     let off = vec2(0.018, 0.022) * h;
     ribbon(&mut needle, &[foot + off, tip + off], |_| 1.4, |_, _| shadow, true);
-    let body = if dark { colours.peak(dial.place) } else { palette::text() };
-    if dark {
-        ribbon(&mut needle, &[foot, tip], |_| 0.035 * h, |_, _| glow(own, 0.35, true), true);
-    }
+    let body = colours.peak(dial.place);
+    ribbon(&mut needle, &[foot, tip], |_| 0.035 * h, |_, _| glow(own, 0.35), true);
     ribbon(&mut needle, &[foot, tip], |i| if i == 0 { 0.011 * h } else { 0.005 * h }, |_, _| body, false);
     painter.add(needle);
     // The cap over the pivot, the frame.
-    painter.circle_filled(pivot, 0.30 * h, palette::list_bg().lerp_to_gamma(ink, if dark { 0.10 } else { 0.25 }));
+    painter.circle_filled(pivot, 0.30 * h, palette::list_bg().lerp_to_gamma(ink, 0.10));
     painter.circle_stroke(pivot, 0.30 * h, Stroke::new(1.0, own.gamma_multiply(0.35)));
     painter.rect_stroke(rect, corner, Stroke::new(1.0, ink.lerp_to_gamma(own, 0.3).gamma_multiply(0.45)), StrokeKind::Inside);
 }

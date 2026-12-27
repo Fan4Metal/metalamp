@@ -211,7 +211,7 @@ impl Scope {
         for (row, lights) in fog.pixels.chunks_mut(across).zip(self.screen.shown.chunks(across)).take(down) {
             for (i, (pixel, &light)) in row.iter_mut().zip(lights).enumerate() {
                 let place = i as f32 / (across - 1) as f32;
-                *pixel = glow(colours.at(0.35 + 0.4 * light, place), light.min(0.75), colours.is_dark());
+                *pixel = glow(colours.at(0.35 + 0.4 * light, place), light.min(0.75));
             }
         }
         let ctx = painter.ctx();
@@ -234,18 +234,15 @@ impl Scope {
         }
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let colours = palette::visual_for(Visual::Scope);
-        let dark = colours.is_dark();
         if self.active() {
             self.draw(&painter, rect.size(), colours);
         }
         let mut glass = Mesh::default();
-        if dark {
-            // The phosphor glows a little all over, most in the middle.
-            let light = 0.05 + 0.05 * self.light * (1.0 + self.beat.kick());
-            for (share, part) in [(0.75, 0.6), (0.45, 0.4)] {
-                let radii = vec2(rect.width() * share, rect.height() * (0.5 + share));
-                ellipse(&mut glass, rect.center(), radii, glow(colours.at(0.3, 0.5), light * part, true));
-            }
+        // The phosphor glows a little all over, most in the middle.
+        let light = 0.05 + 0.05 * self.light * (1.0 + self.beat.kick());
+        for (share, part) in [(0.75, 0.6), (0.45, 0.4)] {
+            let radii = vec2(rect.width() * share, rect.height() * (0.5 + share));
+            ellipse(&mut glass, rect.center(), radii, glow(colours.at(0.3, 0.5), light * part));
         }
         painter.add(glass);
         self.graticule(&painter, rect, colours);
@@ -275,18 +272,17 @@ impl Scope {
     /// The graticule: faint divisions, the middle line and the middle
     /// column with their ticks, each lit by the beam's glow about it.
     fn graticule(&self, painter: &Painter, rect: Rect, colours: palette::VisualPalette) {
-        let dark = colours.is_dark();
         let line = palette::line();
         let mut mesh = Mesh::default();
         let mut engrave = |from: Pos2, to: Pos2, strong: f32| {
             let n = ((to - from).length() / 6.0).ceil().max(1.0) as usize;
             let points: Vec<Pos2> = (0..=n).map(|i| from + (to - from) * (i as f32 / n as f32)).collect();
             ribbon(&mut mesh, &points, |_| 0.35, |_, _| line.gamma_multiply(strong), false);
-            if dark && self.active() {
+            if self.active() {
                 let lit = |_: usize, p: Pos2| {
                     let at = (p - rect.min) / rect.size();
                     let light = self.screen.at(at) * self.light;
-                    glow(colours.at(0.7, at.x), (0.9 * light).min(0.6) * (0.5 + 0.5 * strong), true)
+                    glow(colours.at(0.7, at.x), (0.9 * light).min(0.6) * (0.5 + 0.5 * strong))
                 };
                 ribbon(&mut mesh, &points, |_| 0.5, lit, false);
             }
@@ -477,14 +473,13 @@ const PLACES: usize = 33;
 
 impl Shades {
     pub(super) fn new(colours: palette::VisualPalette) -> Shades {
-        let dark = colours.is_dark();
         let row = |place: f32| {
             std::array::from_fn(|k| {
                 let light = k as f32 / (SHADES - 1) as f32;
                 // White hot where it stays.
-                let hot = if dark { ((light - 0.72) / 0.28).clamp(0.0, 1.0) } else { 0.0 };
+                let hot = ((light - 0.72) / 0.28).clamp(0.0, 1.0);
                 let colour = colours.at(light, place).lerp_to_gamma(colours.peak(place), 0.85 * hot);
-                glow(colour, (1.25 * light).min(1.0), dark)
+                glow(colour, (1.25 * light).min(1.0))
             })
         };
         Shades((0..PLACES).map(|i| row(i as f32 / (PLACES - 1) as f32)).collect())

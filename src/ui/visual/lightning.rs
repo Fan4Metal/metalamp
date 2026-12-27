@@ -20,8 +20,8 @@
 //! midpoint displacement: each span's middle moved across it by a random
 //! share of its length, `DEPTH` times over. Painted as ribbons narrowing
 //! to their tips: a wide soft halo, a coloured glow, a hot core, added to
-//! the ground on a dark theme (`draw::glow`), so where they cross they
-//! brighten. Fed the analysis's levels (`Analysis::levels`).
+//! the ground (`draw::glow`), so where they cross they brighten. Fed
+//! the analysis's levels (`Analysis::levels`).
 //!
 //! While the tempo is sure (`BeatInfo::locked`) the bolts strike on the
 //! beats of the bar (`BeatInfo::hit`), every fourth beat `DOWNBEAT`
@@ -703,21 +703,11 @@ impl Lightning {
     pub fn paint(&self, painter: &Painter, rect: Rect) {
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let colours = palette::visual_for(crate::settings::Visual::Lightning);
-        let dark = colours.is_dark();
-        // Glows lie over a light ground rather than adding to it: softer.
-        let haze = if dark { 1.0 } else { 0.55 };
         let thick = (rect.height() / REFERENCE_HEIGHT).clamp(0.7, 1.4);
         let centre = rect.center();
         let offset = rect.min.to_vec2();
         let place = move |p: Pos2| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        // White-hot on a dark ground; the scheme's deepest on a light one.
-        let hot = move |p: f32, heat: f32| {
-            if dark {
-                colours.at(1.0, p).lerp_to_gamma(Color32::WHITE, 0.15 + 0.8 * heat)
-            } else {
-                colours.peak(p)
-            }
-        };
+        let hot = move |p: f32, heat: f32| colours.at(1.0, p).lerp_to_gamma(Color32::WHITE, 0.15 + 0.8 * heat);
         let mut mesh = Mesh::default();
 
         // The glow across the display, brighter with the bass and the
@@ -729,8 +719,8 @@ impl Lightning {
             .map(|b| b.strength * b.hot())
             .fold(0.0, f32::max);
         let wash = colours.at(1.0, 0.5);
-        let a = (0.03 + 0.14 * self.beat.pulse.bass + 0.1 * flash) * haze;
-        let wash = glow(wash, a, dark);
+        let a = 0.03 + 0.14 * self.beat.pulse.bass + 0.1 * flash;
+        let wash = glow(wash, a);
         for (x0, x1, c0, c1) in [
             (rect.left(), centre.x, Color32::TRANSPARENT, wash),
             (centre.x, rect.right(), wash, Color32::TRANSPARENT),
@@ -764,7 +754,7 @@ impl Lightning {
                 &mut mesh,
                 middle,
                 vec2(reach * 0.6, rect.height() * 0.9),
-                glow(colours.at(0.8, place(middle)), SKY * light * haze, dark),
+                glow(colours.at(0.8, place(middle)), SKY * light),
             );
             let impact = (1.0 - t / 0.3).max(0.0);
             if impact > 0.0 {
@@ -773,7 +763,7 @@ impl Lightning {
                     &mut mesh,
                     to,
                     vec2(r, r),
-                    glow(hot(place(to), 0.5), 0.5 * impact * impact * haze, dark),
+                    glow(hot(place(to), 0.5), 0.5 * impact * impact),
                 );
             }
         }
@@ -789,7 +779,7 @@ impl Lightning {
                 &mut mesh,
                 &shown,
                 |_| (2.2 + 3.0 * k) * t.width * thick,
-                |i, p| glow(colours.at(0.9, place(p)), 0.34 * light(i) * haze, dark),
+                |i, p| glow(colours.at(0.9, place(p)), 0.34 * light(i)),
                 true,
             );
             // The beads gather once the glow between them goes.
@@ -802,8 +792,8 @@ impl Lightning {
                 last = Some(p);
                 let r = (1.2 + 2.2 * t.lasts[i]) * t.width.sqrt() * thick;
                 let l = light(i) * beads;
-                ellipse(&mut mesh, p, Vec2::splat(r * 1.9), glow(colours.at(1.0, place(p)), 0.3 * l * haze, dark));
-                ellipse(&mut mesh, p, Vec2::splat(r * 0.6), glow(hot(place(p), 0.4), 0.8 * l, dark));
+                ellipse(&mut mesh, p, Vec2::splat(r * 1.9), glow(colours.at(1.0, place(p)), 0.3 * l));
+                ellipse(&mut mesh, p, Vec2::splat(r * 0.6), glow(hot(place(p), 0.4), 0.8 * l));
             }
         }
 
@@ -863,7 +853,7 @@ impl Lightning {
                         &mut mesh,
                         &shown,
                         |i| 8.0 * w * taper(i),
-                        |_, p| glow(colours.at(0.8, place(p)), halo_light * haze, dark),
+                        |_, p| glow(colours.at(0.8, place(p)), halo_light),
                         true,
                     );
                 }
@@ -871,7 +861,7 @@ impl Lightning {
                     &mut mesh,
                     &shown,
                     |i| 2.8 * w * taper(i),
-                    |_, p| glow(colours.at(1.0, place(p)), glow_light, dark),
+                    |_, p| glow(colours.at(1.0, place(p)), glow_light),
                     true,
                 );
                 if core > 0.01 {
@@ -879,7 +869,7 @@ impl Lightning {
                         &mut mesh,
                         &shown,
                         |i| 0.55 * w * taper(i) * (0.7 + 0.6 * hot_light),
-                        |_, p| glow(hot(place(p), heat), core, dark),
+                        |_, p| glow(hot(place(p), heat), core),
                         false,
                     );
                 }
@@ -889,13 +879,13 @@ impl Lightning {
                         &mut mesh,
                         tip,
                         Vec2::splat(5.0 * w),
-                        glow(colours.at(1.0, place(tip)), 0.55 * haze, dark),
+                        glow(colours.at(1.0, place(tip)), 0.55),
                     );
                     ellipse(
                         &mut mesh,
                         tip,
                         Vec2::splat(1.6 * w),
-                        glow(hot(place(tip), 1.0), 1.0, dark),
+                        glow(hot(place(tip), 1.0), 1.0),
                     );
                 }
             }
@@ -915,7 +905,7 @@ impl Lightning {
                 |i| if i == 0 { 1.0 * thick } else { 0.5 },
                 |i, _| {
                     let c = if i == 0 { hot(s.place, 1.0 - t) } else { c };
-                    glow(c, if i == 0 { light } else { 0.0 }, dark)
+                    glow(c, if i == 0 { light } else { 0.0 })
                 },
                 true,
             );
@@ -923,7 +913,7 @@ impl Lightning {
                 &mut mesh,
                 head,
                 vec2(4.0, 4.0) * thick,
-                glow(c, 0.3 * light * haze, dark),
+                glow(c, 0.3 * light),
             );
         }
 
@@ -935,7 +925,7 @@ impl Lightning {
             let k = age / WAVE_S;
             let left = (1.0 - k) * (1.0 - k);
             let r = radius * (1.0 + 4.5 * (1.0 - (1.0 - k).powi(2)));
-            ring(&mut mesh, centre, r, (2.0 + 9.0 * k) * thick, glow(colours.at(1.0, 0.5), 0.55 * left * haze, dark));
+            ring(&mut mesh, centre, r, (2.0 + 9.0 * k) * thick, glow(colours.at(1.0, 0.5), 0.55 * left));
         }
 
         // The ball: a halo, a dark globe the bolts end at, clouds of light
@@ -946,24 +936,19 @@ impl Lightning {
         let r = radius * (0.3 + 0.7 * g) * (0.92 + 0.2 * bass + 0.12 * f);
         let middle = colours.at(1.0, 0.5);
         for (reach, light) in [(5.5, 0.12), (3.0, 0.2), (1.8, 0.3)] {
-            let light = light * (0.3 + 0.7 * lit + 0.8 * f) * haze;
-            ellipse(&mut mesh, centre, Vec2::splat(r * reach), glow(middle, light, dark));
+            let light = light * (0.3 + 0.7 * lit + 0.8 * f);
+            ellipse(&mut mesh, centre, Vec2::splat(r * reach), glow(middle, light));
         }
-        // On a light ground a pale globe, or its threads would not show.
-        let globe = if dark {
-            colours.at(0.1, 0.5).gamma_multiply(0.6 * g)
-        } else {
-            middle.gamma_multiply(0.14 * g)
-        };
+        let globe = colours.at(0.1, 0.5).gamma_multiply(0.6 * g);
         blob(&mut mesh, centre, Vec2::splat(r * 0.96), 0.0, globe);
-        ellipse(&mut mesh, centre, Vec2::splat(r * 1.1), glow(middle, (0.2 + 0.3 * lit + 0.25 * f) * haze, dark));
+        ellipse(&mut mesh, centre, Vec2::splat(r * 1.1), glow(middle, 0.2 + 0.3 * lit + 0.25 * f));
         for i in 0..5 {
             let i = i as f32;
             let turn = ball.sway * (0.8 + 0.23 * i) * if i as i32 % 2 == 0 { 1.0 } else { -1.0 } + 1.7 * i;
             let out = 0.42 + 0.14 * (ball.sway * 0.9 + 2.1 * i).sin();
             let at = centre + vec2(turn.cos(), turn.sin() * 0.85) * r * out;
             let c = colours.at(1.0, if i as i32 % 2 == 0 { 0.12 } else { 0.38 });
-            ellipse(&mut mesh, at, Vec2::splat(r * 0.5), glow(c, 0.42 * lit * haze, dark));
+            ellipse(&mut mesh, at, Vec2::splat(r * 0.5), glow(c, 0.42 * lit));
         }
         // The skin's radius on the way `a`: waves running round it, taller
         // with the bass.
@@ -976,33 +961,33 @@ impl Lightning {
             let long = skin(*way);
             shown.clear();
             shown.extend(thread.iter().map(|p| centre + p.to_vec2() * long));
-            ribbon(&mut mesh, &shown, |i| (1.0 + 0.12 * i as f32) * thick, |_, p| glow(colours.at(1.0, place(p)), 0.45 * lit, dark), true);
+            ribbon(&mut mesh, &shown, |i| (1.0 + 0.12 * i as f32) * thick, |_, p| glow(colours.at(1.0, place(p)), 0.45 * lit), true);
             ribbon(
                 &mut mesh,
                 &shown,
                 |_| 0.12 * thick,
-                |i, _| glow(hot(0.5, 0.4), (0.4 + 0.05 * i as f32) * lit, dark),
+                |i, _| glow(hot(0.5, 0.4), (0.4 + 0.05 * i as f32) * lit),
                 false,
             );
             let touch = shown[shown.len() - 1];
-            ellipse(&mut mesh, touch, Vec2::splat(r * 0.2), glow(hot(0.5, 0.4), 0.5 * lit, dark));
+            ellipse(&mut mesh, touch, Vec2::splat(r * 0.2), glow(hot(0.5, 0.4), 0.5 * lit));
         }
         shown.clear();
         shown.extend((0..=SKIN).map(|i| {
             let a = TAU * i as f32 / SKIN as f32;
             centre + Vec2::angled(a) * skin(a)
         }));
-        ribbon(&mut mesh, &shown, |_| r * 0.26, |_, _| glow(middle, 0.4 * lit + 0.3 * f, dark), true);
-        ribbon(&mut mesh, &shown, |_| 0.9 * thick, |_, _| glow(hot(0.5, 0.3 + 0.5 * f), 0.55 * lit + 0.35 * f, dark), true);
+        ribbon(&mut mesh, &shown, |_| r * 0.26, |_, _| glow(middle, 0.4 * lit + 0.3 * f), true);
+        ribbon(&mut mesh, &shown, |_| 0.9 * thick, |_, _| glow(hot(0.5, 0.3 + 0.5 * f), 0.55 * lit + 0.35 * f), true);
         // Where the bolts leave it.
         for b in self.bolts.iter().filter(|b| b.kind == Kind::Strike) {
             let from = b.paths[0].points[0] + offset;
             let light = b.hot() * (0.5 + 0.5 * b.strength);
-            ellipse(&mut mesh, from, Vec2::splat(r * 0.5), glow(hot(0.5, 0.8), light * haze, dark));
+            ellipse(&mut mesh, from, Vec2::splat(r * 0.5), glow(hot(0.5, 0.8), light));
         }
         let heart = hot(0.5, 0.5 + 0.5 * f);
-        ellipse(&mut mesh, centre, Vec2::splat(r * (0.5 + 0.35 * f)), glow(heart, 0.3 * lit + 0.25 * f, dark));
-        ellipse(&mut mesh, centre, Vec2::splat((r * (0.2 + 0.14 * f)).max(2.0)), glow(heart, 0.35 + 0.65 * g, dark));
+        ellipse(&mut mesh, centre, Vec2::splat(r * (0.5 + 0.35 * f)), glow(heart, 0.3 * lit + 0.25 * f));
+        ellipse(&mut mesh, centre, Vec2::splat((r * (0.2 + 0.14 * f)).max(2.0)), glow(heart, 0.35 + 0.65 * g));
         painter.add(mesh);
     }
 }

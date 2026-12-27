@@ -230,13 +230,12 @@ impl Piano {
             white_key(&mut mesh, &board, key, down(key), lit(key), colours);
         }
         // The light of the keys lit falls on those about them.
-        let dark = colours.is_dark();
         let long = rect.bottom() - board.top;
         for key in keys.iter().filter(|k| lit(k) > 0.0) {
             let at = board.at((key.left + key.right) / 2.0, board.top + long * 0.45);
             let colour = colours.at(1.0, board.place(key.midi));
             let radii = vec2((board.white * 2.6).max(long * 0.5), long * 0.75);
-            ellipse(&mut mesh, at, radii, glow(colour, 0.3 * lit(key), dark));
+            ellipse(&mut mesh, at, radii, glow(colour, 0.3 * lit(key)));
         }
         for key in keys.iter().filter(|k| k.black) {
             black_key(&mut mesh, &board, key, down(key), lit(key), colours);
@@ -250,9 +249,9 @@ impl Piano {
             let bright = colour.lerp_to_gamma(colours.peak(board.place(key.midi)), 0.5);
             let flash = ((l - HELD) / (1.0 - HELD)).max(0.0);
             let wide = board.white * (1.2 + 1.0 * flash);
-            ellipse(&mut mesh, at, vec2(wide, wide * 0.8), glow(colour, 0.3 * l + 0.35 * flash, dark));
+            ellipse(&mut mesh, at, vec2(wide, wide * 0.8), glow(colour, 0.3 * l + 0.35 * flash));
             let core = board.white * 0.75;
-            ellipse(&mut mesh, at, vec2(core, core * 0.6), glow(bright, 0.5 * l + 0.4 * flash, dark));
+            ellipse(&mut mesh, at, vec2(core, core * 0.6), glow(bright, 0.5 * l + 0.4 * flash));
         }
         for s in &self.sparks {
             let Some(key) = keys.iter().find(|k| k.midi == s.midi) else { continue };
@@ -262,8 +261,8 @@ impl Piano {
             let place = board.place(s.midi);
             let ink = colours.at(1.0, place).lerp_to_gamma(colours.peak(place), left);
             let r = s.size * (rect.height() / 90.0).clamp(0.6, 1.5);
-            ellipse(&mut mesh, at, Vec2::splat(3.0 * r), glow(ink, 0.35 * left, dark));
-            ellipse(&mut mesh, at, Vec2::splat(1.3 * r), glow(ink, left, dark));
+            ellipse(&mut mesh, at, Vec2::splat(3.0 * r), glow(ink, 0.35 * left));
+            ellipse(&mut mesh, at, Vec2::splat(1.3 * r), glow(ink, left));
         }
         painter.add(mesh);
         // The names of the white keys down.
@@ -291,7 +290,6 @@ impl Piano {
         if high - low < 0.005 {
             return;
         }
-        let dark = colours.is_dark();
         let place = board.place(note.midi);
         let colour = colours.at(1.0, place);
         let x = (key.left + key.right) / 2.0;
@@ -313,7 +311,7 @@ impl Piano {
                 mesh,
                 &points,
                 |_| (half * wide).max(0.8),
-                |i, _| glow(ink, alpha * strong * fade(i), dark),
+                |i, _| glow(ink, alpha * strong * fade(i)),
                 true,
             );
         }
@@ -321,7 +319,6 @@ impl Piano {
 
     /// The felt along the keys' far edge and the beats' light on it.
     fn edge(&self, mesh: &mut Mesh, board: &Board, colours: VisualPalette) {
-        let dark = colours.is_dark();
         let n = 24;
         let points: Vec<Pos2> = (0..=n)
             .map(|i| {
@@ -337,22 +334,17 @@ impl Piano {
             let light = |i: usize, _| {
                 let place = i as f32 / n as f32;
                 let near = 1.0 - (2.0 * place - 1.0).abs() * 0.6;
-                glow(colours.at(1.0, place), 0.55 * kick * near, dark)
+                glow(colours.at(1.0, place), 0.55 * kick * near)
             };
             ribbon(mesh, &points, |_| half * (3.0 + 5.0 * kick), light, true);
         }
     }
 }
 
-/// The keys' own colours: ivory in a dim room, darker at the far edge, or
-/// by day in a light theme.
-fn ivory(dark: bool) -> [Color32; 3] {
+/// The keys' own colours: ivory in a dim room, darker at the far edge.
+fn ivory() -> [Color32; 3] {
     let grey = |c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
-    if dark {
-        [grey(0x2a2d36), grey(0x8b90a0), grey(0x4e525e)]
-    } else {
-        [grey(0xc9ccd4), grey(0xfafafc), grey(0xb4b7c0)]
-    }
+    [grey(0x2a2d36), grey(0x8b90a0), grey(0x4e525e)]
 }
 
 fn white_key(mesh: &mut Mesh, board: &Board, key: &Key, down: f32, lit: f32, colours: VisualPalette) {
@@ -366,7 +358,7 @@ fn white_key(mesh: &mut Mesh, board: &Board, key: &Key, down: f32, lit: f32, col
     let place = board.place(key.midi);
     let colour = colours.at(1.0, place);
     let light = lit.sqrt();
-    let [far, near, front] = ivory(colours.is_dark());
+    let [far, near, front] = ivory();
     let shade = |c: Color32, by: f32| c.lerp_to_gamma(Color32::BLACK, by);
     let far = far.lerp_to_gamma(colour, 0.95 * light);
     let middle = far.lerp_to_gamma(shade(near, 0.12 * down).lerp_to_gamma(colour, 0.8 * light), 0.7);

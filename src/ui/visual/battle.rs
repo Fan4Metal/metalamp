@@ -566,7 +566,6 @@ impl Battle {
         }
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let colours = palette::visual_for(Visual::Battle);
-        let dark = colours.is_dark();
         let h = rect.height();
         let t = self.time;
         let kick = self.beat.kick() * self.beat.kick();
@@ -577,9 +576,7 @@ impl Battle {
         let mut pen = Pen {
             mesh: Mesh::default(),
             colours,
-            dark,
             light: self.presence,
-            haze: if dark { 1.0 } else { 0.55 },
             thin: (h / REFERENCE_HEIGHT).clamp(0.45, 1.6),
             h,
             rect,
@@ -615,7 +612,7 @@ impl Battle {
         ] {
             let at = pen.seen(at);
             let c = pen.tint(place, 0.6);
-            let c = pen.lit(c, light * pen.haze);
+            let c = pen.lit(c, light);
             ellipse(&mut pen.mesh, at, radii * h, c);
         }
         // The planet: a great circle, most of it under the display, its
@@ -634,7 +631,7 @@ impl Battle {
             pen.dot(p, (0.55 + 0.5 * s.light) * pen.thin.max(0.7), c);
         }
         const STEPS: usize = 40;
-        let light = (0.45 + 0.55 * bass) * pen.haze;
+        let light = 0.45 + 0.55 * bass;
         let edge = pen.tint(0.75, 1.0);
         let hot = edge.lerp_to_gamma(pen.colours.peak(0.75), 0.6);
         // From the rim: how far (heights, out positive) and how lit.
@@ -678,11 +675,8 @@ fn colour_of(g: usize) -> f32 {
 struct Pen {
     mesh: Mesh,
     colours: VisualPalette,
-    dark: bool,
     /// How much the scene shows.
     light: f32,
-    /// Glows lie over a light ground rather than adding to it: softer.
-    haze: f32,
     thin: f32,
     h: f32,
     rect: Rect,
@@ -712,12 +706,12 @@ impl Pen {
     }
 
     fn lit(&self, colour: Color32, alpha: f32) -> Color32 {
-        glow(colour, alpha * self.light, self.dark)
+        glow(colour, alpha * self.light)
     }
 
-    /// `colour` white-hot by `share` on a dark theme.
+    /// `colour` white-hot by `share`.
     fn hot(&self, colour: Color32, share: f32) -> Color32 {
-        if self.dark { colour.lerp_to_gamma(Color32::WHITE, share) } else { colour }
+        colour.lerp_to_gamma(Color32::WHITE, share)
     }
 
     fn dot(&mut self, at: Pos2, r: f32, colour: Color32) {
@@ -739,7 +733,7 @@ impl Pen {
             // The muzzle's flash.
             let fade = 1.0 - b.age / 0.12;
             let r = self.h * (0.1 + 0.05 / b.from.z) * b.power;
-            let c = self.lit(self.hot(colour, 0.4), 0.7 * fade * self.haze);
+            let c = self.lit(self.hot(colour, 0.4), 0.7 * fade);
             ellipse(&mut self.mesh, start, Vec2::splat(r), c);
         }
         // Close together at the ends, where it narrows and fades.
@@ -759,7 +753,7 @@ impl Pen {
             return;
         }
         // The halo, the coloured body and the white-hot core.
-        let halo = self.lit(colour, 0.45 * b.power * self.haze);
+        let halo = self.lit(colour, 0.45 * b.power);
         let body = self.lit(colour, 0.95);
         let core = self.lit(self.hot(colour, 0.85), 0.9);
         ribbon(
@@ -792,7 +786,7 @@ impl Pen {
             *p = self.seen(f.at(back).screen()) - ahead * 0.4 * size;
         }
         let share = |k: usize| 1.0 - k as f32 / (TRAIL - 1) as f32;
-        let shine = self.lit(colour, 0.75 * self.haze);
+        let shine = self.lit(colour, 0.75);
         ribbon(
             &mut self.mesh,
             &trail,
@@ -801,16 +795,12 @@ impl Pen {
             true,
         );
         let engine = trail[0];
-        let c = self.lit(self.hot(colour, 0.35), 0.8 * self.haze);
+        let c = self.lit(self.hot(colour, 0.35), 0.8);
         ellipse(&mut self.mesh, engine, Vec2::splat(0.9 * size), c);
         // The hull: a slim body and swept wings with their guns, the wings
         // narrower as it banks in its weaving.
         let bank = 0.4 + 0.6 * (f.rate.y * f.age + f.phase.y).cos().abs();
-        let (near, far) = if self.dark {
-            (Color32::from_rgb(176, 188, 208), Color32::from_rgb(54, 61, 78))
-        } else {
-            (Color32::from_rgb(96, 104, 122), Color32::from_rgb(44, 50, 66))
-        };
+        let (near, far) = (Color32::from_rgb(176, 188, 208), Color32::from_rgb(54, 61, 78));
         let (near, far) = (near.gamma_multiply(self.light), far.gamma_multiply(self.light));
         let point = |x: f32, y: f32| here + (ahead * x + aside * y * bank) * size;
         for side in [-1.0, 1.0] {
@@ -861,22 +851,22 @@ impl Pen {
         let flash = (1.0 - b.age / 0.22).max(0.0);
         if b.power > 0.5 && flash > 0.0 {
             // The whole display lit for an instant.
-            let c = self.lit(colour, 0.1 * flash * flash * b.power * self.haze);
+            let c = self.lit(colour, 0.1 * flash * flash * b.power);
             self.mesh.add_colored_rect(self.rect, c);
         }
         // The fireball, its glow in the fighter's colour.
-        let c = self.lit(colour, 0.38 * left * left * self.haze);
+        let c = self.lit(colour, 0.38 * left * left);
         ellipse(&mut self.mesh, at, Vec2::splat(size * (0.7 + 0.8 * open)), c);
-        let c = self.lit(self.hot(fire, 0.25), 0.85 * left.powi(3) * self.haze);
+        let c = self.lit(self.hot(fire, 0.25), 0.85 * left.powi(3));
         ellipse(&mut self.mesh, at, Vec2::splat(size * (0.35 + 0.4 * open)), c);
         let c = self.lit(self.hot(fire, 0.9), flash.sqrt());
         ellipse(&mut self.mesh, at, Vec2::splat(size * 0.6), c);
         // The flare across the display, as an anamorphic lens's.
         let flare = (1.0 - b.age / 0.4).max(0.0).powi(2) * b.power;
         if flare > 0.01 {
-            let c = self.lit(colour, 0.6 * flare * self.haze);
+            let c = self.lit(colour, 0.6 * flare);
             ellipse(&mut self.mesh, at, vec2(4.5 * size, 0.09 * size), c);
-            let c = self.lit(self.hot(colour, 0.7), 0.9 * flare * self.haze);
+            let c = self.lit(self.hot(colour, 0.7), 0.9 * flare);
             ellipse(&mut self.mesh, at, vec2(2.4 * size, 0.035 * size), c);
         }
         if b.power > 0.5 {
@@ -923,7 +913,7 @@ impl Pen {
         let rings = [
             (1.05, Color32::TRANSPARENT),
             (1.0, self.lit(hot, 0.85 * left * left)),
-            (0.93, self.lit(colour, 0.35 * left * left * self.haze)),
+            (0.93, self.lit(colour, 0.35 * left * left)),
             (0.6, Color32::TRANSPARENT),
         ];
         for i in 0..SIDES {
@@ -951,7 +941,7 @@ impl Pen {
         let colour = self.tint(0.75, 1.0);
         let struck = self.tint(hit.place, 1.0);
         let flash = (1.0 - hit.age / 0.18).max(0.0);
-        let c = self.lit(self.hot(struck, 0.7), 0.9 * flash * self.haze);
+        let c = self.lit(self.hot(struck, 0.7), 0.9 * flash);
         ellipse(&mut self.mesh, at, Vec2::splat(0.5 * self.h), c);
         // The cells: pointed up, `cell` from the middle to a corner.
         let cell = (self.h / 9.0).max(5.0);

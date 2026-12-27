@@ -34,13 +34,13 @@
 //!
 //! Along the bottom lies a bed of coals (`coal_bed`), dark lumps whose
 //! cracks glow with the bands over them and cool slowly after them; over
-//! the flames, on a dark theme, rises a little smoke lit by them.
+//! the flames rises a little smoke lit by them.
 //!
 //! Shown as a texture over the display, the heat in the visualization's
-//! colours, the hottest drawn towards white; on a dark theme a blurred
-//! glow of it added over it (`bloom_image`), the flames lighting the air;
-//! the glows, rings and sparks over it in one mesh, added to the ground on
-//! a dark theme. Paused, it stands; stopped, it burns out.
+//! colours, the hottest drawn towards white; a blurred glow of it added
+//! over it (`bloom_image`), the flames lighting the air; the glows, rings
+//! and sparks over it in one mesh, added to the ground. Paused, it stands;
+//! stopped, it burns out.
 //!
 //! While the tempo is sure (`BeatInfo::locked`) the fire keeps to the beats
 //! of the bar: its beats are `BeatInfo::hit` (the balls, the heat, the
@@ -115,20 +115,18 @@ const COAL_WARM_S: f32 = 0.08;
 const COAL_COOL_S: f32 = 1.4;
 const BED_IN_S: f32 = 0.3;
 const BED_OUT_S: f32 = 2.2;
-/// The smoke, lit by the flames (dark grounds only): in blocks of `BLOOM`
-/// pixels, rising `SMOKE_RISE` heights a second, thinning by e in
-/// `SMOKE_S`, `SMOKE_LIGHT` of the light at its thickest.
+/// The smoke, lit by the flames: in blocks of `BLOOM` pixels, rising
+/// `SMOKE_RISE` heights a second, thinning by e in `SMOKE_S`,
+/// `SMOKE_LIGHT` of the light at its thickest.
 const SMOKE_RISE: f32 = 0.55;
 const SMOKE_S: f32 = 0.9;
 const SMOKE_LIGHT: f32 = 0.24;
-/// The glow about the flames on a dark ground: the heat in pixels of
-/// `BLOOM` by `BLOOM` blurred, added at `BLOOM_LIGHT`.
+/// The glow about the flames: the heat in pixels of `BLOOM` by `BLOOM`
+/// blurred, added at `BLOOM_LIGHT`.
 const BLOOM: usize = 4;
 const BLOOM_LIGHT: f32 = 0.4;
 /// The places across the colours are worked out for, once per palette.
 const PLACES: usize = 32;
-/// On a light ground the colours go no higher than this level.
-const LIGHT_TOP: f32 = 0.6;
 const KICK_SPEED: f32 = 0.8;
 const LEVEL_SPEED: f32 = 0.2;
 /// A beat reduces heat loss so its plume reaches higher too.
@@ -358,7 +356,7 @@ pub struct Fire {
     /// Embers owed (fractions carried on).
     embers_owed: f32,
     texture: Option<TextureHandle>,
-    /// The glow's texture (dark grounds only).
+    /// The glow's texture.
     bloom: Option<TextureHandle>,
     /// The heat changed since the texture was set; the colours it was
     /// set in.
@@ -932,12 +930,7 @@ impl Fire {
         }
         let colours = palette::visual_for(crate::settings::Visual::Fire);
         let ground = palette::list_bg();
-        let dark = colours.is_dark();
-        let bright = if dark {
-            Color32::from_rgb(255, 246, 220)
-        } else {
-            colours.peak(0.5)
-        };
+        let bright = Color32::from_rgb(255, 246, 220);
         if self.drawn != Some((colours, ground)) {
             self.lut = colour_table(colours, ground, bright);
         }
@@ -978,41 +971,26 @@ impl Fire {
                     ));
                 }
             }
-            if dark {
-                let image = bloom_image(&self.blocks, &self.smoke, w, h, colours);
-                match &mut self.bloom {
-                    Some(t) => t.set(image, TextureOptions::LINEAR),
-                    None => {
-                        self.bloom = Some(painter.ctx().load_texture(
-                            "fire glow",
-                            image,
-                            TextureOptions::LINEAR,
-                        ));
-                    }
+            let image = bloom_image(&self.blocks, &self.smoke, w, h, colours);
+            match &mut self.bloom {
+                Some(t) => t.set(image, TextureOptions::LINEAR),
+                None => {
+                    self.bloom = Some(painter.ctx().load_texture(
+                        "fire glow",
+                        image,
+                        TextureOptions::LINEAR,
+                    ));
                 }
-            } else {
-                self.bloom = None;
             }
             self.changed = false;
             self.drawn = Some((colours, ground));
         }
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let mut mesh = Mesh::default();
-        // Glows lie over a light ground rather than adding to it: softer.
-        let haze = if dark { 1.0 } else { 0.5 };
-        let hottest = if dark { 1.0 } else { LIGHT_TOP };
         let (sx, sy) = (rect.width() / w as f32, rect.height() / h as f32);
         let to_screen = |p: Pos2| rect.min + vec2((p.x + 0.5) * sx, (p.y + 0.5) * sy);
         let place = |p: Pos2| (p.x / w as f32).clamp(0.0, 1.0);
-        // Towards white on a dark ground; the flames' yellow on a light one
-        // (its top and peak are greys that looked dirty on the balls).
-        let hot = |p: f32, heat: f32| {
-            if dark {
-                colours.at(1.0, p).lerp_to_gamma(bright, heat)
-            } else {
-                colours.at(LIGHT_TOP, p)
-            }
-        };
+        let hot = |p: f32, heat: f32| colours.at(1.0, p).lerp_to_gamma(bright, heat);
 
         // The flames' light on the air above them, and a burst's over the
         // whole display.
@@ -1022,7 +1000,7 @@ impl Fire {
             .iter()
             .map(|b| b.strength * (1.0 - b.age / (0.5 * BLAST_S)).max(0.0))
             .fold(0.0, f32::max);
-        let warm = glow(colours.at(0.55, 0.5), (0.12 * burning + 0.1 * flash) * haze, dark);
+        let warm = glow(colours.at(0.55, 0.5), 0.12 * burning + 0.1 * flash);
         let i = mesh.vertices.len() as u32;
         let top = rect.top() + rect.height() * 0.3 * (1.0 - flash);
         mesh.colored_vertex(pos2(rect.left(), top), Color32::TRANSPARENT);
@@ -1042,7 +1020,7 @@ impl Fire {
                 &mut mesh,
                 at,
                 Vec2::splat(r * (2.0 + 4.0 * t)),
-                glow(hot(place(b.at), 0.6), 0.55 * fade * fade * haze, dark),
+                glow(hot(place(b.at), 0.6), 0.55 * fade * fade),
             );
             let reach = RING_REACH * rect.height() * (0.6 + 0.4 * b.strength);
             let out = 1.0 - (1.0 - t) * (1.0 - t);
@@ -1056,7 +1034,7 @@ impl Fire {
                 at,
                 r + reach * out,
                 (3.0 + 8.0 * t) * sy / POINTS,
-                glow(wave, 0.4 * fade * fade * fade * b.strength, dark),
+                glow(wave, 0.4 * fade * fade * fade * b.strength),
             );
         }
 
@@ -1074,13 +1052,13 @@ impl Fire {
                 &mut mesh,
                 at,
                 Vec2::splat(r * outer),
-                glow(colours.at(0.65f32.min(hottest), p), 0.32 * heat * haze, dark),
+                glow(colours.at(0.65, p), 0.32 * heat),
             );
             ellipse(
                 &mut mesh,
                 at,
                 Vec2::splat(r * inner),
-                glow(hot(p, 0.7), 0.9 * heat, dark),
+                glow(hot(p, 0.7), 0.9 * heat),
             );
         }
 
@@ -1096,9 +1074,9 @@ impl Fire {
             }
             let p = place(s.at);
             let colour = if t < 0.2 {
-                colours.at((0.9 - 0.5 * t).min(hottest), p)
+                colours.at(0.9 - 0.5 * t, p)
             } else {
-                colours.at((0.8 - (t - 0.2) * 0.65).min(hottest), p)
+                colours.at(0.8 - (t - 0.2) * 0.65, p)
             };
             let head = to_screen(s.at);
             let width = s.size * sy / POINTS;
@@ -1111,12 +1089,12 @@ impl Fire {
                 &mut mesh,
                 &way,
                 |i| width * (0.35 + 0.75 * share(i)),
-                |i, _| glow(colour, 0.9 * light * share(i) * share(i), dark),
+                |i, _| glow(colour, 0.9 * light * share(i) * share(i)),
                 true,
             );
-            spot(&mut mesh, head, 1.5 * width, glow(colour, light, dark));
+            spot(&mut mesh, head, 1.5 * width, glow(colour, light));
             if t < 0.6 {
-                spot(&mut mesh, head, 5.0 * width, glow(colour, 0.2 * light * haze, dark));
+                spot(&mut mesh, head, 5.0 * width, glow(colour, 0.2 * light));
             }
         }
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -1155,8 +1133,7 @@ impl Fire {
     fn lay_coals(&self, image: &mut ColorImage, colours: palette::VisualPalette, ground: Color32) {
         let w = self.width;
         let from = self.height * w - self.coals.len();
-        let dark = colours.is_dark();
-        let coal = ground.lerp_to_gamma(Color32::BLACK, if dark { 0.45 } else { 0.75 });
+        let coal = ground.lerp_to_gamma(Color32::BLACK, 0.45);
         for (i, (out, c)) in image.pixels[from..].iter_mut().zip(&self.coals).enumerate() {
             if c.cover <= 0.0 {
                 continue;
@@ -1167,7 +1144,6 @@ impl Fire {
             let seam = c.seam * (1.0 + 0.4 * self.beat.kick());
             let g = (heat * (1.5 * seam + 0.4 * c.glows)).min(1.0);
             let level = 0.12 + 0.7 * g;
-            let level = if dark { level } else { level.min(LIGHT_TOP) };
             let hot = colours.at(level, x as f32 / (w - 1).max(1) as f32);
             let colour = coal.lerp_to_gamma(hot, (1.8 * g).min(1.0));
             *out = out.lerp_to_gamma(colour, c.cover * self.bed);
@@ -1260,21 +1236,16 @@ fn coal_bed(rng: &mut Rng, w: usize, h: usize) -> Vec<Coal> {
 
 /// The flames' colour for each of `PLACES` places across and 256 heats:
 /// the colours' floor for the cooler half, their top for the hot core,
-/// then towards `bright` on a dark ground (on a light one the scheme's
-/// peak is a grey that looked dirty in the flames), fading into the
-/// ground where it is cool.
+/// then towards `bright`, fading into the ground where it is cool.
 fn colour_table(colours: palette::VisualPalette, ground: Color32, bright: Color32) -> Vec<Color32> {
-    let dark = colours.is_dark();
     let mut lut = Vec::with_capacity(PLACES * 256);
     for p in 0..PLACES {
         let place = p as f32 / (PLACES - 1) as f32;
         for i in 0..256 {
             let v = i as f32 / 255.0;
-            // On a light ground no higher than the yellow: the white-hot top,
-            // made readable there, is a grey.
-            let level = if dark { v.powf(0.65) } else { v.powf(0.65).min(LIGHT_TOP) };
+            let level = v.powf(0.65);
             let mut c = colours.at(level, place);
-            if dark && v > 0.7 {
+            if v > 0.7 {
                 c = c.lerp_to_gamma(bright, (v - 0.7) / 0.3 * 0.7);
             }
             // Fading into the ground over a narrow band of heat: crisp
@@ -1388,7 +1359,7 @@ fn bloom_image(
         let v = blocks[i];
         let place = (i % bw) as f32 * across;
         if v > 0.005 {
-            *out = glow(colours.at(0.5, place), BLOOM_LIGHT * v.sqrt(), true);
+            *out = glow(colours.at(0.5, place), BLOOM_LIGHT * v.sqrt());
         }
         // The smoke redder near the fire, greyer above it.
         let up = 1.0 - (i / bw) as f32 / bh as f32;
@@ -1396,7 +1367,6 @@ fn bloom_image(
         let lit = glow(
             colours.at(0.5, place).lerp_to_gamma(grey, 0.35 + 0.45 * up),
             SMOKE_LIGHT * smoke[i],
-            true,
         );
         let add = |a: u8, b: u8| a.saturating_add(b);
         *out = Color32::from_rgba_premultiplied(

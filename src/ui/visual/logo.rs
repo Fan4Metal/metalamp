@@ -156,7 +156,6 @@ impl Logo {
     fn draw(&mut self, painter: &Painter, rect: Rect, phase: Option<f32>) {
         let painter = &painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let layout = self.layout(painter, rect);
-        let dark = palette::current().dark;
         // The flare: up and down over the whole gleam.
         let flare = phase.map_or(0.0, |t| (std::f32::consts::PI * t).sin().powi(2));
         let side = layout.icon.height();
@@ -168,14 +167,14 @@ impl Logo {
         // grey.
         let mut mesh = Mesh::default();
         let reach = vec2((layout.width * 0.9).max(rect.height()), rect.height() * 0.66);
-        soft(&mut mesh, rect.center(), reach, palette::accent(), 0.11 * (1.0 - 0.75 * flare), dark);
+        soft(&mut mesh, rect.center(), reach, palette::accent(), 0.11 * (1.0 - 0.75 * flare));
         // And a soft light behind the gleam, going with it, of the colour
         // the prism throws there.
         if let Some(b) = &band {
             let light = (std::f32::consts::PI * sweep.along(b.x)).sin().max(0.0).sqrt() * b.fade;
             let at = pos2(b.x - 0.5 * side, rect.center().y);
-            let colour = prism(sweep.along(at.x), dark);
-            soft(&mut mesh, at, vec2(2.3 * side, rect.height() * 0.62), colour, 0.26 * light, dark);
+            let colour = prism(sweep.along(at.x));
+            soft(&mut mesh, at, vec2(2.3 * side, rect.height() * 0.62), colour, 0.26 * light);
         }
         painter.add(mesh);
 
@@ -206,12 +205,8 @@ impl Logo {
             (band, bolt, glyphs, self.mask(painter.ctx(), &icon))
         });
         // Behind them, a halo where the band passes: the shapes again,
-        // shifted round about, faint, so the white letters flare too. Not
-        // on a light ground: light does not show on it, and the dark
-        // letters only blur.
-        if let Some((band, bolt, glyphs, mask)) = &band
-            && dark
-        {
+        // shifted round about, faint, so the white letters flare too.
+        if let Some((band, bolt, glyphs, mask)) = &band {
             let mut bolt_halo = Mesh::with_texture(mask.id());
             let mut letters_halo = Mesh::default();
             // The further out, the more of them, else they show apart.
@@ -245,21 +240,20 @@ impl Logo {
 
             let t = phase.unwrap_or(0.0);
             let mut over = Mesh::default();
-            self.sparks(&mut over, &layout, &sweep, t, dark);
+            self.sparks(&mut over, &layout, &sweep, t);
             // A glint on the bolt as the light comes, and one on the last
             // letter as it goes.
             let last = glyphs.last().map_or(layout.icon.right_top(), |(place, _)| {
                 pos2(lerp(place.left(), place.right(), 0.80), lerp(place.top(), place.bottom(), 0.12))
             });
             let first = layout.icon.min + vec2(0.62, 0.07) * side;
-            let white = if dark { Color32::WHITE } else { palette::accent() };
             for (at, from, long, size, colour) in [
-                (first, 0.17, 0.17, 0.75, if dark { BOLT_LIGHT } else { BOLT_EDGE }),
-                (last, 0.62, 0.30, 1.0, white),
+                (first, 0.17, 0.17, 0.75, BOLT_LIGHT),
+                (last, 0.62, 0.30, 1.0, Color32::WHITE),
             ] {
                 let s = (t - from) / long;
                 if (0.0..1.0).contains(&s) {
-                    star(&mut over, at, side * size, (std::f32::consts::PI * s).sin().powi(2), colour, dark);
+                    star(&mut over, at, side * size, (std::f32::consts::PI * s).sin().powi(2), colour);
                 }
             }
             painter.add(over);
@@ -269,7 +263,7 @@ impl Logo {
     /// The sparks at `t` of the gleam: each struck off as the band passes
     /// its place, thrown up and on, falling and going out. All follows
     /// from `seed`, so nothing is kept between the frames.
-    fn sparks(&self, mesh: &mut Mesh, layout: &Layout, sweep: &Sweep, t: f32, dark: bool) {
+    fn sparks(&self, mesh: &mut Mesh, layout: &Layout, sweep: &Sweep, t: f32) {
         let side = layout.icon.height();
         let any = |i: usize, k: usize| {
             let x = (self.seed + i as f32 * 12.9898 + k as f32 * 78.233).sin() * 43_758.547;
@@ -293,10 +287,10 @@ impl Logo {
             let at = from + speed * gone + vec2(0.0, 0.42 * side * age * age);
             let left = 1.0 - age / life;
             let light = left * (0.7 + 0.3 * (age * (20.0 + 25.0 * any(i, 5))).sin());
-            let colour = prism(along, dark);
+            let colour = prism(along);
             let r = side * (0.012 + 0.014 * any(i, 6)) * (0.5 + 0.5 * left);
-            spot(mesh, at, 4.5 * r, glow(colour, 0.45 * light, dark));
-            let core = if dark { colour.lerp_to_gamma(Color32::WHITE, 0.6) } else { colour };
+            spot(mesh, at, 4.5 * r, glow(colour, 0.45 * light));
+            let core = colour.lerp_to_gamma(Color32::WHITE, 0.6);
             spot(mesh, at, 1.7 * r, core.gamma_multiply(light));
         }
     }
@@ -354,7 +348,6 @@ impl Sweep {
             fade: 1.0 - smoothstep((t - CROSS.1 + 0.06) / 0.30),
             white: letters_light(),
             cast: 1.0,
-            dark: palette::current().dark,
         }
     }
 
@@ -389,33 +382,24 @@ struct Band {
     fade: f32,
     white: Color32,
     cast: f32,
-    dark: bool,
 }
 
 /// The gleam over the bolt: a warm white, of the bolt's own gold in any
-/// theme; and the bolt's edge, a glint's colour on a light ground.
+/// theme.
 const BOLT_LIGHT: Color32 = Color32::from_rgb(255, 244, 214);
-const BOLT_EDGE: Color32 = Color32::from_rgb(230, 130, 20);
 
-/// The gleam over the letters: on a dark ground white with a cast of the
-/// accent; on a light one the accent a little lighter, as white over dark
-/// letters only fades them.
+/// The gleam over the letters: white with a cast of the accent.
 fn letters_light() -> Color32 {
     // How much of the accent is kept against white.
-    let share = if palette::current().dark { 0.1 } else { 0.75 };
+    const SHARE: f32 = 0.1;
     let [r, g, b, _] = palette::accent().to_array();
-    let mix = |c: u8| (255.0 + (f32::from(c) - 255.0) * share).round() as u8;
+    let mix = |c: u8| (255.0 + (f32::from(c) - 255.0) * SHARE).round() as u8;
     Color32::from_rgb(mix(r), mix(g), mix(b))
 }
 
 /// The prism's colours, rose to violet to azure (0 to 1).
-fn prism(t: f32, dark: bool) -> Color32 {
-    let [a, b, c] = if dark {
-        [0xff6aa8, 0xa87cff, 0x52d0ff]
-    } else {
-        [0xe03a86, 0x7a48e0, 0x1c8ad8]
-    }
-    .map(|c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+fn prism(t: f32) -> Color32 {
+    let [a, b, c] = [0xff6aa8, 0xa87cff, 0x52d0ff].map(|c: u32| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
     let t = t.clamp(0.0, 1.0) * 2.0;
     if t < 1.0 { a.lerp_to_gamma(b, t) } else { b.lerp_to_gamma(c, t - 1.0) }
 }
@@ -437,7 +421,7 @@ impl Band {
         // cool behind it.
         let hue = if d > 0.0 { 1.0 } else { 0.72 + 0.9 * d / TAIL };
         let white = (-(d / 0.75).powi(2)).exp();
-        (prism(hue, self.dark).lerp_to_gamma(self.white, white), strong * self.fade * lerp(self.cast, 1.0, white))
+        (prism(hue).lerp_to_gamma(self.white, white), strong * self.fade * lerp(self.cast, 1.0, white))
     }
 
     /// The light over `place` (textured as `uv`), at most `peak`: the
@@ -464,7 +448,8 @@ impl Band {
                     uv: pos2(u, v),
                     color: {
                         let (colour, strong) = self.at(pos2(x, y));
-                        glow(colour, strong * peak, added)
+                        let strong = strong * peak;
+                        if added { glow(colour, strong) } else { colour.gamma_multiply(strong) }
                     },
                 });
             }
@@ -479,7 +464,7 @@ impl Band {
 
 /// A soft round light at `centre`, falling off smoothly to nothing at
 /// `radii`.
-fn soft(mesh: &mut Mesh, centre: Pos2, radii: Vec2, colour: Color32, strong: f32, dark: bool) {
+fn soft(mesh: &mut Mesh, centre: Pos2, radii: Vec2, colour: Color32, strong: f32) {
     const RINGS: u32 = 10;
     const SIDES: u32 = 40;
     if strong <= 0.0 {
@@ -488,7 +473,7 @@ fn soft(mesh: &mut Mesh, centre: Pos2, radii: Vec2, colour: Color32, strong: f32
     let base = mesh.vertices.len() as u32;
     for r in 0..=RINGS {
         let out = r as f32 / RINGS as f32;
-        let light = glow(colour, strong * (std::f32::consts::FRAC_PI_2 * out).cos().powi(2), dark);
+        let light = glow(colour, strong * (std::f32::consts::FRAC_PI_2 * out).cos().powi(2));
         for i in 0..SIDES {
             let way = Vec2::angled(std::f32::consts::TAU * i as f32 / SIDES as f32);
             mesh.colored_vertex(centre + way * radii * out, light);
@@ -504,13 +489,13 @@ fn soft(mesh: &mut Mesh, centre: Pos2, radii: Vec2, colour: Color32, strong: f32
 }
 
 /// A star's glint at `at`: four rays and a glow, `light` (0 to 1) of it.
-fn star(mesh: &mut Mesh, at: Pos2, side: f32, light: f32, colour: Color32, dark: bool) {
+fn star(mesh: &mut Mesh, at: Pos2, side: f32, light: f32, colour: Color32) {
     let long = side * (0.12 + 0.30 * light);
     let thin = (side * 0.016).max(0.6);
-    ellipse(mesh, at, Vec2::splat(side * 0.22), glow(colour, 0.35 * light, dark));
-    ellipse(mesh, at, vec2(long, thin), glow(colour, light, dark));
-    ellipse(mesh, at, vec2(thin, long * 0.8), glow(colour, light, dark));
-    ellipse(mesh, at, Vec2::splat(side * 0.05), glow(colour, light, dark));
+    ellipse(mesh, at, Vec2::splat(side * 0.22), glow(colour, 0.35 * light));
+    ellipse(mesh, at, vec2(long, thin), glow(colour, light));
+    ellipse(mesh, at, vec2(thin, long * 0.8), glow(colour, light));
+    ellipse(mesh, at, Vec2::splat(side * 0.05), glow(colour, light));
 }
 
 impl Scene for Logo {

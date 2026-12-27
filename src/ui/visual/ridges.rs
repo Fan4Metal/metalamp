@@ -118,7 +118,6 @@ impl Ridges {
         let (height, room) = (rect.height() * RIDGE_HEIGHT, rect.height() * RIDGE_ROOM);
         let ground = palette::list_bg();
         let colours = palette::visual_for(Visual::Ridges);
-        let dark = colours.is_dark();
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let mut mesh = Mesh::default();
         self.paint_sky(&mut mesh, rect, rect.bottom() - 1.0 - room);
@@ -213,10 +212,10 @@ impl Ridges {
                     mesh.add_triangle(a + k, b + k + 1, b + k);
                 }
             }
-            if near > 0.5 && dark {
+            if near > 0.5 {
                 haze(&mut mesh, &crest, 5.0 * near, |j, _| {
                     let (c, lit) = lights[j];
-                    glow(c, (0.3 * heights[j] + 0.25 * wave) * lit, dark)
+                    glow(c, (0.3 * heights[j] + 0.25 * wave) * lit)
                 });
             }
             let half = 0.25 + 0.4 * near;
@@ -251,7 +250,6 @@ impl Ridges {
             return;
         };
         let colours = palette::visual_for(Visual::Ridges);
-        let dark = colours.is_dark();
         let up = (horizon - rect.top()) * 0.95;
         let at = |i: usize| {
             let u = i as f32 / PIECES as f32;
@@ -270,10 +268,10 @@ impl Ridges {
                     mesh,
                     [pos2(x0, y), pos2(x1, y), pos2(x1, above), pos2(x0, above)],
                     [
-                        glow(c0, l0 * share, dark),
-                        glow(c1, l1 * share, dark),
-                        glow(c1, l1 * next, dark),
-                        glow(c0, l0 * next, dark),
+                        glow(c0, l0 * share),
+                        glow(c1, l1 * share),
+                        glow(c1, l1 * next),
+                        glow(c0, l0 * next),
                     ],
                 );
                 (y, share) = (above, next);

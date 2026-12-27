@@ -108,14 +108,10 @@ pub fn level_at(levels: &[f32], place: f32) -> f32 {
 }
 
 /// A colour added to what is under it (premultiplied with no coverage):
-/// light on a dark ground. On a light one, laid over it as usual.
-pub fn glow(colour: egui::Color32, alpha: f32, dark: bool) -> egui::Color32 {
+/// light on the display's dark ground.
+pub fn glow(colour: egui::Color32, alpha: f32) -> egui::Color32 {
     let c = colour.gamma_multiply(alpha.clamp(0.0, 1.0));
-    if dark {
-        egui::Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), 0)
-    } else {
-        c
-    }
+    egui::Color32::from_rgba_premultiplied(c.r(), c.g(), c.b(), 0)
 }
 
 /// A line through `points`, `half(i)` of its width either side of point

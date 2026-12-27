@@ -2,11 +2,11 @@
 //! `COLUMN_S`, rolling left out of the live spectrum, a flame on the right.
 //! What stands out of the bands about it is bright (`heat`), so the notes
 //! are threads of light in the dark, and the start of a sound has a bright
-//! edge; the loud glow (dark themes), most of all fresh out of the seam
-//! and on a beat, whose columns are written brighter. Each column is taken
-//! at its own place in the tap, so a short sound between two frames
-//! survives; the history rolls with the frames heard, moved left by the
-//! share of the next column due, so it rolls smoothly.
+//! edge; the loud glow, most of all fresh out of the seam and on a beat,
+//! whose columns are written brighter. Each column is taken at its own
+//! place in the tap, so a short sound between two frames survives; the
+//! history rolls with the frames heard, moved left by the share of the next
+//! column due, so it rolls smoothly.
 
 use std::collections::VecDeque;
 
@@ -135,12 +135,6 @@ fn gram_colours(visual: palette::VisualPalette, ground: Color32, rows: usize) ->
             std::array::from_fn(|i| {
                 let heat = i as f32 / (SHADES - 1) as f32;
                 let up = (heat - GRAM_FLOOR) / (1.0 - GRAM_FLOOR);
-                // On a light ground the floor's dark colour is the loudest
-                // of all: there the quiet is a tint.
-                if !visual.is_dark() {
-                    let c = visual.at((0.25 + 0.75 * heat).min(1.0), place);
-                    return ground.lerp_to_gamma(c, (1.7 * heat * heat.sqrt()).min(1.0));
-                }
                 if up < 0.0 {
                     let floor = visual.at(0.0, place);
                     ground.lerp_to_gamma(floor, heat / GRAM_FLOOR)
@@ -176,7 +170,6 @@ impl Spectrogram {
         let edge = rect.right() - emitter;
         let cap = columns(rect.width() - emitter, GRAM_PITCH);
         let visual = palette::visual_for(Visual::Spectrogram);
-        let dark = visual.is_dark();
         let ground = palette::list_bg();
         let coloured = Some((visual, ground, rows));
         if self.coloured != coloured {
@@ -189,7 +182,7 @@ impl Spectrogram {
             // Also the width: resized while paused, it is drawn anew.
             let drawn = (self.count, visual, ground, cap);
             if self.drawn != Some(drawn) || self.texture.is_none() {
-                self.draw(&painter, &colours, ground, cap, dark);
+                self.draw(&painter, &colours, ground, cap);
                 self.drawn = Some(drawn);
             }
             // Moved left by the share of the next column due, so it rolls
@@ -220,7 +213,7 @@ impl Spectrogram {
             if let Some(t) = &self.texture {
                 picture(t, 0.0, Color32::WHITE, Color32::WHITE);
             }
-            if let Some(t) = self.glow.as_ref().filter(|_| dark) {
+            if let Some(t) = &self.glow {
                 picture(t, 0.0, Color32::from_gray(150), Color32::from_gray(150));
                 let fresh = Color32::WHITE.gamma_multiply(0.55 + 0.45 * self.kick);
                 picture(t, 1.0 - GLOW_FRESH, Color32::TRANSPARENT, fresh);
@@ -245,7 +238,7 @@ impl Spectrogram {
             }
             painter.add(Shape::mesh(mesh));
         }
-        self.paint_live(&painter, rect, edge, emitter, &colours, dark);
+        self.paint_live(&painter, rect, edge, emitter, &colours);
         self.colours = colours;
     }
 
@@ -258,7 +251,6 @@ impl Spectrogram {
         colours: &[Shades],
         ground: Color32,
         cap: usize,
-        dark: bool,
     ) {
         let rows = colours.len();
         let mut image = ColorImage::filled([cap, rows], ground);
@@ -271,7 +263,7 @@ impl Spectrogram {
                 let y = rows - 1 - band;
                 let c = shade(&colours[band], heat);
                 image.pixels[y * cap + x] = c;
-                if dark && heat > 0.3 {
+                if heat > 0.3 {
                     let strength = (heat - 0.3) / (GLOW_CELL * GLOW_CELL) as f32;
                     let cell = &mut light[(y / GLOW_CELL) * wide + x / GLOW_CELL];
                     for (l, c) in cell.iter_mut().zip([c.r(), c.g(), c.b()]) {
@@ -281,20 +273,18 @@ impl Spectrogram {
             }
         }
         show(&mut self.texture, painter, "spectrogram", image);
-        if dark {
-            for _ in 0..2 {
-                blur(&mut light, wide, high);
-            }
-            let pixels = light
-                .iter()
-                .map(|l| {
-                    let [r, g, b] = l.map(|l| (l * 1.5).min(255.0) as u8);
-                    // No coverage: added to what is under it.
-                    Color32::from_rgba_premultiplied(r, g, b, 0)
-                })
-                .collect();
-            show(&mut self.glow, painter, "spectrogram glow", ColorImage::new([wide, high], pixels));
+        for _ in 0..2 {
+            blur(&mut light, wide, high);
         }
+        let pixels = light
+            .iter()
+            .map(|l| {
+                let [r, g, b] = l.map(|l| (l * 1.5).min(255.0) as u8);
+                // No coverage: added to what is under it.
+                Color32::from_rgba_premultiplied(r, g, b, 0)
+            })
+            .collect();
+        show(&mut self.glow, painter, "spectrogram glow", ColorImage::new([wide, high], pixels));
     }
 
     /// The live spectrum: a flame from the seam to the right, a bright
@@ -307,7 +297,6 @@ impl Spectrogram {
         edge: f32,
         emitter: f32,
         colours: &[Shades],
-        dark: bool,
     ) {
         let rows = colours.len();
         let kick = self.kick;
@@ -340,21 +329,19 @@ impl Spectrogram {
                     colour(b, 0.05).gamma_multiply(0.45 * on(b)),
                 ],
             );
-            if dark {
-                // Its light on the dark beyond the tips.
-                let reach = vec2(9.0 + 8.0 * kick, 0.0);
-                let light = 0.4 + 0.3 * kick;
-                quad(
-                    &mut mesh,
-                    [pa, pa + reach, pb + reach, pb],
-                    [
-                        glow(ca, light * live[a], true),
-                        Color32::TRANSPARENT,
-                        Color32::TRANSPARENT,
-                        glow(cb, light * live[b], true),
-                    ],
-                );
-            }
+            // Its light on the dark beyond the tips.
+            let reach = vec2(9.0 + 8.0 * kick, 0.0);
+            let light = 0.4 + 0.3 * kick;
+            quad(
+                &mut mesh,
+                [pa, pa + reach, pb + reach, pb],
+                [
+                    glow(ca, light * live[a]),
+                    Color32::TRANSPARENT,
+                    Color32::TRANSPARENT,
+                    glow(cb, light * live[b]),
+                ],
+            );
         }
         ribbon(
             &mut mesh,
@@ -381,7 +368,7 @@ impl Spectrogram {
             |i| 2.0 + 4.0 * live[bands[i]] * (1.0 + kick),
             |i, _| {
                 let b = bands[i];
-                glow(colour(b, 0.3), 0.1 + 0.45 * live[b] + 0.2 * kick, dark)
+                glow(colour(b, 0.3), 0.1 + 0.45 * live[b] + 0.2 * kick)
             },
             true,
         );

@@ -741,9 +741,7 @@ fn pixels_for(size: Vec2) -> [usize; 2] {
 }
 
 /// The palette's colours at the tones and places, worked out once a
-/// picture: the paint's, and the veins' (the peaks'). On a light theme the
-/// paints are pastels up to white, the veins white: the palette's own,
-/// darkened to be read on white, made a muddy bath.
+/// picture: the paint's, and the veins' (the peaks').
 struct Shades {
     paint: Vec<[f32; 3]>,
     veins: Vec<[f32; 3]>,
@@ -756,20 +754,13 @@ impl Shades {
     fn new(colours: palette::VisualPalette) -> Shades {
         let rgb = |c: Color32| [c.r() as f32, c.g() as f32, c.b() as f32];
         let place = |j: usize| j as f32 / (PLACES - 1) as f32;
-        let dark = colours.is_dark();
-        let paint = |tone: f32, place: f32| {
-            if dark {
-                return rgb(colours.at(tone, place));
-            }
-            let white = 0.12 + 0.8 * tone;
-            rgb(colours.at(0.3 + 0.35 * tone, place)).map(|c| c + (255.0 - c) * white)
-        };
+        let paint = |tone: f32, place: f32| rgb(colours.at(tone, place));
         Shades {
             paint: (0..TONES * PLACES)
                 .map(|k| paint((k / PLACES) as f32 / (TONES - 1) as f32, place(k % PLACES)))
                 .collect(),
             veins: (0..PLACES)
-                .map(|j| if dark { rgb(colours.peak(place(j))) } else { [255.0; 3] })
+                .map(|j| rgb(colours.peak(place(j))))
                 .collect(),
         }
     }

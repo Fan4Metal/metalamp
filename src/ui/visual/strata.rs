@@ -219,7 +219,6 @@ impl Strata {
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let ground = palette::list_bg();
         let colours = palette::visual_for(Visual::Strata);
-        let dark = colours.is_dark();
         let (width, left) = (rect.width(), rect.left());
         let bottom = rect.bottom() - 1.0 - (rect.height() * FOOT.0).min(FOOT.1);
         let full = SPACING * (bands - 1) as f32;
@@ -287,14 +286,12 @@ impl Strata {
                     lights[j].1 * (0.12 + 0.42 * sheen),
                 )
             });
-            if dark {
-                // Blurred anyway: every other point does.
-                let sparse: Vec<Pos2> = points.iter().copied().step_by(2).collect();
-                haze(&mut mesh, &sparse, 5.0, |i, _| {
-                    let (c, lit, struck) = lights[2 * i];
-                    glow(c, lit * (0.22 * lit + 0.3 * struck), true)
-                });
-            }
+            // Blurred anyway: every other point does.
+            let sparse: Vec<Pos2> = points.iter().copied().step_by(2).collect();
+            haze(&mut mesh, &sparse, 5.0, |i, _| {
+                let (c, lit, struck) = lights[2 * i];
+                glow(c, lit * (0.22 * lit + 0.3 * struck))
+            });
             ribbon(
                 &mut mesh,
                 &points,
@@ -311,7 +308,7 @@ impl Strata {
             (0.2, vec2(5.0 + 9.0 * kick, half * 1.15), 0.5 + 0.5 * kick),
         ] {
             let c = colours.at(1.0, depth).lerp_to_gamma(colours.peak(depth), 0.5 * kick);
-            ellipse(&mut mesh, nut, reach, glow(c, light, dark));
+            ellipse(&mut mesh, nut, reach, glow(c, light));
         }
         painter.add(Shape::mesh(mesh));
     }

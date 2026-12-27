@@ -17,11 +17,11 @@
 //! (`drag`), so a shell opens fast and hangs, and fall; a burst seen from
 //! the ground is a sphere's, so they crowd at its rim, the far ones
 //! fainter. Drawn as soft round lights with tapering trails, white-hot at
-//! first on a dark theme, the light added to the ground. A burst leaves
-//! smoke (`Puff`) that drifts and is seen by the light of the next ones;
-//! along the bottom stands a town (`town`), dark, its roofs lit by them.
-//! Paused, they stand; stopped, the rockets up burst, the last stars go
-//! out and the smoke thins away.
+//! first, the light added to the ground. A burst leaves smoke (`Puff`)
+//! that drifts and is seen by the light of the next ones; along the bottom
+//! stands a town (`town`), dark, its roofs lit by them. Paused, they
+//! stand; stopped, the rockets up burst, the last stars go out and the
+//! smoke thins away.
 
 use std::f32::consts::TAU;
 
@@ -82,7 +82,7 @@ const MOST: usize = 2200;
 /// the most of a frame taken (after a stall the scene does not jump).
 const STEP_S: f32 = 1.0 / 60.0;
 const MOST_DT: f32 = 0.25;
-/// A star is white-hot for this long on a dark theme.
+/// A star is white-hot for this long.
 const HOT_S: f32 = 0.12;
 /// A glittering star is lit or not this many times a second.
 const TWINKLE_HZ: f32 = 24.0;
@@ -117,7 +117,7 @@ const TRAIL: usize = 10;
 /// `STREAK_S`, at most `STREAK_MOST` points.
 const STREAK_S: f32 = 0.06;
 const STREAK_MOST: f32 = 50.0;
-/// A willow's and a rocket's embers on a dark theme, whatever the colours.
+/// A willow's and a rocket's embers, whatever the colours.
 const GOLD: Color32 = Color32::from_rgb(255, 190, 100);
 /// The widths are for a display this high (the full bar's), thinner in a
 /// lower one.
@@ -930,16 +930,13 @@ impl Fireworks {
     pub fn paint(&self, painter: &Painter, rect: Rect) {
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let colours = palette::visual_for(Visual::Fireworks);
-        let dark = colours.is_dark();
         let hot = Color32::from_rgb(255, 248, 232);
-        // Glows lie over a light ground rather than adding to it: softer.
-        let haze = if dark { 1.0 } else { 0.5 };
         let thin = NEAR * (rect.height() / REFERENCE_HEIGHT).clamp(0.6, 1.3);
         let offset = rect.min.to_vec2();
         let mut mesh = Mesh::default();
         if self.sky > 0.0 {
             let c = colours.at(0.6, self.sky_place);
-            mesh.add_colored_rect(rect, glow(c, 0.09 * self.sky * self.sky * haze, dark));
+            mesh.add_colored_rect(rect, glow(c, 0.09 * self.sky * self.sky));
         }
         // How far the bursts light a place: their colour's place and light.
         let h = rect.height();
@@ -958,26 +955,26 @@ impl Fireworks {
             let t = p.age / p.life;
             let (place, lit) = glare(p.at, 0.7);
             let c = colours.at(0.8, place).lerp_to_gamma(Color32::from_gray(150), 0.55);
-            let a = (0.035 + 0.16 * lit) * (1.0 - t) * (p.age / 0.15).min(1.0) * haze;
+            let a = (0.035 + 0.16 * lit) * (1.0 - t) * (p.age / 0.15).min(1.0);
             let r = p.radius * (1.0 + 0.7 * t);
-            ellipse(&mut mesh, p.at + offset, vec2(1.25 * r, r), glow(c, a, dark));
+            ellipse(&mut mesh, p.at + offset, vec2(1.25 * r, r), glow(c, a));
         }
         for f in &self.flashes {
             let at = f.at + offset;
             let c = colours.at(0.8, f.place);
             let flash = (1.0 - f.age / FLASH_S).max(0.0);
-            let lit = if dark { hot.lerp_to_gamma(c, 0.6) } else { c };
+            let lit = hot.lerp_to_gamma(c, 0.6);
             if flash > 0.0 {
-                let a = 0.3 * f.strength * flash * flash * haze;
-                ellipse(&mut mesh, at, Vec2::splat(f.radius * 1.4), glow(c, a, dark));
+                let a = 0.3 * f.strength * flash * flash;
+                ellipse(&mut mesh, at, Vec2::splat(f.radius * 1.4), glow(c, a));
                 // The charge itself: a small hot point, gone at once.
                 let r = f.radius * (0.12 + 0.25 * (1.0 - flash));
                 let a = 0.9 * flash * flash * flash;
-                ellipse(&mut mesh, at, Vec2::splat(r), glow(lit, a, dark));
+                ellipse(&mut mesh, at, Vec2::splat(r), glow(lit, a));
                 if f.from_ground {
                     let ground = pos2(at.x, rect.bottom());
                     let a = 0.7 * flash;
-                    tail(&mut mesh, &[at, ground], 2.2 * thin, |_| glow(lit, a, dark));
+                    tail(&mut mesh, &[at, ground], 2.2 * thin, |_| glow(lit, a));
                 }
             }
         }
@@ -986,14 +983,13 @@ impl Fireworks {
             let light = 1.0 - r.over / WAIT_S;
             let head = r.at + offset;
             let end = head - r.speed * 0.09;
-            let c = if dark { GOLD } else { colours.peak(r.place) };
-            tail(&mut mesh, &[head, end], 2.4 * thin, |_| glow(c, 0.7 * light, dark));
-            spot(&mut mesh, head, 4.0 * thin, glow(c, 0.3 * light * haze, dark));
+            tail(&mut mesh, &[head, end], 2.4 * thin, |_| glow(GOLD, 0.7 * light));
+            spot(&mut mesh, head, 4.0 * thin, glow(GOLD, 0.3 * light));
             spot(
                 &mut mesh,
                 head,
                 1.5 * thin,
-                glow(if dark { hot } else { c }, light, dark),
+                glow(hot, light),
             );
         }
         let mut points = Vec::with_capacity(TRAIL + 1);
@@ -1003,11 +999,9 @@ impl Fireworks {
             // All in one place at first, they were a white ball.
             light *= (0.08 + s.age / 0.2).min(1.0);
             let place = s.place + (s.to - s.place) * ((t - 0.4) / 0.15).clamp(0.0, 1.0);
-            let mut colour = if s.gold && dark {
+            let mut colour = if s.gold {
                 // Burning charcoal's gold, tinged with the colour.
                 colours.at(0.9, place).lerp_to_gamma(GOLD, 0.6)
-            } else if s.gold {
-                colours.at(0.9, place)
             } else {
                 colours.at(1.0 - 0.3 * t, place)
             };
@@ -1018,9 +1012,6 @@ impl Fireworks {
             }
             if glitters && !lit(s.seed, s.age) {
                 light *= 0.12;
-            }
-            if !dark {
-                colour = colour.lerp_to_gamma(colours.peak(place), 0.25);
             }
             if light <= 0.003 {
                 continue;
@@ -1037,22 +1028,18 @@ impl Fireworks {
             }
             let width = s.width * thin;
             // White-hot at the head for a moment, the colour behind it.
-            let heat = if dark { (1.0 - s.age / HOT_S).max(0.0) } else { 0.0 };
+            let heat = (1.0 - s.age / HOT_S).max(0.0);
             let first = colour.lerp_to_gamma(hot, 0.35 * heat);
             tail(&mut mesh, &points, width * 1.5, |i| {
-                glow(if i == 0 { first } else { colour }, 0.75 * light, dark)
+                glow(if i == 0 { first } else { colour }, 0.75 * light)
             });
             if s.look == Look::Ember {
-                spot(&mut mesh, head, width, glow(colour, light, dark));
+                spot(&mut mesh, head, width, glow(colour, light));
                 continue;
             }
-            spot(&mut mesh, head, width * 3.2, glow(colour, 0.28 * light * haze, dark));
-            let core = if dark {
-                colour.lerp_to_gamma(Color32::WHITE, 0.45 + 0.4 * heat)
-            } else {
-                colour
-            };
-            spot(&mut mesh, head, width * 1.15, glow(core, light.min(1.0), dark));
+            spot(&mut mesh, head, width * 3.2, glow(colour, 0.28 * light));
+            let core = colour.lerp_to_gamma(Color32::WHITE, 0.45 + 0.4 * heat);
+            spot(&mut mesh, head, width * 1.15, glow(core, light.min(1.0)));
         }
         self.paint_town(&mut mesh, rect, colours, glare);
         painter.add(mesh);
@@ -1067,14 +1054,8 @@ impl Fireworks {
         colours: palette::VisualPalette,
         glare: impl Fn(Pos2, f32) -> (f32, f32),
     ) {
-        let dark = colours.is_dark();
         let ground = palette::list_bg();
-        let wall = if dark {
-            ground.lerp_to_gamma(Color32::BLACK, 0.55)
-        } else {
-            ground.lerp_to_gamma(Color32::BLACK, 0.22)
-        };
-        let warm = if dark { GOLD } else { Color32::WHITE };
+        let wall = ground.lerp_to_gamma(Color32::BLACK, 0.55);
         if !self.town.is_empty() {
             // What stands between the houses, or the sky showed in slits.
             let low = 0.75 * ROOFS[0] * rect.height();
@@ -1105,12 +1086,12 @@ impl Fireworks {
                 quad(mesh, [up - side, up + side, ridge + side, ridge - side], [upper; 4]);
             }
             // The roof's edge.
-            let edge = glow(lit, 0.75 * light, dark);
+            let edge = glow(lit, 0.75 * light);
             let line = [corners[0], ridge, corners[1]];
             ribbon(mesh, &line, |_| 0.9, |_, _| edge, true);
             for &(across, up) in &house.windows {
                 let at = pos2(l + across, rect.bottom() - up);
-                let c = glow(warm, if dark { 0.5 } else { 0.8 }, dark);
+                let c = glow(GOLD, 0.5);
                 let corners = [at, at + vec2(1.2, 0.0), at + vec2(1.2, 1.6), at + vec2(0.0, 1.6)];
                 quad(mesh, corners, [c; 4]);
             }

@@ -352,7 +352,6 @@ impl Ribbons {
         }
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let colours = palette::visual_for(Visual::Ribbons);
-        let dark = colours.is_dark();
         let h = rect.height();
         let step = (h * 0.026).clamp(1.4, 3.0);
         let along = ((rect.width() / h + 2.0 * BEYOND) * h / step).ceil() as usize;
@@ -384,13 +383,11 @@ impl Ribbons {
                 pos2(rect.left() + (at[0] + at[2] * LEAN) * h, rect.center().y - (at[1] * near - at[2] * RAISE) * h)
             };
             let line: Vec<Pos2> = points.iter().map(|(p, ..)| shown(p.at)).collect();
-            if dark {
-                let light = satin.peak.lerp_to_gamma(colours.at(1.0, place), 0.8);
-                let axis: Vec<Pos2> = points.iter().map(|(p, ..)| shown([p.at[0], self.rise(r, p.at[0]), 0.0])).collect();
-                haze(&mut behind, &axis, 0.42 * h, |i, _| {
-                    glow(light, (0.03 + 0.13 * points[i].1) * self.presence, true)
-                });
-            }
+            let light = satin.peak.lerp_to_gamma(colours.at(1.0, place), 0.8);
+            let axis: Vec<Pos2> = points.iter().map(|(p, ..)| shown([p.at[0], self.rise(r, p.at[0]), 0.0])).collect();
+            haze(&mut behind, &axis, 0.42 * h, |i, _| {
+                glow(light, (0.03 + 0.13 * points[i].1) * self.presence)
+            });
             let first = mesh.vertices.len() as u32;
             for (i, (point, fold, bright)) in points.iter().enumerate() {
                 let (before, after) = (&points[i.saturating_sub(1)].0, &points[(i + 1).min(along)].0);
@@ -435,7 +432,7 @@ impl Ribbons {
                 }
             }
             let first = mesh.vertices.len() as u32;
-            let shade = Color32::BLACK.gamma_multiply(if dark { 0.5 } else { 0.16 } * self.presence);
+            let shade = Color32::BLACK.gamma_multiply(0.5 * self.presence);
             // Edge on a ribbon throws next to none.
             let shade = |face: f32| shade.gamma_multiply(smoothstep(face.abs() * 1.8));
             let mut before = Vec2::ZERO;
@@ -481,8 +478,8 @@ impl Ribbons {
             let light = (left * 1.6).min(1.0) * turn * self.presence;
             let size = spark.size * (h / 118.0).clamp(0.6, 1.4);
             let colour = colours.at(1.0, spark.place);
-            spot(&mut sparks, at, 4.5 * size, glow(colour, 0.45 * light, dark));
-            spot(&mut sparks, at, 1.5 * size, glow(if dark { colours.peak(spark.place) } else { colour }, light, dark));
+            spot(&mut sparks, at, 4.5 * size, glow(colour, 0.45 * light));
+            spot(&mut sparks, at, 1.5 * size, glow(colours.peak(spark.place), light));
         }
         painter.add(sparks);
     }
@@ -517,7 +514,7 @@ impl Satin {
         Satin {
             face: row(place, 1.0),
             back: row(back, 0.62),
-            sheen: if colours.is_dark() { rgb(peak) } else { [255.0; 3] },
+            sheen: rgb(peak),
             other: rgb(colours.at(1.0, back)),
             peak,
         }

@@ -403,7 +403,7 @@ impl Cloth {
                     }
                     let at = pos2(x, y);
                     let place = ((x - rect.center().x) / (0.5 * w)).abs();
-                    let c = glow(silk.colours.peak(place), light, silk.dark);
+                    let c = glow(silk.colours.peak(place), light);
                     spot(&mut mesh, at, q.size * s * (0.7 + 0.8 * light), c);
                 }
             }
@@ -435,7 +435,6 @@ impl Cloth {
 /// The silk's light and colours at a frame.
 struct Silk {
     colours: palette::VisualPalette,
-    dark: bool,
     ground: Color32,
     /// The colour of each column, that of the second lamp on it, its sheen's,
     /// and the light of the spectrum there.
@@ -461,12 +460,11 @@ impl Silk {
         let between = |l: [f32; 3]| unit([l[0] + eye[0], l[1] + eye[1], l[2] + eye[2]]);
         Silk {
             colours,
-            dark: colours.is_dark(),
             ground: palette::list_bg(),
             dyes: (0..=columns)
                 .map(|c| {
                     let p = place(c);
-                    let sheen = if colours.is_dark() { colours.peak(p) } else { Color32::WHITE };
+                    let sheen = colours.peak(p);
                     [colours.at(1.0, p), colours.at(1.0, (p + 0.4).min(1.0)), sheen]
                 })
                 .collect(),
@@ -483,13 +481,9 @@ impl Silk {
     }
 
     /// The cloth dyed `dye` in the light `light`, as it comes or goes: from
-    /// the dark up on a dark ground, in shadows of the dye on a light one.
+    /// the dark up.
     fn cloth(&self, dye: Color32, light: f32) -> Color32 {
-        let c = if self.dark {
-            Color32::BLACK.lerp_to_gamma(dye, light.min(1.0))
-        } else {
-            dye.lerp_to_gamma(Color32::WHITE, (0.12 + 0.95 * light).min(1.0))
-        };
+        let c = Color32::BLACK.lerp_to_gamma(dye, light.min(1.0));
         self.ground.lerp_to_gamma(c, self.lit)
     }
 

@@ -193,12 +193,11 @@ impl Strings {
         let mut mesh = Mesh::default();
         g.body(&mut mesh, colours, self.beat.kick());
         g.neck(&mut mesh, colours);
-        let dark = colours.is_dark();
         // The fingers' light on the wood.
         for (s, r) in self.ringing.iter().enumerate().filter(|(_, r)| r.level > 0.0) {
             let colour = colours.at(1.0, s as f32 / 5.0);
             let radii = vec2(g.spacing * 2.6, g.spacing * 1.7);
-            ellipse(&mut mesh, g.finger(s, r.fret), radii, glow(colour, 0.4 * r.level, dark));
+            ellipse(&mut mesh, g.finger(s, r.fret), radii, glow(colour, 0.4 * r.level));
         }
         for (s, r) in self.ringing.iter().enumerate() {
             g.string(&mut mesh, colours, s, r);
@@ -211,8 +210,8 @@ impl Strings {
             let flash = (1.0 - r.since / FLASH_S).max(0.0);
             let at = g.finger(s, r.fret);
             let light = r.level.sqrt();
-            ellipse(&mut mesh, at, Vec2::splat(radius * (2.0 + flash)), glow(colour, 0.55 * light, dark));
-            let lit = if dark { 0.3 + 0.6 * flash } else { 0.25 * (1.0 - flash) };
+            ellipse(&mut mesh, at, Vec2::splat(radius * (2.0 + flash)), glow(colour, 0.55 * light));
+            let lit = 0.3 + 0.6 * flash;
             let ink = colour.lerp_to_gamma(peak, lit).gamma_multiply(0.25 + 0.75 * light);
             blob(&mut mesh, at, Vec2::splat(radius), 0.0, ink);
             if flash > 0.0 {
@@ -220,13 +219,13 @@ impl Strings {
                 let x = g.bridge - (g.bridge - g.frets[usize::from(r.fret)]) * PLUCK;
                 let at = pos2(x, g.y(s, x));
                 let wide = g.spacing * (0.5 + 1.2 * (1.0 - flash));
-                ellipse(&mut mesh, at, Vec2::splat(g.spacing * 0.9), glow(peak, 0.8 * flash * flash, dark));
-                ring(&mut mesh, at, wide, 1.3, glow(colour, 0.7 * flash, dark));
+                ellipse(&mut mesh, at, Vec2::splat(g.spacing * 0.9), glow(peak, 0.8 * flash * flash));
+                ring(&mut mesh, at, wide, 1.3, glow(colour, 0.7 * flash));
             }
         }
         painter.add(mesh);
         if radius >= 5.5 {
-            let ink = if dark { Color32::from_black_alpha(230) } else { Color32::WHITE };
+            let ink = Color32::from_black_alpha(230);
             for (s, r) in self.ringing.iter().enumerate().filter(|(_, r)| r.level > 0.0) {
                 painter.text(
                     g.finger(s, r.fret),
@@ -301,7 +300,6 @@ impl Guitar {
     /// The body: lacquered wood, its grain, the sound hole and its
     /// rosette, lit from inside by a beat of `kick`.
     fn body(&self, mesh: &mut Mesh, colours: VisualPalette, kick: f32) {
-        let dark = colours.is_dark();
         let rect = self.rect;
         let ground = palette::list_bg();
         let left = self.neck_end() - 14.0 * self.scale;
@@ -363,10 +361,10 @@ impl Guitar {
             let c = if i % 2 == 0 { mixed(trim, bright, 0.35 + 0.65 * kick) } else { mixed(wood, Color32::BLACK, 0.35) };
             blob(mesh, at + way * radius * 1.09, Vec2::splat(1.15 * self.scale), 0.0, c);
         }
-        blob(mesh, at, Vec2::splat(radius), 0.0, mixed(ground, Color32::BLACK, if dark { 0.55 } else { 0.75 }));
+        blob(mesh, at, Vec2::splat(radius), 0.0, mixed(ground, Color32::BLACK, 0.55));
         if kick > 0.0 {
-            ellipse(mesh, at, Vec2::splat(radius * 1.02), glow(bright, 0.55 * kick, dark));
-            ellipse(mesh, at, Vec2::splat(radius * 2.0), glow(bright, 0.16 * kick, dark));
+            ellipse(mesh, at, Vec2::splat(radius * 1.02), glow(bright, 0.55 * kick));
+            ellipse(mesh, at, Vec2::splat(radius * 2.0), glow(bright, 0.16 * kick));
         }
     }
 
@@ -375,20 +373,15 @@ impl Guitar {
         let end = self.neck_end();
         let left = self.rect.left();
         let ground = palette::list_bg();
-        // Rosewood on a dark ground, maple with dark dots on a light one.
-        let dark = colours.is_dark();
-        let wood = if dark { mixed(colours.at(0.0, 0.0), Color32::BLACK, 0.25) } else { colours.at(0.5, 0.25) };
-        let (edge, middle) = if dark {
-            (mixed(ground, wood, 0.45), mixed(ground, wood, 0.8))
-        } else {
-            (mixed(ground, wood, 0.62), mixed(ground, wood, 0.42))
-        };
+        // Rosewood.
+        let wood = mixed(colours.at(0.0, 0.0), Color32::BLACK, 0.25);
+        let (edge, middle) = (mixed(ground, wood, 0.45), mixed(ground, wood, 0.8));
         let cy = self.rect.center().y;
         for side in [-1.0, 1.0] {
             let (a, b) = (pos2(left, self.edge(self.nut, side)), pos2(end, self.edge(end, side)));
             quad(mesh, [a, b, pos2(end, cy), pos2(left, cy)], [edge, edge, middle, middle]);
         }
-        let grain = mixed(wood, Color32::BLACK, 0.7).gamma_multiply(if dark { 0.35 } else { 0.12 });
+        let grain = mixed(wood, Color32::BLACK, 0.7).gamma_multiply(0.35);
         for i in 0..11 {
             let t = (i as f32 + 0.5) / 11.0 * 2.0 - 1.0;
             let points: Vec<Pos2> = (0..=20)
@@ -406,7 +399,7 @@ impl Guitar {
             let line = [pos2(left, self.edge(self.nut, side)), pos2(end, self.edge(end, side))];
             ribbon(mesh, &line, |_| 0.5 * self.scale, |_, _| trim, false);
         }
-        let pearl = if dark { mixed(palette::text_weak(), colours.peak(1.0), 0.6) } else { Color32::from_gray(70) };
+        let pearl = mixed(palette::text_weak(), colours.peak(1.0), 0.6);
         let dot = (self.spacing * 0.24).max(1.2);
         for f in INLAYS.iter().map(|&f| usize::from(f)).filter(|&f| f < self.frets.len()) {
             let x = (self.frets[f - 1] + self.frets[f]) / 2.0;
@@ -465,7 +458,6 @@ impl Guitar {
 
     /// String `s`, standing up to its fret and swinging from there.
     fn string(&self, mesh: &mut Mesh, colours: VisualPalette, s: usize, r: &Ringing) {
-        let dark = colours.is_dark();
         let place = s as f32 / 5.0;
         let width = WIDTHS[s] * self.scale.max(0.6) / 2.0;
         let metal = mixed(palette::text_weak(), colours.at(0.9, place), 0.45);
@@ -517,12 +509,12 @@ impl Guitar {
             mesh,
             &middle,
             |i| width + swing * 1.5 * (PI * i as f32 / 24.0).sin(),
-            |_, _| glow(colour, 0.44 * r.level.sqrt(), dark),
+            |_, _| glow(colour, 0.44 * r.level.sqrt()),
             true,
         );
         shadow(mesh, &line);
         let light = r.level.sqrt();
-        ribbon(mesh, &line, |_| width * 2.0 + 2.6 * self.scale, |_, _| glow(colour, 0.5 * light, dark), true);
+        ribbon(mesh, &line, |_| width * 2.0 + 2.6 * self.scale, |_, _| glow(colour, 0.5 * light), true);
         let core = mixed(metal, mixed(colour, peak, 0.35), light);
         ribbon(mesh, &line, |_| width.max(0.5), |i, _| stripe(core, i), false);
     }

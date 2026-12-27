@@ -9,10 +9,9 @@
 //! Quiet music never jumps. Each star's band, and each stretch of the
 //! tunnel's wall's, is its way out from the middle (the bass at the
 //! bottom, the treble at the top), its light and colour that band's
-//! level. The point ahead sways slowly, as a ship steering. On a dark
-//! theme the streaks are white-hot at their heads and their light adds
-//! up. Paused, all stands; stopped, the flight slows and the stars fade
-//! away.
+//! level. The point ahead sways slowly, as a ship steering. The streaks
+//! are white-hot at their heads and their light adds up. Paused, all
+//! stands; stopped, the flight slows and the stars fade away.
 
 use std::f32::consts::{PI, TAU};
 
@@ -406,9 +405,6 @@ impl Hyperspace {
         }
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let colours = palette::visual_for(Visual::Hyperspace);
-        let dark = colours.is_dark();
-        // Glows lie over a light ground rather than adding to it: softer.
-        let haze = if dark { 1.0 } else { 0.5 };
         let half = rect.size() * 0.5;
         let h = rect.height();
         let t = self.time;
@@ -430,14 +426,14 @@ impl Hyperspace {
         for c in &self.clouds {
             let near = 1.0 - c.z / FAR;
             let fade = smoothstep(near / 0.3) * smoothstep((c.z - 0.35) / 0.5);
-            let light = clear * fade * haze * (0.1 + 0.13 * level_at(&self.levels, c.place));
+            let light = clear * fade * (0.1 + 0.13 * level_at(&self.levels, c.place));
             let p = centre + c.at * half * (1.0 / c.z);
             let size = c.size * h * (0.45 + 0.5 / c.z);
             // Three lights a little apart, a shade between them.
             for (k, (dx, dy, r)) in [(0.0, 0.0, 1.0), (0.7, -0.25, 0.7), (-0.6, 0.3, 0.6)].iter().enumerate() {
                 let colour = colours.at(0.85, (c.place + 0.14 * k as f32).min(1.0));
                 let at = p + vec2(*dx, *dy) * size;
-                ellipse(&mut mesh, at, vec2(1.7, 0.8) * size * *r, glow(colour, light, dark));
+                ellipse(&mut mesh, at, vec2(1.7, 0.8) * size * *r, glow(colour, light));
             }
         }
         if tunnel > 0.0 {
@@ -445,23 +441,23 @@ impl Hyperspace {
         }
         if self.burst > 0.0 {
             // The jump's flash, over at once.
-            let a = 0.55 * self.burst.powi(4) * presence * haze;
-            mesh.add_colored_rect(rect, glow(colours.peak(0.4), a, dark));
+            let a = 0.55 * self.burst.powi(4) * presence;
+            mesh.add_colored_rect(rect, glow(colours.peak(0.4), a));
         }
         // The light ahead: soft lights one in another, so it has no edge,
         // swelling with the bass, the surge and before a jump.
         let swell = 0.55 + 0.3 * bass + 0.4 * self.surge + 0.9 * charge * charge + self.burst;
-        let bright = (0.3 + 0.3 * bass + 0.4 * self.surge + 0.6 * charge + 0.4 * tunnel) * presence * haze;
+        let bright = (0.3 + 0.3 * bass + 0.4 * self.surge + 0.6 * charge + 0.4 * tunnel) * presence;
         for (size, share, white) in [(1.5, 0.12, 0.0), (0.85, 0.2, 0.0), (0.42, 0.35, 0.25), (0.17, 0.8, 0.8)] {
             let colour = colours.at(1.0, 0.4).lerp_to_gamma(colours.peak(0.4), white);
             let radii = vec2(1.7, 0.75) * size * h * swell;
-            ellipse(&mut mesh, centre, radii, glow(colour, share * bright, dark));
+            ellipse(&mut mesh, centre, radii, glow(colour, share * bright));
         }
         // And its flare across the display.
-        let flare = (0.35 * self.surge * self.surge + 0.6 * charge * charge + self.burst) * presence * haze;
+        let flare = (0.35 * self.surge * self.surge + 0.6 * charge * charge + self.burst) * presence;
         if flare > 0.01 {
             let colour = colours.at(1.0, 0.3).lerp_to_gamma(colours.peak(0.4), 0.4);
-            ellipse(&mut mesh, centre, vec2(half.x * (0.5 + 0.7 * flare.min(1.0)), 0.035 * h), glow(colour, 0.8 * flare, dark));
+            ellipse(&mut mesh, centre, vec2(half.x * (0.5 + 0.7 * flare.min(1.0)), 0.035 * h), glow(colour, 0.8 * flare));
         }
         let tail = self.tail();
         let at = |u: f32, v: f32, z: f32| centre + vec2(u * half.x, v * half.y) / z;
@@ -484,11 +480,7 @@ impl Hyperspace {
             let colour = colours.at(0.45 + 0.55 * level, s.place);
             // The tail falls behind in colour, towards the bass's.
             let behind = colours.at(0.7, (s.place - 0.3).max(0.0));
-            let core = if dark {
-                colour.lerp_to_gamma(Color32::WHITE, 0.25 + 0.3 * hot * s.tone + if bright { 0.35 } else { 0.0 })
-            } else {
-                colour
-            };
+            let core = colour.lerp_to_gamma(Color32::WHITE, 0.25 + 0.3 * hot * s.tone + if bright { 0.35 } else { 0.0 });
             let points = [head, back];
             if (head - back).length() > 1.0 {
                 // A soft glow along it, then the streak narrowing to its
@@ -499,7 +491,7 @@ impl Hyperspace {
                     |i| if i == 0 { 3.0 * width } else { 1.2 * width },
                     |i, _| {
                         if i == 0 {
-                            glow(colour, 0.3 * light * haze, dark)
+                            glow(colour, 0.3 * light)
                         } else {
                             Color32::TRANSPARENT
                         }
@@ -512,9 +504,9 @@ impl Hyperspace {
                     |i| if i == 0 { 0.5 * width } else { 0.12 * width },
                     |i, _| {
                         if i == 0 {
-                            glow(core, light, dark)
+                            glow(core, light)
                         } else {
-                            glow(behind, (0.1 + 0.3 * tunnel + 0.3 * charge) * light, dark)
+                            glow(behind, (0.1 + 0.3 * tunnel + 0.3 * charge) * light)
                         }
                     },
                     false,
@@ -522,7 +514,7 @@ impl Hyperspace {
             }
             if bright {
                 let radius = 5.5 * width * (1.0 + 0.6 * self.surge);
-                ellipse(&mut mesh, head, Vec2::splat(radius), glow(colour, 0.5 * light * haze, dark));
+                ellipse(&mut mesh, head, Vec2::splat(radius), glow(colour, 0.5 * light));
             } else if near > 0.5 {
                 // Near: a halo about the head.
                 let halo = 2.0 * near - 1.0;
@@ -530,10 +522,10 @@ impl Hyperspace {
                     &mut mesh,
                     head,
                     Vec2::splat(3.5 * width),
-                    glow(colour, 0.25 * halo * light * haze, dark),
+                    glow(colour, 0.25 * halo * light),
                 );
             }
-            dot(&mut mesh, head, 0.7 * width, glow(core, light, dark));
+            dot(&mut mesh, head, 0.7 * width, glow(core, light));
         }
         painter.add(mesh);
     }
@@ -544,8 +536,6 @@ impl Hyperspace {
     /// slowly, each way out lit by its band, with the beats' rings.
     fn wall(&self, mesh: &mut Mesh, centre: Pos2, half: Vec2, light: f32, colours: palette::VisualPalette) {
         const ROUND: f32 = 60.0;
-        let dark = colours.is_dark();
-        let haze = if dark { 1.0 } else { 0.6 };
         let ways = around(half.x / half.y.max(1.0));
         let base = mesh.vertices.len() as u32;
         let grow = (WALL[1] / WALL[0]).ln();
@@ -583,7 +573,7 @@ impl Hyperspace {
                 let colour = colours
                     .at(0.55 + 0.45 * level, (place + 0.25 * n).clamp(0.0, 1.0))
                     .lerp_to_gamma(colours.peak(place), (0.45 * ring * thread).min(0.8));
-                mesh.colored_vertex(centre + way * half * r, glow(colour, lit * light * haze, dark));
+                mesh.colored_vertex(centre + way * half * r, glow(colour, lit * light));
             }
         }
         let n = SECTORS as u32;

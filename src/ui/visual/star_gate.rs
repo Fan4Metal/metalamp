@@ -888,7 +888,6 @@ struct Inks {
     peaks: Vec<[f32; 3]>,
     ground: Color32,
     black: Color32,
-    dark: bool,
 }
 
 const LEVELS: usize = 12;
@@ -896,7 +895,6 @@ const PLACES: usize = 96;
 
 impl Inks {
     fn new(colours: VisualPalette, ground: Color32) -> Inks {
-        let dark = colours.is_dark();
         let rgb = |c: Color32| [f32::from(c.r()), f32::from(c.g()), f32::from(c.b())];
         let place = |j: usize| j as f32 / (PLACES - 1) as f32;
         Inks {
@@ -906,12 +904,11 @@ impl Inks {
             peaks: (0..PLACES)
                 .map(|j| {
                     let c = colours.peak(place(j));
-                    rgb(if dark { c.lerp_to_gamma(Color32::WHITE, 0.5) } else { c })
+                    rgb(c.lerp_to_gamma(Color32::WHITE, 0.5))
                 })
                 .collect(),
             ground,
-            black: if dark { Color32::from_rgb(2, 2, 4) } else { Color32::from_rgb(16, 17, 22) },
-            dark,
+            black: Color32::from_rgb(2, 2, 4),
         }
     }
 
@@ -919,8 +916,7 @@ impl Inks {
         self.over(self.ground, light)
     }
 
-    /// `light` added to `under` on a dark ground, laid over it on a light
-    /// one.
+    /// `light` added to `under`.
     fn over(&self, under: Color32, light: Light) -> Color32 {
         let level = (light.level.clamp(0.0, 1.0) * (LEVELS - 1) as f32).round() as usize;
         let place = (along(light.place) * (PLACES - 1) as f32).round() as usize;
@@ -935,11 +931,7 @@ impl Inks {
         let mix = |k: usize, under: u8| {
             let c = c[k] + (hot[k] - c[k]) * t;
             let under = f32::from(under);
-            let v = if self.dark {
-                under + c * bright
-            } else {
-                under + (c - under) * bright.min(1.0)
-            };
+            let v = under + c * bright;
             v.clamp(0.0, 255.0) as u8
         };
         Color32::from_rgb(mix(0, under.r()), mix(1, under.g()), mix(2, under.b()))

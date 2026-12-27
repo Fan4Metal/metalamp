@@ -216,7 +216,7 @@ impl VisualScheme {
     /// `visual`'s own colours as a scheme: each colour read where this
     /// layout puts it (`SchemeLayout::pins`), the light its peaks'.
     pub fn of_own(visual: Visual) -> VisualScheme {
-        let own = OwnShades::of(visual, true);
+        let own = OwnShades::of(visual);
         let [a, b, c] = layout_of(visual).pins().map(|(level, place)| own.at(level, place));
         VisualScheme {
             low: value(a),
@@ -229,7 +229,7 @@ impl VisualScheme {
     /// The cover's `colours` as a scheme, as a dark ground shows them
     /// (`vivid_readable`).
     pub fn of_colours(colours: [Color32; 3]) -> VisualScheme {
-        let [a, b, c] = colours.map(|c| value(vivid_readable(c, true)));
+        let [a, b, c] = colours.map(|c| value(vivid_readable(c)));
         VisualScheme {
             low: a,
             middle: b,
@@ -281,6 +281,9 @@ const AUTO_LIGHT: f32 = 0.75;
 /// How dark the floor is of a scheme's colour (as the own schemes' floors:
 /// the same hue at about a quarter of its brightness).
 const SCHEME_FLOOR: f32 = 0.72;
+/// The luminances a cover's colours are brought between, to be read on the
+/// display (`vivid_readable`).
+const READABLE: (f32, f32) = (0.16, 0.55);
 /// The least luminance a scheme's colour is shown at on a dark ground.
 const LEAST_LIGHT: f32 = 0.1;
 
@@ -762,8 +765,7 @@ fn scheme(visual: Visual) -> Scheme {
     }
 }
 
-/// A scheme's colours as shown: as they are on a dark ground, made
-/// `readable` on a light one (bright lines would vanish on it).
+/// A scheme's colours as shown, laid out to be looked up fast.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct OwnShades {
     levels: [f32; MOST_ROWS],
@@ -776,9 +778,8 @@ struct OwnShades {
 }
 
 impl OwnShades {
-    fn of(visual: Visual, dark: bool) -> OwnShades {
+    fn of(visual: Visual) -> OwnShades {
         let s = scheme(visual);
-        let shown = |c: u32| if dark { hex(c) } else { readable(hex(c), false) };
         let mut o = OwnShades {
             levels: [0.0; MOST_ROWS],
             rows: [[Color32::BLACK; MOST_ACROSS]; MOST_ROWS],
@@ -792,23 +793,22 @@ impl OwnShades {
             o.levels[i] = *level;
             o.across[i] = colours.len().clamp(1, MOST_ACROSS);
             for (j, &c) in colours.iter().take(MOST_ACROSS).enumerate() {
-                o.rows[i][j] = shown(c);
+                o.rows[i][j] = hex(c);
             }
         }
         for (j, &c) in s.peak.iter().take(MOST_ACROSS).enumerate() {
-            o.peak[j] = shown(c);
+            o.peak[j] = hex(c);
         }
         o
     }
 
-    /// The user's `scheme` laid out as `layout` says, as shown on a dark
-    /// ground (a colour too dark for it lightened, `LEAST_LIGHT`) or a
-    /// light one (`readable`, as the own schemes).
-    fn of_user(scheme: VisualScheme, layout: SchemeLayout, dark: bool) -> OwnShades {
+    /// The user's `scheme` laid out as `layout` says, a colour too dark for
+    /// the display lightened (`LEAST_LIGHT`).
+    fn of_user(scheme: VisualScheme, layout: SchemeLayout) -> OwnShades {
         let lift = |c: u32| {
             let c = hex(c);
             if luminance(c) < LEAST_LIGHT {
-                brought(c, Color32::WHITE, LEAST_LIGHT)
+                lightened(c, LEAST_LIGHT)
             } else {
                 c
             }
@@ -876,16 +876,6 @@ impl OwnShades {
         };
         o.peaks = peaks.max(1);
         o.peak = lights;
-        if !dark {
-            for i in 0..o.count {
-                for c in &mut o.rows[i][..o.across[i]] {
-                    *c = readable(*c, false);
-                }
-            }
-            for c in &mut o.peak[..o.peaks] {
-                *c = readable(*c, false);
-            }
-        }
         o
     }
 
@@ -928,8 +918,6 @@ pub struct VisualPalette {
     low: Color32,
     high: Color32,
     peak: Color32,
-    dark: bool,
-    text: Color32,
     /// The cover's colours made readable on the ground (`Cover`; none: no
     /// cover, the accent's shades).
     cover: Option<[Color32; 3]>,
@@ -949,11 +937,6 @@ impl VisualPalette {
             VisualColours::Own | VisualColours::Scheme => self.own.is_some_and(|o| o.by_level),
             _ => false,
         }
-    }
-
-    /// The ground is dark (light shows as light on it).
-    pub fn is_dark(self) -> bool {
-        self.dark
     }
 
     /// The colour at `level` (0: the floor, 1: the top) and `place`
@@ -998,15 +981,12 @@ impl VisualPalette {
             },
             VisualColours::Accent => self.peak,
             VisualColours::Cover => match self.cover {
-                Some(colours) if self.dark => mix(across(colours, place), Color32::WHITE, 0.55),
-                Some(colours) => mix(across(colours, place), Color32::BLACK, 0.35),
+                Some(colours) => mix(across(colours, place), Color32::WHITE, 0.55),
                 None => self.peak,
             },
-            VisualColours::Rainbow if self.dark => mix(rainbow(place), Color32::WHITE, 0.55),
-            VisualColours::Rainbow => mix(rainbow(place), Color32::BLACK, 0.35),
-            VisualColours::Winamp if self.dark => hex(0xd8d8d8),
-            VisualColours::Fire if self.dark => hex(0xfff0c0),
-            VisualColours::Winamp | VisualColours::Fire => self.text,
+            VisualColours::Rainbow => mix(rainbow(place), Color32::WHITE, 0.55),
+            VisualColours::Winamp => hex(0xd8d8d8),
+            VisualColours::Fire => hex(0xfff0c0),
         }
     }
 }
@@ -1073,7 +1053,7 @@ pub fn icon_colour(own: Option<Accent>) -> Color32 {
 pub fn visual_for(visual: Visual) -> VisualPalette {
     let mut v = with_own(current().visual, visual);
     if v.colours == VisualColours::Cover {
-        v.cover = cover().map(|c| c.map(|c| vivid_readable(c, v.dark)));
+        v.cover = cover().map(|c| c.map(vivid_readable));
     }
     v
 }
@@ -1082,9 +1062,9 @@ pub fn visual_for(visual: Visual) -> VisualPalette {
 /// it, when they are chosen (also for the settings' swatch).
 pub fn with_own(mut v: VisualPalette, visual: Visual) -> VisualPalette {
     match v.colours {
-        VisualColours::Own => v.own = Some(OwnShades::of(visual, v.dark)),
+        VisualColours::Own => v.own = Some(OwnShades::of(visual)),
         VisualColours::Scheme => {
-            v.own = Some(OwnShades::of_user(v.scheme, layout_of(visual), v.dark));
+            v.own = Some(OwnShades::of_user(v.scheme, layout_of(visual)));
         }
         _ => {}
     }
@@ -1095,7 +1075,7 @@ pub fn with_own(mut v: VisualPalette, visual: Visual) -> VisualPalette {
 /// swatch: with no cover heard, a sample of three.
 pub fn with_cover(mut v: VisualPalette) -> VisualPalette {
     const SAMPLE: [Color32; 3] = [hex(0xd0487a), hex(0x7a5cf0), hex(0x2fb2c4)];
-    v.cover = Some(cover().unwrap_or(SAMPLE).map(|c| vivid_readable(c, v.dark)));
+    v.cover = Some(cover().unwrap_or(SAMPLE).map(vivid_readable));
     v
 }
 
@@ -1120,40 +1100,18 @@ pub fn cover_heard() -> Option<[Color32; 3]> {
     cover()
 }
 
-/// `c` lightened or darkened until its luminance is within what reads on
-/// the visualization's ground: a dark cover on a dark theme, a pale one on
-/// a light theme are brought into it.
-fn readable(c: Color32, dark: bool) -> Color32 {
-    let (lo, hi) = if dark { (0.16, 0.55) } else { (0.06, 0.22) };
-    let l = luminance(c);
-    if l < lo {
-        brought(c, Color32::WHITE, lo)
-    } else if l > hi {
-        brought(c, Color32::BLACK, hi)
-    } else {
-        c
-    }
-}
-
-/// `c` mixed towards `towards` (white or black) as little as brings its
-/// luminance to `bound`.
-fn brought(c: Color32, towards: Color32, bound: f32) -> Color32 {
+/// `c` mixed with white as little as brings its luminance to `bound`.
+fn lightened(c: Color32, bound: f32) -> Color32 {
     let (mut a, mut b) = (0.0f32, 1.0f32);
     for _ in 0..14 {
         let t = (a + b) / 2.0;
-        let m = luminance(mix(c, towards, t));
-        let reached = if towards == Color32::WHITE {
-            m >= bound
-        } else {
-            m <= bound
-        };
-        if reached {
+        if luminance(mix(c, Color32::WHITE, t)) >= bound {
             b = t;
         } else {
             a = t;
         }
     }
-    mix(c, towards, b)
+    mix(c, Color32::WHITE, b)
 }
 
 /// Three colours that stand for a cover of `pixels`, from the darkest to
@@ -1482,12 +1440,12 @@ impl Oklch {
     }
 }
 
-/// `c` brought to what reads on the visualization's ground as
-/// `readable`, its lightness alone changed in Oklab (the hue and the
-/// chroma kept as far as the gamut allows): mixed with white, a dark cover
-/// colour had come out a pastel grey.
-fn vivid_readable(c: Color32, dark: bool) -> Color32 {
-    let (lo, hi) = if dark { (0.16, 0.55) } else { (0.06, 0.22) };
+/// `c` brought to a luminance that reads on the display's dark ground, its
+/// lightness alone changed in Oklab (the hue and the chroma kept as far as
+/// the gamut allows): mixed with white, a dark cover colour had come out a
+/// pastel grey.
+fn vivid_readable(c: Color32) -> Color32 {
+    let (lo, hi) = READABLE;
     let lum = luminance(c);
     if (lo..=hi).contains(&lum) {
         return c;
@@ -2096,10 +2054,7 @@ pub struct Palette {
     /// The background of selected rows, and their text.
     pub selected_bg: Color32,
     pub selected_text: Color32,
-    /// The spectrum analyzer's bars at the foot and full, and the peaks.
-    pub spectrum_low: Color32,
-    pub spectrum_high: Color32,
-    pub spectrum_peak: Color32,
+    /// The display's visualizations (`Look::of_screen`: dark in any theme).
     pub visual: VisualPalette,
 }
 
@@ -2391,9 +2346,6 @@ impl Palette {
             p.accent_hover = mix(base, white, 0.16);
             p.playing = mix(base, white, 0.45);
             p.selected_bg = mix(p.list_bg, base, 0.26);
-            p.spectrum_low = mix(base, black, 0.22);
-            p.spectrum_high = mix(base, white, 0.45);
-            p.spectrum_peak = mix(p.text, base, 0.1);
         } else {
             // On white the accent is a shade deeper, to be read.
             let deep = mix(base, black, 0.12);
@@ -2401,24 +2353,23 @@ impl Palette {
             p.accent_hover = mix(deep, black, 0.12);
             p.playing = mix(base, black, 0.3);
             p.selected_bg = mix(p.list_bg, base, 0.2);
-            p.spectrum_low = mix(base, black, 0.1);
-            p.spectrum_high = mix(base, white, 0.25);
-            p.spectrum_peak = mix(p.text, base, 0.3);
         }
         // The visualization's shades: the accent's (also for the scheme
         // and the cover until they are laid out, `with_own`, `visual_for`).
         // They are shown on the display, dark in any theme.
-        p.visual = if !p.dark { Palette::of(look.of_screen()).visual } else { VisualPalette {
-            colours: visual,
-            low: p.spectrum_low,
-            high: p.spectrum_high,
-            peak: p.spectrum_peak,
-            dark: p.dark,
-            text: p.text,
-            cover: None,
-            own: None,
-            scheme,
-        } };
+        p.visual = if p.dark {
+            VisualPalette {
+                colours: visual,
+                low: mix(base, black, 0.22),
+                high: mix(base, white, 0.45),
+                peak: mix(p.text, base, 0.1),
+                cover: None,
+                own: None,
+                scheme,
+            }
+        } else {
+            Palette::of(look.of_screen()).visual
+        };
         p.on_accent = if luminance(p.accent) > 0.32 {
             hex(0x1a1b1f)
         } else {
@@ -2489,16 +2440,11 @@ impl Palette {
         playing: Color32::BLACK,
         selected_bg: Color32::BLACK,
         selected_text: Color32::WHITE,
-        spectrum_low: Color32::BLACK,
-        spectrum_high: Color32::BLACK,
-        spectrum_peak: Color32::BLACK,
         visual: VisualPalette {
             colours: VisualColours::Accent,
             low: Color32::BLACK,
             high: Color32::BLACK,
             peak: Color32::BLACK,
-            dark: true,
-            text: Color32::WHITE,
             cover: None,
             own: None,
             scheme: VisualScheme {
@@ -2665,15 +2611,15 @@ mod tests {
         let (floor, loud) = (winamp.at(0.0, 0.3), winamp.at(1.0, 0.3));
         assert!(floor.g() > floor.r() && loud.r() > loud.g());
         assert_eq!(winamp.at(0.5, 0.0), winamp.at(0.5, 1.0));
-        // The accent's are the spectrum's shades as before.
+        // The accent's: its shades, darker at the floor, paler at the top.
         let accent = of(VisualColours::Accent);
         let p = Palette::of(Look::default());
-        assert_eq!(accent.at(0.0, 0.5), p.spectrum_low);
-        assert_eq!(accent.at(1.0, 0.5), p.spectrum_high);
+        assert_eq!(accent.at(0.0, 0.5), mix(p.accent, Color32::BLACK, 0.22));
+        assert_eq!(accent.at(1.0, 0.5), mix(p.accent, Color32::WHITE, 0.45));
         // The cover's: the accent's shades without a cover, its colours
         // across the place with one.
         let mut cover = of(VisualColours::Cover);
-        assert_eq!(cover.at(1.0, 0.5), p.spectrum_high);
+        assert_eq!(cover.at(1.0, 0.5), accent.at(1.0, 0.5));
         cover.cover = Some([hex(0xc03030), hex(0x30c030), hex(0x3030c0)]);
         let (bass, top) = (cover.at(1.0, 0.0), cover.at(1.0, 1.0));
         assert!(bass.r() > bass.b() && top.b() > top.r(), "{bass:?} {top:?}");
@@ -2777,7 +2723,7 @@ mod tests {
         // A visualization's own colours as a scheme are where its layout
         // puts them.
         let fire = VisualScheme::of_own(Visual::Fire);
-        let own = OwnShades::of(Visual::Fire, true);
+        let own = OwnShades::of(Visual::Fire);
         assert_eq!(hex(fire.high), own.at(1.0, 0.5));
         assert_eq!(VisualScheme::default().swapped().low, VisualScheme::default().high);
     }
@@ -2848,13 +2794,12 @@ mod tests {
         let (c, b) = (notes.at(1.0, 0.0), notes.at(1.0, 1.0));
         assert!(c.r() > c.g() && c.r() > c.b() && b.b() > b.g(), "{c:?} {b:?}");
         // Without a visualization named, the accent's shades.
-        assert_eq!(dark.at(1.0, 0.5), Palette::of(Look::default()).spectrum_high);
+        assert_eq!(dark.at(1.0, 0.5), mix(Palette::of(Look::default()).accent, Color32::WHITE, 0.45));
     }
 
     /// The colours of the covers of a folder of thumbnails (by default the
     /// library's, `%APPDATA%\MetalAMP\config\covers`), each cover beside
-    /// them as a dark theme shows them and as a light one does, into a PNG
-    /// to look at: `METALAMP_FRAMES=<file.png> cargo test --release
+    /// them as the display shows them, into a PNG to look at: `METALAMP_FRAMES=<file.png> cargo test --release
     /// colours_of_real_covers -- --ignored` (`METALAMP_COVERS=<folder>`).
     /// A transparent cover shows a dark grey (the accent's then).
     #[test]
@@ -2876,7 +2821,7 @@ mod tests {
         const SIDE: u32 = 64;
         const SWATCH: u32 = 40;
         const GAP: u32 = 8;
-        let cell = SIDE + GAP + 3 * SWATCH + GAP + 3 * SWATCH + 2 * GAP;
+        let cell = SIDE + GAP + 3 * SWATCH + 2 * GAP;
         let (columns, rows) = (4u32, (files.len() as u32).div_ceil(4));
         let (w, h) = (columns * cell, rows * (SIDE + GAP));
         let mut sheet = image::RgbImage::from_pixel(w, h, image::Rgb([0x16, 0x17, 0x1a]));
@@ -2898,13 +2843,9 @@ mod tests {
             let small = image::imageops::thumbnail(&picture, SIDE, SIDE);
             covers.push((x, y, small));
             let found = cover_colours(&pixels);
-            let dark = found.map(|c| c.map(|c| vivid_readable(c, true)));
-            let light = found.map(|c| c.map(|c| vivid_readable(c, false)));
-            for (k, c) in dark.unwrap_or([hex(0x333333); 3]).into_iter().enumerate() {
+            let shown = found.map(|c| c.map(vivid_readable));
+            for (k, c) in shown.unwrap_or([hex(0x333333); 3]).into_iter().enumerate() {
                 fill(x + SIDE + GAP + k as u32 * SWATCH, y, SWATCH, c);
-            }
-            for (k, c) in light.unwrap_or([hex(0x333333); 3]).into_iter().enumerate() {
-                fill(x + SIDE + 2 * GAP + 3 * SWATCH + k as u32 * SWATCH, y, SWATCH, c);
             }
         }
         for (x, y, small) in covers {
@@ -2987,35 +2928,24 @@ mod tests {
     }
 
     /// Whatever the cover, its colours are brought to what reads on the
-    /// ground: lighter on a dark theme, deeper on a light one.
+    /// display in every theme, the lightness alone changed.
     #[test]
     fn cover_colours_read_on_every_theme() {
         for theme in Theme::ALL {
-            let p = Palette::of(Look {
-                theme,
-                ..Look::default()
-            });
-            for c in [0x000000, 0xffffff, 0xffff40, 0x101060, 0x808080, 0xe03030] {
-                let r = readable(hex(c), p.dark);
-                let l = luminance(r);
-                let (lo, hi) = if p.dark { (0.16, 0.55) } else { (0.06, 0.22) };
-                assert!(l >= lo - 0.01 && l <= hi + 0.01, "{theme:?} #{c:06x}: {l}");
-                assert!(contrast(r, p.list_bg) >= 2.5, "{theme:?} #{c:06x}");
-            }
+            let look = Look { theme, ..Look::default() };
+            let p = Palette::of(look.of_screen());
             // One already within is kept.
-            let fine = if p.dark { hex(0x4080d0) } else { hex(0x305080) };
-            assert_eq!(readable(fine, p.dark), fine);
-            assert_eq!(vivid_readable(fine, p.dark), fine);
-            // The cover's way: the lightness alone changed, the colour kept.
+            let fine = hex(0x4080d0);
+            assert_eq!(vivid_readable(fine), fine);
             for c in [0x000000, 0xffffff, 0xffff40, 0x101060, 0x808080, 0xe03030, 0x3a0a0a] {
-                let r = vivid_readable(hex(c), p.dark);
+                let r = vivid_readable(hex(c));
                 let l = luminance(r);
-                let (lo, hi) = if p.dark { (0.16, 0.55) } else { (0.06, 0.22) };
+                let (lo, hi) = READABLE;
                 assert!(l >= lo - 0.01 && l <= hi + 0.01, "{theme:?} #{c:06x}: {l}");
                 assert!(contrast(r, p.list_bg) >= 2.5, "{theme:?} #{c:06x}");
             }
             // A deep red stays red rather than going pink.
-            let red = Oklch::of(vivid_readable(hex(0x5a0808), p.dark));
+            let red = Oklch::of(vivid_readable(hex(0x5a0808)));
             assert!(red.c > 0.1 && hue_apart(red.h, Oklch::of(hex(0x5a0808)).h) < 8.0, "{red:?}");
         }
     }

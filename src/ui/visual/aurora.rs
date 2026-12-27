@@ -358,18 +358,14 @@ impl Aurora {
         shore: Option<f32>,
     ) -> (Mesh, Mesh) {
         let c = &CURTAINS[k];
-        let (w, t, kick, dark) = (rect.width(), self.time, self.kick(), colours.is_dark());
+        let (w, t, kick) = (rect.width(), self.time, self.kick());
         let (mut mesh, mut lake) = (Mesh::default(), Mesh::default());
         let past = c.past(w);
         let whole = 1.0 + 2.0 * past;
         let columns = ((w * whole / PITCH) as usize).clamp(120, 1600);
         let along = |i: f32| -past + whole * i / columns as f32;
         let rows = RAY.len() as u32 + 2;
-        // Paler on a light ground, where light is laid over, not added.
-        let of = |level: f32, place: f32| {
-            let colour = colours.at(level, place);
-            if dark { colour } else { colour.lerp_to_gamma(colours.peak(place), 0.15) }
-        };
+        let of = |level: f32, place: f32| colours.at(level, place);
         let mut before = self.run(k, along(-1.0), w).0;
         for i in 0..=columns {
             let s = along(i as f32);
@@ -413,13 +409,13 @@ impl Aurora {
             let mut put = |up: f32, colour: Color32, light: f32| {
                 let at = pos2(x + lean * up, rect.top() + y - up);
                 let light = bright * light;
-                mesh.colored_vertex(at, glow(colour, light, dark));
+                mesh.colored_vertex(at, glow(colour, light));
                 if let Some(shore) = shore {
                     // Flatter in the lake, dimmer the higher it stands.
                     let over = (shore - at.y).max(0.0);
                     let water = pos2(at.x, shore + over * FLAT);
                     let light = light * MIRROR * (1.0 - 0.5 * over / sky);
-                    lake.colored_vertex(water, glow(colour, light, dark));
+                    lake.colored_vertex(water, glow(colour, light));
                 }
             };
             put(-5.0, hem, 0.0);
@@ -484,7 +480,6 @@ impl Aurora {
     /// The stars, the glow the curtains spread over the sky, and the star
     /// falling.
     fn paint_sky(&self, mesh: &mut Mesh, rect: Rect, sky: f32, colours: palette::VisualPalette) {
-        let dark = colours.is_dark();
         let w = rect.width();
         const PARTS: u32 = 31;
         let base = mesh.vertices.len() as u32;
@@ -493,8 +488,8 @@ impl Aurora {
             let x = rect.left() + u * w;
             let light = self.sky_light(u);
             let place = across_colours(u);
-            let low = glow(colours.at(0.8, place), 0.2 * light, dark);
-            let high = glow(colours.at(0.8, (place + 0.4).min(1.0)), 0.13 * light, dark);
+            let low = glow(colours.at(0.8, place), 0.2 * light);
+            let high = glow(colours.at(0.8, (place + 0.4).min(1.0)), 0.13 * light);
             mesh.colored_vertex(pos2(x, rect.top()), high);
             mesh.colored_vertex(pos2(x, rect.top() + 0.62 * sky), low);
             mesh.colored_vertex(pos2(x, rect.top() + sky), low.gamma_multiply(0.4));
@@ -505,9 +500,6 @@ impl Aurora {
                     mesh.add_triangle(a + 1, b, b + 1);
                 }
             }
-        }
-        if !dark {
-            return;
         }
         // Stars at fixed places, twinkling, dimmed under the light.
         let star = palette::text_bright();
@@ -523,7 +515,7 @@ impl Aurora {
                 * (0.55 + 0.45 * twinkle)
                 * (1.0 - 0.6 * self.sky_light(u));
             let at = rect.min + vec2(u * w, v * sky);
-            spot(mesh, at, 0.9 + 0.9 * size, glow(star, light, dark));
+            spot(mesh, at, 0.9 + 0.9 * size, glow(star, light));
         }
         if let Some((from, age)) = self.falling {
             let gone = age / FALLS_S;
@@ -537,7 +529,7 @@ impl Aurora {
                 mesh,
                 &line,
                 |i| 1.1 - 0.12 * i as f32,
-                |i, _| glow(c, light * (1.0 - i as f32 / 7.0), dark),
+                |i, _| glow(c, light * (1.0 - i as f32 / 7.0)),
                 true,
             );
         }
@@ -566,23 +558,17 @@ impl<'a> Land<'a> {
         colours: palette::VisualPalette,
     ) -> Land<'a> {
         let ground = palette::list_bg();
-        // Darker than the ground; on a light one a haze of the scene's colour.
-        let shade = |dark: f32, light: f32| {
-            if colours.is_dark() {
-                ground.lerp_to_gamma(Color32::BLACK, dark)
-            } else {
-                ground.lerp_to_gamma(colours.at(1.0, 0.45).lerp_to_gamma(Color32::BLACK, 0.25), light)
-            }
-        };
+        // Darker than the ground.
+        let shade = |by: f32| ground.lerp_to_gamma(Color32::BLACK, by);
         Land {
             aurora,
             rect,
             shore,
             colours,
-            rock: shade(0.12, 0.22),
-            wood: shade(0.5, 0.42),
-            near: shade(0.75, 0.8),
-            water: shade(0.35, 0.08),
+            rock: shade(0.12),
+            wood: shade(0.5),
+            near: shade(0.75),
+            water: shade(0.35),
         }
     }
 
@@ -662,7 +648,6 @@ impl<'a> Land<'a> {
     /// The ripples on the lake, the near shore, its firs and the tent.
     fn paint_near(&self, mesh: &mut Mesh) {
         let (rect, w, h) = (self.rect, self.rect.width(), self.rect.height());
-        let dark = self.colours.is_dark();
         let deep = rect.bottom() - self.shore;
         let t = self.aurora.time;
         let mut rng = Rng::default();
@@ -680,7 +665,7 @@ impl<'a> Land<'a> {
                 self.water.gamma_multiply(0.7 * on)
             } else {
                 let light = 0.45 * on * self.aurora.sky_light(u);
-                glow(self.lit(u), light, dark)
+                glow(self.lit(u), light)
             };
             let mid = |i: usize| if i == 1 { c } else { Color32::TRANSPARENT };
             ribbon(mesh, &line, |_| 0.4 + 0.5 * near, |i, _| mid(i), true);
@@ -701,9 +686,7 @@ impl<'a> Land<'a> {
                 let p = from + side * i as f32 / PARTS as f32;
                 let x = rect.left() + p;
                 let y = rect.bottom() - bank(p);
-                let snow = self.near.lerp_to_gamma(self.lit(p / w), {
-                    if dark { 0.1 + 0.3 * self.aurora.sky_light(p / w) } else { 0.0 }
-                });
+                let snow = self.near.lerp_to_gamma(self.lit(p / w), 0.1 + 0.3 * self.aurora.sky_light(p / w));
                 mesh.colored_vertex(pos2(x, y - 0.6), Color32::TRANSPARENT);
                 mesh.colored_vertex(pos2(x, y), snow);
                 mesh.colored_vertex(pos2(x, y + 2.5), self.near);
@@ -743,11 +726,10 @@ impl<'a> Land<'a> {
 
     /// The tent, lit from inside, a little brighter on the beat.
     fn paint_tent(&self, mesh: &mut Mesh, foot: Pos2, tall: f32) {
-        let dark = self.colours.is_dark();
         let light = 0.75 + 0.25 * self.aurora.kick();
         let lamp = self.colours.at(1.0, 1.0);
         let half = tall * 0.85;
-        ellipse(mesh, foot - vec2(0.0, tall * 0.4), vec2(3.2, 2.2) * tall, glow(lamp, 0.22 * light, dark));
+        ellipse(mesh, foot - vec2(0.0, tall * 0.4), vec2(3.2, 2.2) * tall, glow(lamp, 0.22 * light));
         let cloth = self.near.lerp_to_gamma(lamp, 0.55 * light);
         let bright = lamp.lerp_to_gamma(self.colours.peak(1.0), 0.6 * light);
         let top = foot - vec2(0.0, tall);

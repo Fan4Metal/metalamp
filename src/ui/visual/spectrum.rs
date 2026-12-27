@@ -210,7 +210,6 @@ impl Analyzer {
         let floor = rect.bottom() - sunk;
         let top_room = floor - rect.top() - PEAK_HEIGHT;
         let colours = palette::visual_for(crate::settings::Visual::Spectrum);
-        let dark = colours.is_dark();
         let mut mesh = Mesh::default();
         for (b, ((&bar_h, &(peak, age)), &flash)) in self.bars.iter().zip(&self.peaks).zip(&self.flashes).enumerate() {
             let x0 = rect.left() + pitch * b as f32 + (pitch - bar_w) / 2.0;
@@ -248,8 +247,8 @@ impl Analyzer {
             let line: Vec<Pos2> = (0..=16).map(|i| pos2(rect.left() + far * i as f32 / 16.0, floor + 0.5)).collect();
             let fade = |i: usize| (1.0 - i as f32 / 16.0) * kick;
             let light = |p: Pos2| colours.at(0.8, (p.x - rect.left()) / rect.width());
-            ribbon(&mut mesh, &line, |_| 9.0, |i, p| glow(light(p), 0.4 * fade(i), dark), true);
-            ribbon(&mut mesh, &line, |_| 1.0, |i, p| glow(light(p), 0.9 * fade(i), dark), true);
+            ribbon(&mut mesh, &line, |_| 9.0, |i, p| glow(light(p), 0.4 * fade(i)), true);
+            ribbon(&mut mesh, &line, |_| 1.0, |i, p| glow(light(p), 0.9 * fade(i)), true);
         }
         painter.add(mesh);
     }
@@ -269,7 +268,6 @@ impl Analyzer {
         // The segments stretched to fill the height.
         let step = (rect.height() + LED_GAP) / count as f32;
         let colours = palette::visual_for(crate::settings::Visual::Led);
-        let dark = colours.is_dark();
         let mut mesh = Mesh::default();
         for (b, (&bar_h, &(peak, age))) in self.bars.iter().zip(&self.peaks).enumerate() {
             let (h, embers, flash) = (spread(bar_h), spread(self.embers[b]), self.flashes[b]);
@@ -285,7 +283,7 @@ impl Analyzer {
                 let colour = if i < lit {
                     // Nearer the top, brighter.
                     let near = (i + 1) as f32 / lit as f32;
-                    let hot = if dark { 0.25 * flash * near.powi(3) } else { 0.0 };
+                    let hot = 0.25 * flash * near.powi(3);
                     colour.lerp_to_gamma(Color32::WHITE, hot).gamma_multiply(0.5 + 0.5 * near.powf(1.5))
                 } else if peak_at == Some(i) {
                     colours.peak(place).gamma_multiply(held(age).max(0.45))
@@ -304,7 +302,7 @@ impl Analyzer {
                 let at = pos2(x0 + bar_w / 2.0, rect.bottom() - step * (lit as f32 - 0.5));
                 let size = pitch.min(rect.height() * 0.08) * (1.2 + 1.6 * flash);
                 let tip = colours.at(h, place);
-                ellipse(&mut mesh, at, vec2(size, size * 1.2), glow(tip, 0.26 * flash, dark));
+                ellipse(&mut mesh, at, vec2(size, size * 1.2), glow(tip, 0.26 * flash));
             }
         }
         painter.add(mesh);
@@ -323,7 +321,6 @@ impl Analyzer {
         let cy = rect.center().y;
         let room = rect.height() / 2.0 - PEAK_HEIGHT - 0.5;
         let colours = palette::visual_for(crate::settings::Visual::Mirror);
-        let dark = colours.is_dark();
         let mut mesh = Mesh::default();
         let size = pitch.min(rect.height() * 0.06);
         for b in 0..bands {
@@ -353,8 +350,8 @@ impl Analyzer {
         let line: Vec<Pos2> = (0..bands).map(|b| pos2(rect.left() + pitch * (b as f32 + 0.5), cy)).collect();
         let light = |p: Pos2| colours.at(0.0, (p.x - rect.left()) / rect.width());
         let wide = rect.height() * (0.05 + 0.09 * kick);
-        ribbon(&mut mesh, &line, |_| wide, |i, p| glow(light(p), (0.18 + 0.4 * kick) * loud(i), dark), true);
-        ribbon(&mut mesh, &line, |_| 0.8, |i, p| glow(light(p), (0.5 + 0.5 * kick) * loud(i), dark), true);
+        ribbon(&mut mesh, &line, |_| wide, |i, p| glow(light(p), (0.18 + 0.4 * kick) * loud(i)), true);
+        ribbon(&mut mesh, &line, |_| 0.8, |i, p| glow(light(p), (0.5 + 0.5 * kick) * loud(i)), true);
         painter.add(mesh);
     }
 
@@ -372,7 +369,6 @@ impl Analyzer {
         let floor = rect.bottom() - sunk;
         let room = floor - rect.top() - 2.0;
         let colours = palette::visual_for(crate::settings::Visual::Curve);
-        let dark = colours.is_dark();
         let place = |p: Pos2| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
         let level = |p: Pos2| ((floor - p.y) / room).clamp(0.0, 1.0);
         // The bands' levels as a smooth line out to the edges.
@@ -406,14 +402,13 @@ impl Analyzer {
         for (k, echo) in self.echoes.iter().enumerate().filter(|(_, e)| e.len() == bands) {
             let old = through(&mut echo.iter().copied());
             let alpha = 0.42 * (1.0 - k as f32 / ECHOES as f32);
-            ribbon(&mut mesh, &old, |_| 1.1, |_, p| glow(tube(p), alpha, dark), true);
+            ribbon(&mut mesh, &old, |_| 1.1, |_, p| glow(tube(p), alpha), true);
         }
         // The neon tube: a wide soft glow and a narrower one about it, added
-        // to the ground on a dark theme.
-        let thin = if dark { 1.0 } else { 0.45 };
+        // to the ground.
         let size = (rect.height() / 90.0).min(1.0);
         for (half, alpha) in [(8.0 + 9.0 * kick, 0.2 + 0.14 * kick), (3.0, 0.45)] {
-            haze(&mut mesh, &line, half * size, |_, p| glow(tube(p), alpha * thin, dark));
+            haze(&mut mesh, &line, half * size, |_, p| glow(tube(p), alpha));
         }
         // The peaks a thin line in the tube's colour (pale tints of it read
         // as grey).
@@ -425,10 +420,10 @@ impl Analyzer {
             |_, p| if level(p) > 0.0 { tube(p).gamma_multiply(0.55) } else { Color32::TRANSPARENT },
             true,
         );
-        // The tube's core: its colour drawn towards white on a dark ground.
+        // The tube's core: its colour drawn towards white.
         let core = |p: Pos2| {
             let c = tube(p);
-            if dark { c.lerp_to_gamma(Color32::WHITE, 0.35 + 0.3 * kick) } else { c }
+            c.lerp_to_gamma(Color32::WHITE, 0.35 + 0.3 * kick)
         };
         ribbon(&mut mesh, &line, |_| 0.9, |_, p| core(p), false);
         painter.add(mesh);
@@ -453,11 +448,10 @@ impl LitBar {
     /// `size`: the halo's scale in points.
     fn paint(&self, mesh: &mut Mesh, colours: VisualPalette, size: f32) {
         let LitBar { x0, x1, foot, room, h, flash, place, seam } = *self;
-        let dark = colours.is_dark();
         let colour = |l: f32| {
             let near = (l / h).clamp(0.0, 1.0);
             let c = colours.at(l, place);
-            let c = if dark { c.lerp_to_gamma(Color32::WHITE, 0.35 * flash * near) } else { c };
+            let c = c.lerp_to_gamma(Color32::WHITE, 0.35 * flash * near);
             let lit = FOOT + (1.0 - FOOT) * near.powf(1.35);
             c.gamma_multiply(lit.max(seam * (1.0 - l / SEAM)))
         };
@@ -465,7 +459,7 @@ impl LitBar {
         let tip = colours.at(h, place);
         let y = foot + room * h;
         let halo = vec2(1.5 + 1.8 * flash, 1.3 + 2.2 * flash) * size;
-        ellipse(mesh, pos2((x0 + x1) / 2.0, y), halo, glow(tip, 0.05 + 0.3 * flash, dark));
+        ellipse(mesh, pos2((x0 + x1) / 2.0, y), halo, glow(tip, 0.05 + 0.3 * flash));
         let cap = tip.lerp_to_gamma(colours.peak(place), 0.35 + 0.5 * flash);
         let thick = CAP.min((room * h).abs());
         mesh.add_colored_rect(Rect::from_two_pos(pos2(x0, y), pos2(x1, y - room.signum() * thick)), cap);

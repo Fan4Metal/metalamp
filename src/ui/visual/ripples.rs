@@ -378,17 +378,16 @@ impl Ripples {
         let point = size.x / w as f32;
         let scale = scale_of(size);
         let shown = self.shown_in_it(size, pixels, lanterns, colours, ground);
-        let dark = colours.is_dark();
         let table = train();
         let moon = vec2(MOON[0] * size.x, MOON[1] * size.y);
         let radius = MOON_RADIUS * scale;
-        let moonlight = rgb(if dark { colours.peak(0.5) } else { Color32::WHITE });
+        let moonlight = rgb(colours.peak(0.5));
         let rings: Vec<Ring> = self.drops.iter().map(|d| Ring::of(d, size, scale)).collect();
         // Across the picture: the crests' colour, and the brightest ones'.
         let dyes: Vec<[[f32; 3]; 2]> = (0..w)
             .map(|x| {
                 let place = (x as f32 + 0.5) / w as f32;
-                [ink(colours.at(1.0, place), dark), ink(colours.peak(place), dark)]
+                [rgb(colours.at(1.0, place)), rgb(colours.peak(place))]
             })
             .collect();
         let swell = (SWELL + SWELL_KICK * self.beat.kick()) * TURN * scale;
@@ -431,9 +430,7 @@ impl Ripples {
                 let lit = 0.42 * crest + 0.22 * facing;
                 let deep = 1.0 - 0.36 * (-height).clamp(0.0, 1.0);
                 for k in 0..3 {
-                    if dark {
-                        c[k] *= deep;
-                    }
+                    c[k] *= deep;
                     c[k] += dye[k] * lit + peak[k] * 0.75 * crown;
                 }
                 let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
@@ -453,7 +450,6 @@ impl Ripples {
         colours: palette::VisualPalette,
         ground: Color32,
     ) -> Shown {
-        let dark = colours.is_dark();
         let cells = pixels.map(|n| n.div_ceil(COARSE).max(2));
         let cell = vec2(size.x / cells[0] as f32, size.y / cells[1] as f32);
         let scale = scale_of(size);
@@ -461,13 +457,13 @@ impl Ripples {
         let moon = vec2(MOON[0] * size.x, MOON[1] * size.y);
         let radius = MOON_RADIUS * scale;
         let kick = self.beat.kick();
-        let moonlight = rgb(if dark { colours.at(1.0, 0.5) } else { Color32::WHITE });
+        let moonlight = rgb(colours.at(1.0, 0.5));
         let skies: Vec<[f32; 3]> = (0..cells[0])
-            .map(|x| ink(colours.at(0.75, (x as f32 + 0.5) / cells[0] as f32), dark))
+            .map(|x| rgb(colours.at(0.75, (x as f32 + 0.5) / cells[0] as f32)))
             .collect();
         let lights: Vec<([f32; 3], [f32; 3])> = lanterns
             .iter()
-            .map(|l| (ink(colours.at(1.0, l.place), dark), ink(colours.peak(l.place), dark)))
+            .map(|l| (rgb(colours.at(1.0, l.place)), rgb(colours.peak(l.place))))
             .collect();
         let mut out = vec![[0.0f32; 3]; cells[0] * cells[1]];
         out.par_chunks_mut(cells[0]).enumerate().for_each(|(j, row)| {
@@ -637,20 +633,19 @@ struct Lantern {
 
 impl Lantern {
     fn paint(&self, mesh: &mut Mesh, rect: Rect, colours: palette::VisualPalette, lit: f32) {
-        let dark = colours.is_dark();
         let ground = palette::list_bg();
         let foot = rect.min + vec2(self.x, self.y);
         let up = Vec2::angled(self.tilt - TAU / 4.0) * self.size;
         let side = Vec2::angled(self.tilt) * self.size;
         let dye = colours.at(1.0, self.place);
-        let peak = if dark { colours.peak(self.place) } else { Color32::WHITE };
+        let peak = colours.peak(self.place);
         let light = self.light * lit;
-        ellipse(mesh, foot + up * 0.6, Vec2::splat(self.size * 2.8), glow(dye, 0.45 * light, dark));
+        ellipse(mesh, foot + up * 0.6, Vec2::splat(self.size * 2.8), glow(dye, 0.45 * light));
         let at = |x: f32, y: f32| foot + side * x + up * y;
         let shown = |c: Color32| ground.lerp_to_gamma(c, lit);
         // Its raft, then the paper: white low in the middle, where the flame
         // is, over to the dye at the sides and its shade at the top.
-        let shade = if dark { Color32::BLACK } else { ground };
+        let shade = Color32::BLACK;
         blob(mesh, at(0.0, 0.0), vec2(0.6, 0.13) * self.size, self.tilt, shown(dye.lerp_to_gamma(Color32::BLACK, 0.6)));
         let bright = 0.45 + 0.55 * self.light;
         let paper = shown(shade.lerp_to_gamma(dye, bright));
@@ -669,14 +664,13 @@ impl Lantern {
 /// The splash of a drop that has just fallen: a flash, a jet and beads
 /// thrown out of it.
 fn splash(mesh: &mut Mesh, d: &Drop, rect: Rect, colours: palette::VisualPalette) {
-    let dark = colours.is_dark();
     let scale = scale_of(rect.size()) * d.scale();
     let centre = rect.min + vec2(d.x * rect.width(), d.y * rect.height());
     let t = d.age / SPLASH_S;
     let (dye, peak) = (colours.at(1.0, d.place), colours.peak(d.place));
     let fade = 1.0 - t * t;
     let flash = (6.0 + 9.0 * d.strength) * scale;
-    ellipse(mesh, centre, vec2(flash, flash * 0.55), glow(dye, 0.7 * (1.0 - t), dark));
+    ellipse(mesh, centre, vec2(flash, flash * 0.55), glow(dye, 0.7 * (1.0 - t)));
     let high = SPLASH * scale * d.strength;
     // Up and down again, thrown out as they go.
     let arc = |up: f32| 4.0 * t * (1.0 - t) * up;
@@ -687,12 +681,12 @@ fn splash(mesh: &mut Mesh, d: &Drop, rect: Rect, colours: palette::VisualPalette
         let way = TAU * (k as f32 + own) / BEADS as f32;
         let out = vec2(way.cos(), way.sin() * SQUASH) * (3.0 + 8.0 * own) * scale * t;
         let at = centre + out - vec2(0.0, arc(high * (0.35 + 0.5 * own)));
-        spot(mesh, at, (1.0 + 0.9 * own) * scale.sqrt(), glow(peak, 0.9 * fade, dark));
+        spot(mesh, at, (1.0 + 0.9 * own) * scale.sqrt(), glow(peak, 0.9 * fade));
     }
     let top = centre - vec2(0.0, arc(high));
-    spot(mesh, top, (1.9 + 1.2 * d.strength) * scale.sqrt(), glow(peak, fade, dark));
+    spot(mesh, top, (1.9 + 1.2 * d.strength) * scale.sqrt(), glow(peak, fade));
     let foot = vec2(1.3 * scale, 0.0);
-    let c = glow(peak, 0.7 * fade, dark);
+    let c = glow(peak, 0.7 * fade);
     quad(mesh, [top, top, centre + foot, centre - foot], [c, c, Color32::TRANSPARENT, Color32::TRANSPARENT]);
 }
 
@@ -709,12 +703,6 @@ fn pixels_for(size: Vec2) -> [usize; 2] {
 
 fn rgb(c: Color32) -> [f32; 3] {
     [c.r(), c.g(), c.b()].map(|v| v as f32 / 255.0)
-}
-
-/// What a light of colour `c` adds to the ground: itself on a dark one, on
-/// a light one what it takes away.
-fn ink(c: Color32, dark: bool) -> [f32; 3] {
-    if dark { rgb(c) } else { rgb(c).map(|v| 0.8 * (v - 1.0)) }
 }
 
 /// 1 between `from` and `to`, falling to 0 within a unit at either end.
