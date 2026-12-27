@@ -720,13 +720,14 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffffff],
             by_level: false,
         },
-        // The harp: copper and gold to aquamarine and violet.
+        // The harp: rose at the bass through violet to azure (copper and
+        // gold before, which the user did not care for).
         Visual::Harp => Scheme {
             rows: &[
-                (0.0, &[0x6a2e10, 0x705020, 0x165552, 0x3c3068]),
-                (1.0, &[0xff8445, 0xffdb77, 0x52f6de, 0xbc92ff]),
+                (0.0, &[0x5a1838, 0x451c5c, 0x2a2668, 0x123e60]),
+                (1.0, &[0xff5e98, 0xd66cff, 0x8a86ff, 0x4ed2ff]),
             ],
-            peak: &[0xfff4d8, 0xffffff, 0xe6f6ff],
+            peak: &[0xffe6f0, 0xf6eaff, 0xe6f6ff],
             by_level: false,
         },
         // The strings: bronze wound ones, then gold, the plain steel ones.
