@@ -9,6 +9,7 @@
 //! on it opens the file info), or in its place the track's lyrics (the
 //! microphone's button, `ui/lyrics.rs`).
 
+use crate::ui::font;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -726,7 +727,7 @@ pub fn show(
         let first = (viewport.top() / ROW_HEIGHT).floor().max(0.0) as usize;
         let last = ((viewport.bottom() / ROW_HEIGHT).ceil() as usize).min(shown.len());
         let painter = ui.painter();
-        let font = FontId::proportional(13.0);
+        let font = FontId::proportional(font::TEXT);
         for (row, &i) in shown.iter().enumerate().take(last).skip(first) {
             let r = Rect::from_min_size(
                 pos2(area.left(), area.top() + row as f32 * ROW_HEIGHT),
@@ -1081,7 +1082,7 @@ pub fn show(
         pos2(footer.left() + 10.0, footer.center().y),
         Align2::LEFT_CENTER,
         text,
-        FontId::proportional(12.0),
+        FontId::proportional(font::NOTE),
         palette::text_weak(),
     );
     if let Some(i) = playing {
@@ -1288,7 +1289,7 @@ fn playlist_rows(ui: &mut Ui, pv: &PlaylistView, actions: &mut Vec<PlaylistActio
                 if resp.hovered() || delete_hovered {
                     painter.rect_filled(r, 2.0, palette::hover());
                 }
-                let font = FontId::proportional(13.0);
+                let font = FontId::proportional(font::TEXT);
                 let num = painter.layout_no_wrap(
                     format!("{}.", i + 1),
                     font.clone(),
@@ -1306,7 +1307,7 @@ fn playlist_rows(ui: &mut Ui, pv: &PlaylistView, actions: &mut Vec<PlaylistActio
                 let tracks = pv.counts.get(&listed.path).map_or(0, |(_, n)| *n);
                 let count = painter.layout_no_wrap(
                     tracks.to_string(),
-                    FontId::proportional(12.0),
+                    FontId::proportional(font::NOTE),
                     palette::text_weak(),
                 );
                 let mut count_x = cross.left() - 6.0 - count.size().x;
@@ -1324,7 +1325,7 @@ fn playlist_rows(ui: &mut Ui, pv: &PlaylistView, actions: &mut Vec<PlaylistActio
                         .unwrap_or_default();
                     let label = painter.layout_no_wrap(
                         kind,
-                        FontId::proportional(10.5),
+                        FontId::proportional(font::MARK),
                         palette::text_weak(),
                     );
                     let badge = Rect::from_center_size(

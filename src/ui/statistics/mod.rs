@@ -21,6 +21,7 @@ mod atlas;
 mod charts;
 mod walls;
 
+use crate::ui::font;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Id, Margin, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
@@ -278,7 +279,7 @@ fn page(
             pos2(x, header.center().y + 3.0),
             Align2::LEFT_TOP,
             note,
-            FontId::proportional(12.0),
+            FontId::proportional(font::NOTE),
             palette::text_weak(),
         );
         painter.hline(
@@ -737,12 +738,12 @@ fn paint_tile(ui: &Ui, rect: Rect, icon: Icon, label: &str, value: &str, note: &
         );
         painter.galley(pos2(left, y), g, colour);
     };
-    text(rect.top() + 14.0, label, 12.5, palette::text_weak(), room);
+    text(rect.top() + 14.0, label, font::NOTE, palette::text_weak(), room);
     text(rect.top() + 34.0, value, 23.0, palette::text_bright(), room);
     text(
         rect.top() + 66.0,
         note,
-        11.5,
+        font::NOTE,
         palette::text_weak(),
         rect.width() - 32.0,
     );
@@ -757,13 +758,13 @@ fn card_frame(ui: &Ui, rect: Rect, title: &str, note: &str) -> Rect {
         pos2(inner.left(), rect.top() + 16.0),
         Align2::LEFT_TOP,
         title,
-        FontId::proportional(15.0),
+        FontId::proportional(font::HEAD),
         palette::text_bright(),
     );
     let g = super::elided(
         painter,
         note.to_owned(),
-        FontId::proportional(12.0),
+        FontId::proportional(font::NOTE),
         palette::text_weak(),
         inner.width(),
     );

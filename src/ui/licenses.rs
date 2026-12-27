@@ -8,6 +8,7 @@
 //! goes from one match to the next (Enter, F3) and back (with Shift); it
 //! looks within the wrapped lines, so words a wrap parts are not found.
 
+use crate::ui::font;
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -26,7 +27,7 @@ const SIZE: egui::Vec2 = vec2(860.0, 540.0);
 const LIST: f32 = 200.0;
 const ROW: f32 = 15.0;
 /// The font of the texts.
-const FONT: f32 = 12.0;
+const FONT: f32 = font::NOTE;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Part {
@@ -117,7 +118,7 @@ impl LicensesView {
                     "MetalAMP is under the MIT License, without any warranty. The libraries compiled into it and the fonts of its interface keep their own licences, reproduced here.",
                     "MetalAMP распространяется под лицензией MIT, без каких-либо гарантий. Библиотеки, вошедшие в него, и шрифты интерфейса сохраняют свои лицензии, приведённые здесь."
                 ))
-                .size(12.0)
+                .size(font::NOTE)
                 .color(palette::text_weak()),
             );
 
@@ -310,7 +311,7 @@ impl LicensesView {
         } else {
             tr!("Not found", "Не найдено").to_owned()
         };
-        ui.label(RichText::new(count).size(12.0).color(palette::text_weak()));
+        ui.label(RichText::new(count).size(font::NOTE).color(palette::text_weak()));
     }
 
     /// `found` for `query` in the lines shown; the match shown is the first

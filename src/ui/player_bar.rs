@@ -10,6 +10,7 @@
 //! repeat and the volume, the seek bar across the bottom with the times
 //! at its ends.
 
+use crate::ui::font;
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 
 use crate::format;
@@ -181,9 +182,9 @@ fn full(
     let text_left = cover.right() + 12.0;
     let room = (info.right() - text_left).max(0.0);
     if now.has_track() {
-        let g1 = line(ui, now.title, 15.0, palette::text_bright(), room);
-        let g2 = line(ui, now.artist, 12.5, palette::text_weak(), room);
-        let g3 = line(ui, &facts(now), 11.5, palette::text_weak(), room);
+        let g1 = line(ui, now.title, font::HEAD, palette::text_bright(), room);
+        let g2 = line(ui, now.artist, font::NOTE, palette::text_weak(), room);
+        let g3 = line(ui, &facts(now), font::NOTE, palette::text_weak(), room);
         let at = pos2(text_left, info.top() - 1.0);
         let (names, cut) = names_area(
             at,
@@ -201,7 +202,7 @@ fn full(
         ui.fonts_mut(|f| {
             f.layout_no_wrap(
                 format::time(now.duration_ms),
-                FontId::proportional(12.0),
+                FontId::proportional(font::NOTE),
                 palette::text_weak(),
             )
         })
@@ -470,7 +471,7 @@ fn winamp(
         };
         let clip = field.shrink2(vec2(8.0, 0.0));
         let colour = palette::text_bright();
-        let galley = line(ui, &text, 13.0, colour, f32::INFINITY);
+        let galley = line(ui, &text, font::TEXT, colour, f32::INFINITY);
         let y = field.center().y - galley.size().y / 2.0;
         let cut = galley.size().x > clip.width();
         if cut {
@@ -493,7 +494,7 @@ fn winamp(
             painter.galley(pos2(clip.left(), y), galley, colour);
         }
         info_on_double_click(ui, field, "winamp_title", cut.then_some(text.as_str()), now.external, cmds);
-        let facts = line(ui, &facts(now), 11.5, palette::text_weak(), right.width());
+        let facts = line(ui, &facts(now), font::NOTE, palette::text_weak(), right.width());
         painter.galley(
             pos2(right.left() + 2.0, field.bottom() + 8.0),
             facts,
@@ -562,8 +563,8 @@ fn classic(
     let text_left = cover.right() + 12.0;
     let room = (right - 16.0 - text_left).max(0.0);
     if now.has_track() {
-        let g1 = line(ui, now.title, 15.0, palette::text_bright(), room);
-        let g2 = line(ui, now.artist, 12.5, palette::text_weak(), room);
+        let g1 = line(ui, now.title, font::HEAD, palette::text_bright(), room);
+        let g2 = line(ui, now.artist, font::NOTE, palette::text_weak(), room);
         let at = pos2(text_left, cy - 19.0);
         let (names, cut) = names_area(at, &[(&g1, 0.0, now.title), (&g2, 21.0, now.artist)]);
         painter.galley(at, g1, palette::text_bright());
@@ -579,7 +580,7 @@ fn classic(
         pos2(bottom.right() - MARGIN - times_w, bottom.center().y + 6.0),
     );
     let shown_ms = seek_bar(ui, painter, bar, now, cmds);
-    let font = FontId::proportional(12.0);
+    let font = FontId::proportional(font::NOTE);
     if now.status != Status::Stopped {
         painter.text(
             pos2(bar.left() - 8.0, bar.center().y),

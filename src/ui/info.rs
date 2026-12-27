@@ -37,6 +37,7 @@
 //! own, as the settings are. The file is read on a thread of its own
 //! (`library::details`).
 
+use crate::ui::font;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -2695,8 +2696,8 @@ fn lyrics_all(ui: &mut Ui, form: &Form, acts: &mut Vec<Act>) {
 /// A tab's name (bright when `on`; its underline is the row's), a weak
 /// `note` after it and a `dot` in the accent.
 fn tab_button(ui: &mut Ui, name: &str, note: Option<String>, on: bool, dot: bool) -> egui::Response {
-    let font = egui::FontId::proportional(14.0);
-    let small = egui::FontId::proportional(11.0);
+    let font = egui::FontId::proportional(font::LIST);
+    let small = egui::FontId::proportional(font::MARK);
     let galley = ui.painter().layout_no_wrap(name.to_owned(), font, palette::text());
     let note = note.map(|n| ui.painter().layout_no_wrap(n, small, palette::text_weak()));
     let gap = 5.0;
@@ -3025,7 +3026,7 @@ fn hero(
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(plays_line(stat))
-                            .size(12.5)
+                            .size(font::NOTE)
                             .color(palette::text_weak()),
                     );
                 });
@@ -3057,7 +3058,7 @@ fn hero(
                 } else {
                     palette::text_weak()
                 };
-                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colour)).wrap());
+                ui.add(egui::Label::new(RichText::new(text).size(font::NOTE).color(colour)).wrap());
             }
         });
     });
@@ -3070,7 +3071,7 @@ fn album_line(ui: &mut Ui, top: &Top, acts: &mut Vec<Act>) {
     if top.album.is_empty() && top.line.is_empty() {
         return;
     }
-    const SIZE: f32 = 13.5;
+    const SIZE: f32 = font::TEXT;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if !top.album.is_empty() {
@@ -3755,7 +3756,7 @@ fn body_all(
                 .unwrap_or_default();
             // What LRCLIB gave the file, after its name.
             let mut job = egui::text::LayoutJob::default();
-            let font = egui::FontId::proportional(14.0);
+            let font = egui::FontId::proportional(font::LIST);
             job.append(&text, 0.0, egui::TextFormat::simple(font.clone(), palette::text()));
             let state = found.and_then(|f| f.get(i));
             if let Some(word) = state.and_then(Found::word) {
@@ -3767,7 +3768,7 @@ fn body_all(
                 job.append(
                     &format!("  ·  {word}"),
                     0.0,
-                    egui::TextFormat::simple(egui::FontId::proportional(12.0), colour),
+                    egui::TextFormat::simple(egui::FontId::proportional(font::NOTE), colour),
                 );
             }
             let mut tip = path.display().to_string();
@@ -3841,7 +3842,7 @@ fn track_list(ui: &mut Ui, list: &TrackList, acts: &mut Vec<Act>) {
             n => n.to_string(),
         })
         .collect();
-    let font = egui::FontId::proportional(13.0);
+    let font = egui::FontId::proportional(font::TEXT);
     let number_width = numbers
         .iter()
         .map(|n| {
@@ -3875,7 +3876,7 @@ fn track_list(ui: &mut Ui, list: &TrackList, acts: &mut Vec<Act>) {
                     format!("Disc {}", row.disc),
                     format!("Диск {}", row.disc)
                 ))
-                .size(12.0)
+                .size(font::NOTE)
                 .strong()
                 .color(palette::text_weak()),
             );
@@ -4014,7 +4015,7 @@ fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
             egui::pos2(left + line.number_width, mid),
             egui::Align2::RIGHT_CENTER,
             line.number,
-            egui::FontId::proportional(13.0),
+            egui::FontId::proportional(font::TEXT),
             palette::text_weak(),
         );
     }
@@ -4024,7 +4025,7 @@ fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
     };
     let length = painter.layout_no_wrap(
         length,
-        egui::FontId::proportional(13.0),
+        egui::FontId::proportional(font::TEXT),
         palette::text_weak(),
     );
     painter.galley(
@@ -4083,13 +4084,13 @@ fn track_row(ui: &mut Ui, line: &TrackLine, acts: &mut Vec<Act>) {
     job.append(
         &line.row.title,
         0.0,
-        egui::TextFormat::simple(egui::FontId::proportional(14.0), colour),
+        egui::TextFormat::simple(egui::FontId::proportional(font::LIST), colour),
     );
     if line.artist && !line.row.artist.is_empty() {
         job.append(
             &format!("  ·  {}", line.row.artist),
             0.0,
-            egui::TextFormat::simple(egui::FontId::proportional(12.5), palette::text_weak()),
+            egui::TextFormat::simple(egui::FontId::proportional(font::NOTE), palette::text_weak()),
         );
     }
     job.wrap = egui::text::TextWrapping {
@@ -4194,7 +4195,7 @@ fn shared_tags(ui: &mut Ui, form: &Form) {
                 format!("Different in the files: {list}"),
                 format!("У файлов различаются: {list}")
             ))
-            .size(12.5)
+            .size(font::NOTE)
             .color(palette::text_weak()),
         )
         .on_hover_text(tr!(
@@ -4669,7 +4670,7 @@ fn genre_menu(ui: &mut Ui, f: &mut Field, library: &[String]) {
                         first = false;
                         ui.label(
                             RichText::new(heading)
-                                .size(12.0)
+                                .size(font::NOTE)
                                 .strong()
                                 .color(palette::text_weak()),
                         );
@@ -4824,7 +4825,7 @@ fn add_field_button(ui: &mut Ui, addable: &[(edit::Group, ItemKey)]) -> Option<I
                         }
                         ui.label(
                             RichText::new(group.label())
-                                .size(12.0)
+                                .size(font::NOTE)
                                 .strong()
                                 .color(palette::text_weak()),
                         );
@@ -4904,7 +4905,7 @@ fn errors(ui: &mut Ui, errors: &[String]) {
         .max_height(ERRORS)
         .show(ui, |ui| {
             for e in errors {
-                ui.label(RichText::new(e).size(12.5).color(palette::error()));
+                ui.label(RichText::new(e).size(font::NOTE).color(palette::error()));
             }
         });
 }
@@ -5185,7 +5186,7 @@ fn copied_value(ui: &mut Ui, text: &str) {
 /// A panel's heading with `right` (a note or a button) at the right end.
 fn section(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).size(13.0).color(palette::text_bright()));
+        ui.label(RichText::new(title).size(font::TEXT).color(palette::text_bright()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
     ui.add_space(2.0);
@@ -5492,7 +5493,7 @@ fn cover_items(ui: &mut Ui, menu: &CoverMenu, acts: &mut Vec<Act>) {
             "The largest side in the tag, pixels",
             "Наибольшая сторона в теге, пикс."
         ))
-        .size(12.0)
+        .size(font::NOTE)
         .color(palette::text_weak()),
     )
     .on_hover_text(tr!(
@@ -5640,7 +5641,7 @@ fn cover_box(
 fn chip(ui: &mut Ui, text: &str) {
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(font::NOTE),
         palette::text(),
     );
     let size = galley.size() + vec2(18.0, 8.0);

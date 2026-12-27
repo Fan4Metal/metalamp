@@ -13,6 +13,7 @@
 //! thread of its own. Esc or the cross closes it; the window closed, the
 //! work is given up.
 
+use crate::ui::font;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -312,7 +313,7 @@ impl SpectrumWindow {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(&self.facts)
-                    .size(12.0)
+                    .size(font::NOTE)
                     .color(palette::text_weak()),
             )
             .truncate(),
@@ -335,7 +336,7 @@ impl SpectrumWindow {
                     format!("Cannot decode the file: {e}"),
                     format!("Не удалось декодировать файл: {e}")
                 ),
-                FontId::proportional(14.0),
+                FontId::proportional(font::LIST),
                 palette::error(),
             );
             return close;
@@ -650,7 +651,7 @@ fn step_of(steps: &[f32], whole: f32, length: f32, least: f32) -> f32 {
 /// The frequencies on the left, the times under the picture, the colour
 /// scale on the right.
 fn scales(painter: &egui::Painter, plot: Rect, grid: &Grid) {
-    let font = FontId::proportional(11.5);
+    let font = FontId::proportional(font::NOTE);
     let text = palette::text_weak();
     let tick = egui::Stroke::new(1.0, palette::line());
     if grid.rate > 0 {
@@ -793,7 +794,7 @@ fn readout(painter: &egui::Painter, plot: Rect, at: egui::Pos2, grid: &Grid) {
     }
     let galley = painter.layout_no_wrap(
         parts.join("  ·  "),
-        FontId::proportional(12.5),
+        FontId::proportional(font::NOTE),
         Color32::WHITE,
     );
     let size = galley.size() + vec2(14.0, 8.0);

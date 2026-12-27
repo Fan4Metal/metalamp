@@ -2,6 +2,7 @@
 //! meters, the growth's area, the genres' map (`treemap`) and the shares
 //! as a strip (`strip`). Each mark shows its numbers under the pointer.
 
+use crate::ui::font;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use egui::{
@@ -35,7 +36,7 @@ pub(super) fn empty(ui: &Ui, rect: Rect, text: &str) {
     let painter = ui.painter();
     let g = painter.layout(
         text.to_owned(),
-        FontId::proportional(12.5),
+        FontId::proportional(font::NOTE),
         palette::text_weak(),
         (rect.width() - 40.0).max(80.0),
     );
@@ -76,7 +77,7 @@ pub(super) struct Column {
 /// fits; the column under the pointer lit, with its tip.
 pub(super) fn columns(ui: &Ui, rect: Rect, id: Id, cols: &[Column], caps: bool) {
     let painter = ui.painter();
-    let font = FontId::proportional(11.0);
+    let font = FontId::proportional(font::MARK);
     let (top, step) = ticks(cols.iter().map(|c| c.value).max().unwrap_or(0));
     let axis = painter
         .layout_no_wrap(format::compact(top), font.clone(), palette::text_weak())
@@ -198,7 +199,7 @@ pub(super) struct Row {
 /// tip.
 pub(super) fn hbars(ui: &Ui, rect: Rect, id: Id, rows: &[Row], labels: f32) {
     let painter = ui.painter();
-    let font = FontId::proportional(12.5);
+    let font = FontId::proportional(font::NOTE);
     let row_h = (rect.height() / rows.len().max(1) as f32).min(ROW);
     let label_w = (rect.width() * labels).clamp(70.0, 200.0f32.max(rect.width() * labels.min(0.6)));
     let value_w = rows
@@ -289,7 +290,7 @@ pub(super) struct Meter {
 /// the share goes, the share in percent.
 pub(super) fn meters(ui: &Ui, rect: Rect, id: Id, rows: &[Meter]) {
     let painter = ui.painter();
-    let font = FontId::proportional(12.5);
+    let font = FontId::proportional(font::NOTE);
     let row_h = (rect.height() / rows.len().max(1) as f32).min(ROW + 4.0);
     let label_w = (rect.width() * 0.36).clamp(70.0, 200.0);
     let value_w = 52.0;
@@ -344,7 +345,7 @@ pub(super) fn meters(ui: &Ui, rect: Rect, id: Id, rows: &[Meter]) {
 /// numbers.
 pub(super) fn growth(ui: &Ui, rect: Rect, id: Id, added: &[(i32, u64)]) {
     let painter = ui.painter();
-    let font = FontId::proportional(11.0);
+    let font = FontId::proportional(font::MARK);
     let mut total = 0;
     let running: Vec<u64> = added
         .iter()
@@ -601,7 +602,7 @@ pub(super) fn treemap(ui: &Ui, rect: Rect, id: Id, patches: &[Patch]) {
                     pos2(place.left() + 7.0, y + h + 1.0),
                     Align2::LEFT_TOP,
                     format::number(p.value),
-                    FontId::proportional(11.5),
+                    FontId::proportional(font::NOTE),
                     palette::text_bright().gamma_multiply(0.7),
                 );
             }
@@ -743,7 +744,7 @@ pub(super) fn donut(
         c + vec2(0.0, 13.0),
         Align2::CENTER_CENTER,
         &centre.1,
-        FontId::proportional(11.5),
+        FontId::proportional(font::NOTE),
         palette::text_weak(),
     );
     if let Some(i) = hovered
@@ -754,7 +755,7 @@ pub(super) fn donut(
         });
     }
 
-    let font = FontId::proportional(12.5);
+    let font = FontId::proportional(font::NOTE);
     for ((s, row), resp) in slices.iter().zip(&rows).zip(legend) {
         let lit = resp.hovered();
         if lit {
@@ -803,7 +804,7 @@ pub(super) fn strip(ui: &Ui, rect: Rect, id: Id, title: &str, segs: &[Seg]) {
         rect.left_top(),
         Align2::LEFT_TOP,
         title,
-        FontId::proportional(12.5),
+        FontId::proportional(font::NOTE),
         palette::text(),
     );
     if total == 0 {
@@ -815,7 +816,7 @@ pub(super) fn strip(ui: &Ui, rect: Rect, id: Id, title: &str, segs: &[Seg]) {
             rect.right_top(),
             Align2::RIGHT_TOP,
             format!("{} · {}", most.name, format::percent(most.value, total)),
-            FontId::proportional(12.5),
+            FontId::proportional(font::NOTE),
             palette::text_bright(),
         );
     }
@@ -858,7 +859,7 @@ pub(super) fn strip(ui: &Ui, rect: Rect, id: Id, title: &str, segs: &[Seg]) {
     for s in shown {
         let g = painter.layout_no_wrap(
             format!("{} · {}", s.name, format::number(s.value)),
-            FontId::proportional(11.0),
+            FontId::proportional(font::MARK),
             palette::text_weak(),
         );
         let w = 12.0 + g.size().x;

@@ -8,6 +8,7 @@
 //! removes the view edited. Esc, Cancel or the cross give the draft up; a
 //! click outside does not, so a draft is not lost by a slip.
 
+use crate::ui::font;
 use egui::{Align, Key, Layout, RichText, Sense, Stroke, Ui, pos2, vec2};
 use std::path::PathBuf;
 
@@ -305,7 +306,7 @@ impl ViewEditor {
                             "A view of this name exists.",
                             "Представление с таким названием уже есть."
                         ))
-                        .size(12.5)
+                        .size(font::NOTE)
                         .color(palette::error()),
                     );
                 }

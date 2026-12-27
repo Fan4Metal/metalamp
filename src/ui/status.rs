@@ -1,5 +1,6 @@
 //! The status line at the window's bottom: how many tracks, how long and how large, and the scan's progress.
 
+use crate::ui::font;
 use egui::{Align, Layout, RichText, Ui};
 
 use crate::app::App;
@@ -42,7 +43,7 @@ pub fn show(ui: &mut Ui, app: &App) {
                 let ms = format::millis_in(crate::i18n::lang(), took.as_secs_f64());
                 tip += &tr!(format!("\nFound in {ms}"), format!("\nНайдено за {ms}"));
             }
-            ui.label(RichText::new(text).color(palette::text_weak()).size(12.0))
+            ui.label(RichText::new(text).color(palette::text_weak()).size(font::NOTE))
                 .on_hover_text(tip);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -59,7 +60,7 @@ pub fn show(ui: &mut Ui, app: &App) {
             };
             if let Some(text) = text {
                 ui.add(egui::Spinner::new().size(12.0).color(palette::accent()));
-                ui.label(RichText::new(text).color(palette::text_weak()).size(12.0));
+                ui.label(RichText::new(text).color(palette::text_weak()).size(font::NOTE));
             }
         });
     });

@@ -11,6 +11,7 @@
 //! and afterwards moves the plays, ratings, loudness and playlist entries
 //! to the new paths and reads the folders again.
 
+use crate::ui::font;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -300,7 +301,7 @@ impl PrepareWindow {
                             .color(palette::text_bright()),
                     );
                     ui.add(
-                        egui::Label::new(RichText::new(&self.title).size(15.0).color(palette::text_weak()))
+                        egui::Label::new(RichText::new(&self.title).size(font::HEAD).color(palette::text_weak()))
                             .truncate(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -519,7 +520,7 @@ impl PrepareWindow {
                         if !like.is_empty() {
                             ui.label(
                                 RichText::new(tr!("Like the field", "Похожие"))
-                                    .size(12.0)
+                                    .size(font::NOTE)
                                     .color(palette::text_weak()),
                             );
                             for g in &like {
@@ -528,7 +529,7 @@ impl PrepareWindow {
                             ui.separator();
                             ui.label(
                                 RichText::new(tr!("All the genres", "Все жанры"))
-                                    .size(12.0)
+                                    .size(font::NOTE)
                                     .color(palette::text_weak()),
                             );
                         }
@@ -1040,7 +1041,7 @@ fn group(ui: &mut Ui, heading: &str, note: RichText, rows: Vec<Row>, more: impl 
                     },
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(egui::Label::new(note.size(12.5)).truncate());
+                    ui.add(egui::Label::new(note.size(font::NOTE)).truncate());
                 });
             });
             if !rows.is_empty() {
@@ -1072,13 +1073,13 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
     let kept = &mut this.extras_kept;
     let cover = &mut this.cover;
     for w in &plan.warnings {
-        ui.label(RichText::new(w).size(12.5).color(palette::error()));
+        ui.label(RichText::new(w).size(font::NOTE).color(palette::error()));
     }
     // The columns' names, over the table.
     ui.horizontal(|ui| {
         ui.add_space(10.0);
         let w = widths(ui);
-        let head = |t: &str| RichText::new(t).size(12.0).strong().color(palette::text_weak());
+        let head = |t: &str| RichText::new(t).size(font::NOTE).strong().color(palette::text_weak());
         table_row(
             ui,
             [w[0], w[1], w[2] - 10.0],
@@ -1445,7 +1446,7 @@ fn report(ui: &mut Ui, outcome: &Outcome, plan: Option<&Plan>, height: f32) {
                         }
                         ui.add_space(6.0);
                         ui.label(RichText::new(name_of(path)).color(palette::text_bright()));
-                        ui.label(RichText::new(e).size(12.5).color(palette::error()));
+                        ui.label(RichText::new(e).size(font::NOTE).color(palette::error()));
                         ui.add_space(6.0);
                     }
                 });
@@ -1457,11 +1458,11 @@ fn report(ui: &mut Ui, outcome: &Outcome, plan: Option<&Plan>, height: f32) {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.label(
                         RichText::new(tr!("What was done is kept in the journal", "Что сделано, записано в журнал"))
-                            .size(12.5)
+                            .size(font::NOTE)
                             .color(palette::text_weak()),
                     );
                     if ui
-                        .link(RichText::new(name_of(journal)).size(12.5))
+                        .link(RichText::new(name_of(journal)).size(font::NOTE))
                         .on_hover_text(journal.display().to_string())
                         .clicked()
                     {
@@ -1485,7 +1486,7 @@ fn report_row(ui: &mut Ui, name: &str, value: &str, note: Option<&str>) {
         ui.vertical(|ui| {
             ui.add(egui::Label::new(RichText::new(value).color(palette::text_bright())).wrap());
             if let Some(note) = note {
-                ui.add(egui::Label::new(RichText::new(note).size(12.5).color(palette::text_weak())).wrap());
+                ui.add(egui::Label::new(RichText::new(note).size(font::NOTE).color(palette::text_weak())).wrap());
             }
         });
     });
@@ -1749,7 +1750,7 @@ fn tile(ui: &mut Ui, pic: &Pic, title: &str, sub: &str, chosen: bool, preset: bo
     if preset {
         let text = ui.painter().layout_no_wrap(
             tr!("the preset's", "пресет").to_owned(),
-            egui::FontId::proportional(11.5),
+            egui::FontId::proportional(font::NOTE),
             palette::panel_bg(),
         );
         let badge = egui::Rect::from_min_size(pic_rect.min + vec2(4.0, 4.0), text.size() + vec2(10.0, 4.0));
@@ -1760,11 +1761,11 @@ fn tile(ui: &mut Ui, pic: &Pic, title: &str, sub: &str, chosen: bool, preset: bo
     let colour = if chosen { palette::accent() } else { palette::text_bright() };
     ui.put(
         line(pic_rect.bottom() + 4.0),
-        egui::Label::new(RichText::new(title).size(13.0).color(colour)).truncate(),
+        egui::Label::new(RichText::new(title).size(font::TEXT).color(colour)).truncate(),
     );
     ui.put(
         line(pic_rect.bottom() + 21.0),
-        egui::Label::new(RichText::new(sub).size(12.0).color(palette::text_weak())).truncate(),
+        egui::Label::new(RichText::new(sub).size(font::NOTE).color(palette::text_weak())).truncate(),
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -1850,7 +1851,7 @@ fn cover_rows(
                     let choose = ui
                         .add_enabled(
                             touches && offered,
-                            egui::Link::new(RichText::new(tr!("Choose…", "Выбрать…")).size(12.5)),
+                            egui::Link::new(RichText::new(tr!("Choose…", "Выбрать…")).size(font::NOTE)),
                         )
                         .on_hover_text(tr!(
                             "Choose the album's cover among the pictures of the folder, its subfolders and the tags",
@@ -1865,7 +1866,7 @@ fn cover_rows(
                     }
                     if plan.cover_chosen
                         && ui
-                            .link(RichText::new(tr!("the preset's", "по пресету")).size(12.5))
+                            .link(RichText::new(tr!("the preset's", "по пресету")).size(font::NOTE))
                             .on_hover_text(tr!(
                                 "Back to the cover the preset takes",
                                 "Вернуть обложку, которую выбирает пресет"
@@ -1961,11 +1962,11 @@ impl PrepareWindow {
                         "The picture chosen is the album's cover this time: the tags get it (unless the preset leaves them alone), and the cover's file as the preset says.",
                         "Выбранная картинка станет обложкой альбома в этот раз: её получат теги (если пресет их не оставляет как есть) и файл обложки, как задано в пресете."
                     ))
-                    .size(12.5)
+                    .size(font::NOTE)
                     .color(palette::text_weak()),
                 );
                 if let Some(e) = error {
-                    ui.label(RichText::new(e).size(12.5).color(palette::error()));
+                    ui.label(RichText::new(e).size(font::NOTE).color(palette::error()));
                 }
                 ui.add_space(4.0);
                 let body = (size.y - 130.0).max(200.0);
@@ -2230,7 +2231,7 @@ impl PresetEditor {
                                 None
                             };
                             if let Some(why) = why {
-                                ui.label(RichText::new(why).size(12.5).color(palette::error()));
+                                ui.label(RichText::new(why).size(font::NOTE).color(palette::error()));
                             }
                         });
                         ui.add_space(6.0);
@@ -2257,7 +2258,7 @@ impl PresetEditor {
                             "Changes are kept at once; the table behind shows what they do.",
                             "Изменения сохраняются сразу; таблица за окном показывает, что они делают."
                         ))
-                        .size(12.5)
+                        .size(font::NOTE)
                         .color(palette::text_weak()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2360,7 +2361,7 @@ impl PresetEditor {
                 let on = self.tab == tab;
                 let colour = if on { palette::text_bright() } else { palette::text_weak() };
                 let resp = ui.add(
-                    egui::Label::new(RichText::new(tab.label()).size(15.0).color(colour))
+                    egui::Label::new(RichText::new(tab.label()).size(font::HEAD).color(colour))
                         .sense(egui::Sense::click()),
                 );
                 if on {
@@ -2484,7 +2485,7 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
                     "Whole words, with their endings: \"remaster\" finds \"Remastered\", \"ep\" does not find \"Deep\".",
                     "Целые слова с окончаниями: «remaster» находит «Remastered», «ep» не находит «Deep»."
                 ))
-                .size(12.0)
+                .size(font::NOTE)
                 .color(palette::text_weak()),
             );
             row(
@@ -2646,7 +2647,7 @@ fn read_tab(ui: &mut Ui, p: &mut Profile) {
                     "One a line; each file is read by the first that fits it.",
                     "По одной в строке; каждый файл читается первой подходящей."
                 ))
-                .size(12.5)
+                .size(font::NOTE)
                 .color(palette::text_weak()),
             );
             masks_field(ui, "prepare_file_masks", &mut p.file_masks);
@@ -2658,7 +2659,7 @@ fn read_tab(ui: &mut Ui, p: &mut Profile) {
                     "One a line; the first that fits. The folder's %artist% is the album artist.",
                     "По одной в строке; берётся первая подходящая. %artist% папки — исполнитель альбома."
                 ))
-                .size(12.5)
+                .size(font::NOTE)
                 .color(palette::text_weak()),
             );
             masks_field(ui, "prepare_folder_masks", &mut p.folder_masks);
@@ -2671,7 +2672,7 @@ fn read_tab(ui: &mut Ui, p: &mut Profile) {
             "%year% is four digits, %track% and %disc% are digits; %skip% is a part not read. A \\ takes the folder above too: %artist%\\%year% - %album%. The masks for one album are also chosen in the preparation's window.",
             "%year% — четыре цифры, %track% и %disc% — цифры; %skip% — часть, которая не читается. \\ захватывает и папку выше: %artist%\\%year% - %album%. Маску для конкретного альбома можно задать и в окне подготовки."
         ))
-        .size(12.5)
+        .size(font::NOTE)
         .color(palette::text_weak()),
     );
 }
@@ -2701,7 +2702,7 @@ fn album_parts(ui: &mut Ui, plan: &Plan, keep: &[TagPart]) {
     if plan.parts.is_empty() {
         ui.label(
             RichText::new(tr!("nothing but the main fields", "ничего, кроме основных полей"))
-                .size(12.5)
+                .size(font::NOTE)
                 .color(palette::text_weak()),
         );
     }
@@ -2715,15 +2716,15 @@ fn album_parts(ui: &mut Ui, plan: &Plan, keep: &[TagPart]) {
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new(part.label()).size(12.5).strong().color(palette::text()));
-            ui.label(RichText::new("—").size(12.5).color(palette::text_weak()));
-            ui.label(RichText::new(names.join(", ")).size(12.5).color(palette::text()));
+            ui.label(RichText::new(part.label()).size(font::NOTE).strong().color(palette::text()));
+            ui.label(RichText::new("—").size(font::NOTE).color(palette::text_weak()));
+            ui.label(RichText::new(names.join(", ")).size(font::NOTE).color(palette::text()));
             let (status, colour) = if stays {
                 (tr!("· stays", "· остаётся"), palette::text_weak())
             } else {
                 (tr!("· removed", "· удаляется"), palette::accent())
             };
-            ui.label(RichText::new(status).size(12.5).color(colour));
+            ui.label(RichText::new(status).size(font::NOTE).color(colour));
         });
     }
     ui.add_space(6.0);
@@ -2799,7 +2800,7 @@ fn genre_tab(ui: &mut Ui, p: &mut Profile) {
             "The genre for one album is also chosen in the preparation's window: by the preset, as it is, or one's own.",
             "Жанр конкретного альбома можно выбрать и в окне подготовки: по пресету, как есть или свой."
         ))
-        .size(12.5)
+        .size(font::NOTE)
         .color(palette::text_weak()),
     );
 }
@@ -2963,7 +2964,7 @@ fn template(ui: &mut Ui, label: &str, text: &mut String, example: Option<String>
             ui.add_space(158.0);
             ui.label(
                 RichText::new(tr!(format!("e.g. {example}"), format!("Например: {example}")))
-                    .size(12.5)
+                    .size(font::NOTE)
                     .color(palette::text_weak()),
             );
         });
@@ -3005,7 +3006,7 @@ fn names_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
             "[ ] shows its part only when a field in it has something; several discs in one folder get %disc%- before the name.",
             "[ ] показывает свою часть, только если поле в ней не пустое; при нескольких дисках в одной папке к имени добавляется %disc%-."
         ))
-        .size(12.5)
+        .size(font::NOTE)
         .color(palette::text_weak()),
     );
 }
@@ -3034,7 +3035,7 @@ fn replacements(ui: &mut Ui, table: &mut Vec<prepare::Replacement>) {
                         "In order, in the files', the folder's and the cover's file's names; an empty replacement drops it. A letter Windows refuses (\\ / : * ? \" < > |) left after them is dropped.",
                         "По порядку, в именах файлов, папки и файла обложки; пустая замена удаляет символ. Недопустимый в Windows символ (\\ / : * ? \" < > |), оставшийся после замен, удаляется."
                     ))
-                    .size(12.5)
+                    .size(font::NOTE)
                     .color(palette::text_weak()),
                 );
                 ui.add_space(4.0);

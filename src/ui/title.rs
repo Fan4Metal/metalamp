@@ -7,6 +7,7 @@
 //! the others, the tray, the settings, About, Exit), as the early Winamp's main menu.
 //! The family's "i" button is left out: the row is bare.
 
+use crate::ui::font;
 use egui::{Align2, FontId, Rect, Sense, TextureHandle, Ui, pos2, vec2};
 
 use super::icons::{self, Icon};
@@ -240,7 +241,7 @@ pub fn row(
         let galley = ui.fonts_mut(|f| {
             let mut job = egui::text::LayoutJob::simple_singleline(
                 title.to_owned(),
-                FontId::proportional(12.5),
+                FontId::proportional(font::NOTE),
                 palette::text(),
             );
             job.wrap = egui::text::TextWrapping::truncate_at_width(room);

@@ -8,6 +8,7 @@
 //! again, hide. `LyricsWindow`
 //! shows them in a window of their own (the player and playlist layout).
 
+use crate::ui::font;
 use egui::{Align, FontId, Rect, Sense, Ui, pos2, vec2};
 
 use crate::lyrics::{How, Note, Source, State, Text};
@@ -17,7 +18,7 @@ use crate::settings::UnderShows;
 /// The room round the lines, the gap between them, their size.
 const PAD: f32 = 10.0;
 const GAP: f32 = 6.0;
-const SIZE: f32 = 14.0;
+const SIZE: f32 = font::LIST;
 /// Where the line sung is kept, as a share of the height from the top.
 const FOLLOW_AT: f32 = 0.4;
 /// How fast the scroll eases to the line sung: its time constant.
@@ -176,7 +177,7 @@ pub fn show(
             if let Some(why) = why {
                 let line = painter.layout(
                     why.to_owned(),
-                    FontId::proportional(11.5),
+                    FontId::proportional(font::NOTE),
                     palette::text_weak(),
                     inner.width(),
                 );
@@ -206,7 +207,7 @@ pub fn show(
                     rect.right_bottom() - vec2(6.0, 4.0),
                     egui::Align2::RIGHT_BOTTOM,
                     from,
-                    FontId::proportional(11.0),
+                    FontId::proportional(font::MARK),
                     palette::text_weak(),
                 );
             }
@@ -317,7 +318,7 @@ pub fn show(
 fn note(ui: &Ui, inner: Rect, y: f32, text: &str) -> f32 {
     let mut job = egui::text::LayoutJob::simple(
         text.to_owned(),
-        FontId::proportional(13.0),
+        FontId::proportional(font::TEXT),
         palette::text_weak(),
         inner.width(),
     );
@@ -646,7 +647,7 @@ impl LyricsWindow {
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(shown.second)
-                                            .size(12.0)
+                                            .size(font::NOTE)
                                             .color(palette::text_weak()),
                                     )
                                     .truncate()

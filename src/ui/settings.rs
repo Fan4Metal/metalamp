@@ -4,6 +4,7 @@
 //! cards of rows (the name and a hint on the left, the control on the
 //! right). The language and the update check live here, not in About.
 
+use crate::ui::font;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, Response, RichText, Sense,
     Stroke, Ui, pos2, vec2,
@@ -582,7 +583,7 @@ impl SettingsDialog {
             pos2(row.left() + 16.0, row.center().y),
             Align2::LEFT_CENTER,
             page.title(),
-            FontId::proportional(14.0),
+            FontId::proportional(font::LIST),
             color,
         );
         if response.clicked() {
@@ -676,7 +677,7 @@ impl SettingsDialog {
         if let Some((what, before)) = &self.taken {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(what).size(12.5).color(palette::accent()));
+                ui.label(RichText::new(what).size(font::NOTE).color(palette::accent()));
                 if ui.small_button(tr!("Undo", "Отменить")).clicked() {
                     undo = Some(before.clone());
                 }
@@ -757,7 +758,7 @@ impl SettingsDialog {
                 "Not chosen here: the arrows, Page Up/Down, Home, End and Enter move in the library and the playlist and play; Delete removes from the playlist; letters typed with the pointer over the artists go to an artist; with the pointer over the title row or the player bar Left and Right seek by 5 s and Up and Down change the volume, as the mouse wheel does there; Esc leaves the mini player; the media keys play, pause, stop and change tracks. While a text field has the focus only the F-keys, Alt and Ctrl chords act. Ctrl+V and Shift+Insert cannot be chosen, and Ctrl+Insert is taken as Ctrl+C.",
                 "Здесь не выбираются: стрелки, Page Up/Down, Home, End и Enter перемещают по библиотеке и плейлисту и запускают воспроизведение; Delete убирает из плейлиста; буквы, набранные с указателем над исполнителями, ведут к исполнителю; с указателем над строкой заголовка или панелью плеера Влево и Вправо перематывают на 5 с, а Вверх и Вниз меняют громкость, как там же колесо мыши; Esc закрывает мини-плеер; медиаклавиши запускают, приостанавливают, останавливают и переключают треки. Пока в текстовом поле курсор, действуют только F-клавиши и сочетания с Alt и Ctrl. Ctrl+V и Shift+Insert выбрать нельзя, а Ctrl+Insert считается сочетанием Ctrl+C."
             ))
-            .size(12.5)
+            .size(font::NOTE)
             .color(palette::text_weak()),
         );
         // The click that gave a choice up has ended (every key has seen
@@ -773,7 +774,7 @@ impl SettingsDialog {
         let chip = |label: String, waiting: bool| {
             let text = ui.painter().layout_no_wrap(
                 label,
-                FontId::proportional(13.0),
+                FontId::proportional(font::TEXT),
                 palette::text_bright(),
             );
             text.size().x + 18.0 + if waiting { 0.0 } else { 18.0 } + GAP
@@ -899,7 +900,7 @@ fn key_chip(ui: &mut Ui, id: (Action, usize), label: &str, waiting: bool) -> Opt
     };
     let text =
         ui.painter()
-            .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), text_colour);
+            .layout_no_wrap(label.to_owned(), FontId::proportional(font::TEXT), text_colour);
     let cross_width = if waiting { 0.0 } else { CROSS };
     let size = vec2(text.size().x + 18.0 + cross_width, KEY_HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -1068,7 +1069,7 @@ fn more_mark(ui: &Ui, id: egui::Id, at: egui::Pos2, more: &str) {
     };
     let painter = ui.painter();
     painter.circle_stroke(centre, R, Stroke::new(1.0, colour));
-    painter.text(centre, Align2::CENTER_CENTER, "?", FontId::proportional(10.0), colour);
+    painter.text(centre, Align2::CENTER_CENTER, "?", FontId::proportional(font::MARK), colour);
     response.on_hover_text(more);
 }
 
@@ -1087,7 +1088,7 @@ pub(crate) fn row<R>(
     let text_width = (width - control_width - 24.0).max(80.0);
     let title = ui.painter().layout(
         title.to_owned(),
-        FontId::proportional(14.0),
+        FontId::proportional(font::LIST),
         palette::text(),
         text_width,
     );
@@ -1095,7 +1096,7 @@ pub(crate) fn row<R>(
     let hint = hint.map(|h| {
         ui.painter().layout(
             h.to_owned(),
-            FontId::proportional(12.5),
+            FontId::proportional(font::NOTE),
             palette::text_weak(),
             text_width,
         )
@@ -1146,12 +1147,12 @@ pub(crate) fn tall_row<R>(
         ui.vertical(|ui| {
             ui.set_width(text_width);
             ui.spacing_mut().item_spacing.y = 2.0;
-            let title = ui.label(RichText::new(title).size(14.0).color(palette::text()));
+            let title = ui.label(RichText::new(title).size(font::LIST).color(palette::text()));
             if let Some(more) = more {
                 more_mark(ui, title.id, title.rect.right_center(), more);
             }
             if let Some(hint) = hint {
-                ui.label(RichText::new(hint).size(12.5).color(palette::text_weak()));
+                ui.label(RichText::new(hint).size(font::NOTE).color(palette::text_weak()));
             }
         });
         ui.add_space(width - text_width - control_width);
@@ -2490,7 +2491,7 @@ fn enhancer_cell(ui: &mut Ui, c: &Control, e: &mut Enhancement, base: Enhancemen
     );
     let mut value = (c.get)(e);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(c.title).size(13.5).color(palette::text()))
+        ui.label(RichText::new(c.title).size(font::TEXT).color(palette::text()))
             .on_hover_text(&tip);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let color = if value != standard && on {
@@ -2501,7 +2502,7 @@ fn enhancer_cell(ui: &mut Ui, c: &Control, e: &mut Enhancement, base: Enhancemen
             ui.add(
                 egui::Label::new(
                     RichText::new((c.text)(value))
-                        .size(13.0)
+                        .size(font::TEXT)
                         .strong()
                         .color(color),
                 )
@@ -2725,7 +2726,7 @@ fn fold_title(ui: &mut Ui, title: &str) -> Response {
     ui.add(
         egui::Label::new(
             RichText::new(title)
-                .size(15.0)
+                .size(font::HEAD)
                 .strong()
                 .color(palette::text_bright()),
         )
@@ -2996,7 +2997,7 @@ fn name_row(
                 "The list is full: the oldest of mine gives way.",
                 "Список полон: самый старый свой уступит место."
             ))
-            .size(12.5)
+            .size(font::NOTE)
             .color(palette::text_weak()),
         );
     }
@@ -3047,7 +3048,7 @@ fn bands(ui: &mut Ui, dsp: &mut DspSettings) {
                         } else {
                             palette::text_weak()
                         };
-                        ui.label(RichText::new(gain_text(*value)).size(11.0).color(color));
+                        ui.label(RichText::new(gain_text(*value)).size(font::MARK).color(color));
                         let tip = match hz {
                             Some(hz) => tr!(
                                 format!("{hz} Hz; a double click puts it back to 0"),
@@ -3082,7 +3083,7 @@ fn bands(ui: &mut Ui, dsp: &mut DspSettings) {
                         let (bottom, top) = (r.bottom() - radius, r.top() + radius);
                         let t = (*value + eq::RANGE_DB) / (2.0 * eq::RANGE_DB);
                         let knob = pos2(r.center().x, egui::lerp(bottom..=top, t));
-                        ui.label(RichText::new(label).size(11.0));
+                        ui.label(RichText::new(label).size(font::MARK));
                         if slider_double_clicked(ui, &response)
                             || tool(
                                 ui,
@@ -3113,7 +3114,7 @@ fn bands(ui: &mut Ui, dsp: &mut DspSettings) {
             }
             if let Some((top, bottom)) = travel {
                 let x = gutter.right() - 6.0;
-                let font = FontId::proportional(10.0);
+                let font = FontId::proportional(font::MARK);
                 let painter = ui.painter();
                 for (y, text) in [(top, "+12"), ((top + bottom) / 2.0, "0"), (bottom, "−12")] {
                     painter.text(
@@ -3618,14 +3619,14 @@ pub(crate) fn scheme_editor(
                 palette::layout_of(visual).label()
             )
         };
-        ui.label(RichText::new(how).size(12.0).color(palette::text_weak()));
+        ui.label(RichText::new(how).size(font::NOTE).color(palette::text_weak()));
         if scheme.three().into_iter().any(VisualScheme::too_dark) {
             ui.label(
                 RichText::new(tr!(
                     "A colour too dark for the display is shown lighter.",
                     "Слишком тёмный для экрана цвет показывается светлее."
                 ))
-                .size(12.0)
+                .size(font::NOTE)
                 .color(palette::text_weak()),
             );
         }
@@ -3708,7 +3709,7 @@ fn scheme_bar(ui: &mut Ui, scheme: &mut palette::VisualScheme) {
             pos2(x, y + HANDLE + 5.0),
             egui::Align2::CENTER_TOP,
             text,
-            egui::FontId::proportional(12.5),
+            egui::FontId::proportional(font::NOTE),
             palette::text_weak(),
         );
     };

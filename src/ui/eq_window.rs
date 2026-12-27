@@ -12,6 +12,7 @@
 //! playlist layout, a low window), it is a window of its own, as the
 //! settings are (`super::OwnWindow`).
 
+use crate::ui::font;
 use egui::{Align, Layout, Pos2, Rect, RichText, pos2, vec2};
 
 use crate::audio::dsp::DspSettings;
@@ -119,7 +120,7 @@ fn held_bar(ui: &mut egui::Ui, held: &Held) {
             pos2(bar.left() - 6.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             tr!(format!("{number} dB"), format!("{number} дБ")),
-            egui::FontId::proportional(11.0),
+            egui::FontId::proportional(font::MARK),
             palette::text_weak(),
         );
     }
@@ -133,7 +134,7 @@ fn held_bar(ui: &mut egui::Ui, held: &Held) {
 /// small beside the cross: a raised band is heard with it or without it.
 /// A click turns it on or off, as the Sound page's switch.
 fn limiter_state(ui: &mut egui::Ui, dsp: &mut DspSettings) {
-    let font = egui::FontId::proportional(13.0);
+    let font = egui::FontId::proportional(font::TEXT);
     let mut job = egui::text::LayoutJob::default();
     let format = |color| egui::TextFormat::simple(font.clone(), color);
     job.append(
@@ -168,7 +169,7 @@ fn limiter_state(ui: &mut egui::Ui, dsp: &mut DspSettings) {
 /// the enhancer, as loud as with them; greyed with nothing to compare.
 fn compare_button(ui: &mut egui::Ui, dsp: &DspSettings, compare: &mut bool) {
     // The selection's colour alone is hardly seen on the window's ground.
-    let text = RichText::new(tr!("Unprocessed", "Без обработки")).size(13.0);
+    let text = RichText::new(tr!("Unprocessed", "Без обработки")).size(font::TEXT);
     let button = if *compare {
         egui::Button::new(text.color(palette::accent()))
             .stroke(egui::Stroke::new(1.0, palette::accent()))

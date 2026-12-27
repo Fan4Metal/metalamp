@@ -163,6 +163,23 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, selected: bool, tip: &str) -> Respon
     response
 }
 
+/// The sizes of the texts, in points; the larger ones, of headlines, are
+/// where they are drawn. There were eleven from 10 to 15 by half a point,
+/// alike to the eye and none of them the rule.
+pub mod font {
+    /// The least: marks on a scale, a badge.
+    pub const MARK: f32 = 11.0;
+    /// What is said under or beside something: hints, the status line (at 12
+    /// the settings' hints were visibly harder to read).
+    pub const NOTE: f32 = 12.5;
+    /// Tables, buttons (egui's own body is as large).
+    pub const TEXT: f32 = 13.0;
+    /// A row that is read by itself: a setting's name, a line of lyrics.
+    pub const LIST: f32 = 14.0;
+    /// A small window's title, a tab.
+    pub const HEAD: f32 = 15.0;
+}
+
 /// A menu's line with the key of `cmd` at its right end, weak, as Windows'
 /// menus have it (a tooltip has it in brackets, `keymap::with_key`).
 pub fn menu_item(text: &str, cmd: crate::keymap::Cmd) -> egui::Button<'static> {
@@ -504,6 +521,39 @@ pub fn take_leaving_key(ui: &Ui, field: &egui::Response) -> bool {
 #[cfg(test)]
 mod tests {
     use super::notches;
+
+    /// A text's size is one of `font`'s, not a number of its own (the
+    /// scenes of `visual`, drawn to their own scale, and the tests' sheets
+    /// apart).
+    #[test]
+    fn the_texts_sizes_are_the_named_ones() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() && !path.ends_with("visual") {
+                    files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui"), &mut found);
+        assert!(found.len() > 15);
+        for path in found.iter().filter(|p| !p.ends_with("theme_frames.rs")) {
+            let text = std::fs::read_to_string(path).unwrap();
+            for (n, line) in text.lines().enumerate() {
+                let own = [".size(1", "proportional(1", "monospace(1"]
+                    .iter()
+                    .filter(|_| !line.contains("Spinner"))
+                    .filter_map(|start| line.split_once(start))
+                    .filter_map(|(_, rest)| rest.split_once(')'))
+                    .filter_map(|(size, _)| format!("1{size}").parse::<f32>().ok())
+                    .any(|size| size < 16.0);
+                assert!(!own, "{}:{}: {line}", path.display(), n + 1);
+            }
+        }
+    }
 
     #[test]
     fn small_wheel_deltas_add_up() {

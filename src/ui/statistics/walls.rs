@@ -3,6 +3,7 @@
 //! (`years`), the shelf of albums not heard yet (`shelf`) and the lists of
 //! tracks and artists with their covers (`list`).
 
+use crate::ui::font;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
@@ -532,7 +533,7 @@ pub fn years(ui: &Ui, cx: &mut Cx<'_>, rect: Rect, id: Id, piles: Piles) {
     painter.add(mesh);
 
     // The counts over the piles, the years under them.
-    let font = FontId::proportional(10.5);
+    let font = FontId::proportional(font::MARK);
     let step = [1u16, 2, 5, 10, 20, 50]
         .into_iter()
         .find(|&k| slot * f32::from(k) >= 40.0)
@@ -550,7 +551,7 @@ pub fn years(ui: &Ui, cx: &mut Cx<'_>, rect: Rect, id: Id, piles: Piles) {
                 pos2(x, foot + 5.0),
                 Align2::CENTER_TOP,
                 name.to_string(),
-                FontId::proportional(11.0),
+                FontId::proportional(font::MARK),
                 colour,
             );
         }
@@ -637,8 +638,8 @@ pub fn shelf(ui: &Ui, cx: &mut Cx<'_>, rect: Rect, id: Id) {
             palette::text()
         };
         for (y, text, size, colour) in [
-            (6.0, title, 12.5, bright),
-            (22.0, artist, 11.5, palette::text_weak()),
+            (6.0, title, font::NOTE, bright),
+            (22.0, artist, font::NOTE, palette::text_weak()),
         ] {
             let g = elided(ui.painter(), text, FontId::proportional(size), colour, side);
             ui.painter().galley(pos2(left, at.bottom() + y), g, colour);
@@ -704,7 +705,7 @@ pub fn list(ui: &Ui, cx: &mut Cx<'_>, rect: Rect, id: Id, items: &[Item], every:
             pos2(row.left() + RANK - 9.0, y),
             Align2::RIGHT_CENTER,
             (i + 1).to_string(),
-            FontId::proportional(12.5),
+            FontId::proportional(font::NOTE),
             if i < 3 {
                 palette::accent()
             } else {
@@ -717,8 +718,8 @@ pub fn list(ui: &Ui, cx: &mut Cx<'_>, rect: Rect, id: Id, items: &[Item], every:
         );
         cover(ui, atlas, item.album, at, 4.0);
         for (dy, text, size, colour) in [
-            (-15.5, &item.title, 13.0, palette::text()),
-            (1.5, &item.note, 11.5, palette::text_weak()),
+            (-15.5, &item.title, font::TEXT, palette::text()),
+            (1.5, &item.note, font::NOTE, palette::text_weak()),
         ] {
             let g = elided(
                 painter,
@@ -741,7 +742,7 @@ pub fn list(ui: &Ui, cx: &mut Cx<'_>, rect: Rect, id: Id, items: &[Item], every:
             pos2(bar.right() + 6.0, y),
             Align2::LEFT_CENTER,
             crate::format::number(item.value),
-            FontId::proportional(12.5),
+            FontId::proportional(font::NOTE),
             if hovered {
                 palette::text()
             } else {

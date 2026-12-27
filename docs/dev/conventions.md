@@ -12,6 +12,7 @@
 - The release profile has `panic = "unwind"` and no console: other crates' parsers of the user's files (lofty's tags in the scan, the covers, the file info) run under `guard::catch`, so a panic on a damaged file is that file left out and logged (the scan would meet it at every start); any other panic shows a message box (`main::install_panic_hook`) and aborts. Unwinding made the exe 22 % larger (9.9 to 12.0 MB). `f32::clamp` panics when its bounds cross; sizes read from files may be 0.
 
 - Commits in this repository end with a `Co-Authored-By:` trailer naming the Claude model doing the work, e.g. `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (the user's decision; it overrides the global "no Co-Authored-By" rule for this repo only).
+- A text's size is one of `ui::font`'s five (`MARK` 11, `NOTE` 12.5, `TEXT` 13, `LIST` 14, `HEAD` 15; larger ones, of headlines, where they are drawn), tested; the visualizations have their own scale. A menu's line with a key is `ui::menu_item` or `menu_tick`.
 
 ## Build and release
 

@@ -16,6 +16,7 @@
 //! player's window back (`win::hook_show`), the right button sends it
 //! away. A notice while another shows replaces it in place.
 
+use crate::ui::font;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -283,7 +284,7 @@ fn render(renderer: &mut Renderer, scale: f32, card: &Card, cover: Option<ColorI
         let width = right - x;
         let top = card_rect.top() + PAD + 3.0;
         // The place on the left, what happened on the right.
-        let small = FontId::proportional(11.5);
+        let small = FontId::proportional(font::NOTE);
         let heading = p.layout_no_wrap(card.heading.clone(), small.clone(), palette::text_weak());
         let heading_w = heading.size().x;
         p.galley(pos2(right - heading_w, top - 1.0), heading, palette::text_weak());
@@ -296,7 +297,7 @@ fn render(renderer: &mut Renderer, scale: f32, card: &Card, cover: Option<ColorI
         );
         p.galley(pos2(x, top - 1.0), place, palette::accent());
         // The title with its length after it, on one base line.
-        let length = p.layout_no_wrap(card.length.clone(), FontId::proportional(13.0), palette::text_weak());
+        let length = p.layout_no_wrap(card.length.clone(), FontId::proportional(font::TEXT), palette::text_weak());
         let length_w = if card.length.is_empty() { 0.0 } else { length.size().x + 8.0 };
         let title = crate::ui::elided(
             p,
@@ -315,7 +316,7 @@ fn render(renderer: &mut Renderer, scale: f32, card: &Card, cover: Option<ColorI
         let artist = crate::ui::elided(
             p,
             card.artist.clone(),
-            FontId::proportional(13.5),
+            FontId::proportional(font::TEXT),
             palette::text(),
             width,
         );
@@ -323,7 +324,7 @@ fn render(renderer: &mut Renderer, scale: f32, card: &Card, cover: Option<ColorI
         let album = crate::ui::elided(
             p,
             card.album.clone(),
-            FontId::proportional(12.5),
+            FontId::proportional(font::NOTE),
             palette::text_weak(),
             width,
         );

@@ -12,6 +12,7 @@
 //! its own under the program's, with a title and a cross
 //! (`super::OwnWindow`).
 
+use crate::ui::font;
 use egui::{Align, Layout, Pos2, Rect, RichText, Vec2, pos2, vec2};
 
 use crate::palette::{self, Look, VisualScheme};
@@ -324,7 +325,7 @@ fn content(ui: &mut egui::Ui, scheme: &mut VisualScheme, look: Look, visual: Vis
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(window_title())
-                .size(15.0)
+                .size(font::HEAD)
                 .strong()
                 .color(palette::text_bright()),
         );

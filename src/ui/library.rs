@@ -10,6 +10,7 @@
 //! search, the choice or a sort changed (a few milliseconds for 5000
 //! tracks): the panes then only paint the rows in sight.
 
+use crate::ui::font;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -888,7 +889,7 @@ pub fn show(
             rest.center(),
             Align2::CENTER_CENTER,
             text,
-            FontId::proportional(14.0),
+            FontId::proportional(font::LIST),
             palette::text_weak(),
         );
         // No artists' pane for letters to go to.
@@ -1059,7 +1060,7 @@ fn view_row(
     let galley = crate::ui::elided(
         &painter,
         name,
-        FontId::proportional(13.0),
+        FontId::proportional(font::TEXT),
         palette::text(),
         cx - 10.0 - text_left,
     );
@@ -1208,7 +1209,7 @@ fn view_item(ui: &mut Ui, item: ViewItem) -> bool {
     );
     let mut right = rect.right() - 6.0;
     if let Some(keys) = shortcut {
-        let g = painter.layout_no_wrap(keys, FontId::proportional(12.0), palette::text_weak());
+        let g = painter.layout_no_wrap(keys, FontId::proportional(font::NOTE), palette::text_weak());
         right -= g.size().x;
         painter.galley(pos2(right, cy - g.size().y / 2.0), g, palette::text_weak());
         right -= 16.0;
@@ -1217,7 +1218,7 @@ fn view_item(ui: &mut Ui, item: ViewItem) -> bool {
     let g = crate::ui::elided(
         painter,
         name.to_owned(),
-        FontId::proportional(14.0),
+        FontId::proportional(font::LIST),
         text,
         right - left,
     );
@@ -2009,7 +2010,7 @@ fn covers_header(ui: &mut Ui, rect: Rect, sort: &mut Option<Sort>, albums: usize
     let painter = ui.painter().clone();
     painter.rect_filled(rect, 0.0, palette::header_bg());
     let cy = rect.center().y;
-    let text = |text: String, color| painter.layout_no_wrap(text, FontId::proportional(13.0), color);
+    let text = |text: String, color| painter.layout_no_wrap(text, FontId::proportional(font::TEXT), color);
     let at = |x: f32, galley: std::sync::Arc<egui::Galley>| {
         painter.galley(pos2(x, cy - galley.size().y / 2.0), galley, palette::header_text());
     };
@@ -2300,7 +2301,7 @@ fn albums_grid(
                         palette::list_text()
                     },
                 );
-                let g2 = line(second, 11.5, palette::text_weak());
+                let g2 = line(second, font::NOTE, palette::text_weak());
                 let y = cover.bottom() + 6.0;
                 painter.galley(
                     pos2(cell.center().x - g1.size().x / 2.0, y),
