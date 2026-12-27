@@ -19,8 +19,10 @@ MetalAMP's enhancer (Settings → Sound, and the Sound tuning window) is a multi
 ## Place in the sound chain
 
 ```
-decoder → loudness gain → equalizer → enhancer → balance and mono → limiter → WASAPI
+decoder → loudness gain → enhancer → equalizer → balance and mono → limiter → WASAPI
 ```
+
+The equalizer stood before the enhancer at first. The enhancer's gain control then took a raised band back: of a slider at +6 dB 1.5–3.8 dB were left, and the neighbouring bands moved the other way by up to 1.9 dB. After it, the equalizer does what its sliders show.
 
 The enhancer runs on the audio thread for each block written to the device. Its output is lowered by a fixed 6 dB (`OUTPUT_TRIM_DB`) so that its peaks rarely pass full scale; the reasons for this value are given under [Output level and peaks](#output-level-and-peaks). While the enhancer is on, the limiter after it has a switch of its own, off by default.
 

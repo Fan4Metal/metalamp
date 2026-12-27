@@ -1,6 +1,7 @@
 //! The sound processing between the decoder and the device, on the audio
 //! thread, a block at a time: the track's loudness gain (`normalize`),
-//! the ten-band equalizer, the enhancer, the balance and mono
+//! the enhancer, the ten-band equalizer (after it: before it, the
+//! enhancer's gain control took a raised band back), the balance and mono
 //! (`channels.rs`, on whether the rest is or not), and a look-ahead
 //! limiter after them whenever any of the first three is on, so nothing
 //! clips (unless its switch in effect is off, `limiter_enabled`: then what
@@ -261,6 +262,9 @@ impl Chain {
             for x in frame.iter_mut() {
                 *x *= self.gain as f32;
             }
+        }
+        self.enhancer.process(samples);
+        for frame in samples.chunks_exact_mut(self.channels) {
             if (self.eq_mix - eq_target).abs() > 1e-7 {
                 self.eq_mix += (eq_target - self.eq_mix) * self.eq_slide;
             } else {
@@ -276,7 +280,6 @@ impl Chain {
                 };
             }
         }
-        self.enhancer.process(samples);
         self.channels_stage.process(samples, s.balance, s.mono);
         self.limiter.set_fast(self.enhancer.active());
         self.limiter.process_enabled(samples, limiting);
@@ -521,6 +524,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The enhancer on, a slider still does what it shows: its gain
+    /// control does not take a raised band back.
+    #[test]
+    fn the_equalizer_is_whole_with_the_enhancer() {
+        let level = |band: f32| {
+            let mut settings = DspSettings {
+                enhancer: true,
+                eq: true,
+                ..Default::default()
+            };
+            settings.bands[4] = band;
+            let mut c = Chain::new(48000, 1, &settings);
+            let hz = f64::from(eq::BANDS[4]);
+            let mut s: Vec<f32> = (0..96000)
+                .map(|i| {
+                    0.05 * (std::f64::consts::TAU * hz * f64::from(i) / 48000.0).sin() as f32
+                })
+                .collect();
+            c.process(&mut s, 1.0);
+            biquad::gain_to_db(s[48000..].iter().fold(0f32, |m, x| m.max(x.abs())))
+        };
+        let raised = level(6.0) - level(0.0);
+        assert!((raised - 6.0).abs() < 0.1, "{raised}");
     }
 
     /// A quieter volume leaves the limiter that much more room, and none
