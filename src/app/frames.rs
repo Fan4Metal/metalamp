@@ -54,7 +54,48 @@ impl Shot {
         self
     }
 
+    /// The heights at which a press on the right edge is some widget's,
+    /// not the window's.
+    fn edge_taken(&self) -> Vec<(f32, Option<Rect>)> {
+        let mut taken = Vec::new();
+        self.run(|size, step, ctx| {
+            for y in (20..size.y as usize - 20).step_by(28) {
+                let pos = pos2(size.x - 2.0, y as f32);
+                let press = |pressed| Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                step(vec![Event::PointerMoved(pos)]);
+                step(vec![press(true)]);
+                step(vec![Event::PointerMoved(pos + vec2(12.0, 0.0))]);
+                let dragged = ctx.dragged_id().and_then(|id| ctx.read_response(id));
+                // The window's strip is as high as the window.
+                let rect = dragged.map(|r| r.rect);
+                if rect.is_none_or(|r| r.height() < size.y) {
+                    taken.push((pos.y, rect));
+                }
+                step(vec![press(false)]);
+            }
+        });
+        taken
+    }
+
     fn draw(&self, dir: &str) {
+        self.run(|size, step, _| {
+            let mut last = Vec::new();
+            for _ in 0..30 {
+                last = step(Vec::new());
+            }
+            let [w, h] = [size.x as usize, size.y as usize];
+            crate::ui::raster::save(&format!("{dir}/{}.png", self.name), &[last], [w, h]);
+        });
+    }
+
+    /// The program as the shot has it, handed to `then` with its size and
+    /// what moves it on by a frame of the events given and draws it.
+    fn run(&self, then: impl FnOnce(Vec2, &mut dyn FnMut(Vec<Event>) -> crate::ui::raster::Picture, &egui::Context)) {
         let mut settings = Settings::load();
         // Nothing that reaches out of the pictures.
         settings.check_updates = false;
@@ -117,12 +158,7 @@ impl Shot {
                 step(&mut app, vec![event]);
             }
         }
-        let mut last = Vec::new();
-        for _ in 0..30 {
-            last = step(&mut app, Vec::new());
-        }
-        let [w, h] = [self.size.x as usize, self.size.y as usize];
-        crate::ui::raster::save(&format!("{dir}/{}.png", self.name), &[last], [w, h]);
+        then(self.size, &mut |events| step(&mut app, events), &cc.egui_ctx);
         println!("{} {:?}", self.name, start.elapsed());
     }
 }
@@ -149,6 +185,7 @@ fn shots() -> Vec<Shot> {
         shot("main_table").with(|s| s.album_view = AlbumView::Table),
         shot("main_small").sized(900.0, 560.0),
         shot("main_classic").with(|s| s.bar_layout = BarLayout::Classic),
+        shot("main_wide").with(|s| s.playlist_visible = false),
         shot("main_start").with(|s| s.library_folders.clear()),
         shot("main_playlist")
             .sized(420.0, 700.0)
@@ -261,6 +298,23 @@ fn shots() -> Vec<Shot> {
 /// `METALAMP_DATA=<a copy of the settings' folder> METALAMP_FRAMES_DIR=<folder>
 /// cargo test program_frames -- --ignored`: `METALAMP_ONLY=<name>,…` those
 /// whose names begin so, `METALAMP_THEME=<a theme>`, `METALAMP_EN=1`.
+/// With no playlist the library reaches the window's right edge, which
+/// still resizes it, all the way down, over the covers and the table.
+#[test]
+#[ignore = "needs a copy of the settings' folder"]
+fn the_librarys_right_edge_resizes() {
+    std::env::var("METALAMP_DATA").expect("METALAMP_DATA=<a copy of the settings' folder>");
+    for view in [AlbumView::Grid, AlbumView::Table] {
+        let taken = shot("edge")
+            .with(move |s| {
+                s.playlist_visible = false;
+                s.album_view = view;
+            })
+            .edge_taken();
+        assert!(taken.is_empty(), "{view:?}: {taken:?}");
+    }
+}
+
 #[test]
 #[ignore = "writes picture files"]
 fn program_frames() {

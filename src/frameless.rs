@@ -38,6 +38,13 @@ pub fn inside_edges(ctx: &egui::Context, rect: egui::Rect) -> egui::Rect {
     }
 }
 
+/// `rect` less the strip along the window's right edge alone: for a list
+/// that reaches it, whose scroll bar stands there, its other sides kept.
+pub fn off_right_edge(ctx: &egui::Context, mut rect: egui::Rect) -> egui::Rect {
+    rect.max.x = rect.max.x.min(inside_edges(ctx, rect).max.x);
+    rect
+}
+
 /// Strips along the edges and squares at the corners hand a drag to
 /// Windows (`ViewportCommand::BeginResize`), as a sizing frame would.
 /// Placed before the panels, so that their widgets near an edge still take

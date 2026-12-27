@@ -933,7 +933,7 @@ pub fn show(
         settings.artists_width = (width + d).max(160.0);
         changed = true;
     }
-    if let Some(d) = splitter(ui, split_h, "split_tracks", false) {
+    if let Some(d) = splitter(ui, crate::frameless::off_right_edge(ui.ctx(), split_h), "split_tracks", false) {
         settings.tracks_height = (height - d).max(100.0);
         changed = true;
     }
@@ -2123,6 +2123,8 @@ fn albums_grid(
 
     let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
     ui.painter().rect_filled(body, 0.0, palette::list_bg());
+    // Off the window's right edge, as the tables.
+    let body = crate::frameless::off_right_edge(&ctx, body);
     // Ctrl and the wheel over the grid: larger or smaller covers (egui
     // keeps a scroll area still while Ctrl is held).
     if ui.rect_contains_pointer(body) && ui.input(|i| i.modifiers.command) {

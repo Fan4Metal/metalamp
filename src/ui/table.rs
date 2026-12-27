@@ -235,6 +235,9 @@ impl Table<'_> {
 
         // The rows.
         let body = Rect::from_min_max(pos2(full.left(), header.bottom()), full.max);
+        // Off the window's right edge, which resizes it: the rows (they
+        // drag) and the scroll bar would take its presses.
+        let body = crate::frameless::off_right_edge(ui.ctx(), body);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body));
         let mut scroll = egui::ScrollArea::both()
             .id_salt(self.id.with("rows"))
@@ -419,6 +422,9 @@ pub fn header_row(
     let ui = &mut ui;
     let painter = ui.painter().clone();
     painter.rect_filled(header, 0.0, palette::header_bg());
+    // Painted to the window's edges, but not taking their presses: the
+    // titles and the columns' edges drag, and the window's edges resize it.
+    ui.set_clip_rect(crate::frameless::inside_edges(ui.ctx(), ui.clip_rect()));
     let n = columns.len();
     widths.resize(n, 100.0);
     let mut out = HeaderResponse::default();
@@ -757,6 +763,58 @@ mod tests {
         assert_eq!(sel.iter().copied().collect::<Vec<_>>(), [3, 5, 6]);
         click_select(&mut sel, &mut anchor, 1, egui::Modifiers::NONE);
         assert_eq!(sel.iter().copied().collect::<Vec<_>>(), [1]);
+    }
+
+    /// A press on the window's right edge resizes the window, on the rows,
+    /// the scroll bar and the header alike.
+    #[test]
+    fn the_windows_edge_is_not_the_tables() {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 300.0));
+        let ctx = egui::Context::default();
+        let columns = [Column::left("a"), Column::left("b")];
+        let (mut widths, mut sort) = (vec![100.0, 100.0], None);
+        let mut arrangement = Arrangement::default();
+        let mut drag = |x: f32, y: f32| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: pos2(x, y),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let moved = |by: f32| egui::Event::PointerMoved(pos2(x + by, y));
+            let mut resized = false;
+            for events in [vec![moved(0.0)], vec![button(true)], vec![moved(20.0)], vec![button(false)], vec![]] {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    crate::frameless::resize_edges(ui, true);
+                    Table {
+                        id: egui::Id::new("t"),
+                        columns: &columns,
+                        widths: &mut widths,
+                        sort: &mut sort,
+                        arrangement: &mut arrangement,
+                        rows: 200,
+                        scroll_to: None,
+                        drag: true,
+                    }
+                    .show(ui, &mut |_, _| String::new(), &|_| (false, false));
+                });
+                out.textures_delta.clear();
+                resized |= out.viewport_output.values().flat_map(|v| &v.commands).any(|c| {
+                    matches!(c, egui::ViewportCommand::BeginResize(egui::ResizeDirection::East))
+                });
+            }
+            resized
+        };
+        // The header, the scroll bar's handle at the top, its track, low.
+        for y in [HEADER_HEIGHT / 2.0 + 8.0, 40.0, 150.0, 280.0] {
+            assert!(drag(398.0, y), "{y}");
+            assert!(!drag(380.0, y), "{y}");
+        }
     }
 
     #[test]
