@@ -141,12 +141,20 @@ impl Renderer {
             let y1 = (hi.y.ceil().min(cy1).max(0.0) as usize).min(h);
             let colour = |i: usize| v[i].color.to_array().map(|c| c as f32 / 255.0);
             let (ca, cb, cc) = (colour(0), colour(1), colour(2));
+            // A pixel right on an edge two triangles share goes to one of
+            // them, as on a graphics card, else it is painted twice and a
+            // line shows: the edge runs one way round in one and the other
+            // way in the other, so its way tells whose it is.
+            let owns = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| {
+                let way: Vec2 = (p[b] - p[a]) * area.signum();
+                way.y < 0.0 || (way.y == 0.0 && way.x > 0.0)
+            });
             for y in y0..y1 {
                 for x in x0..x1 {
                     let q = vec2(x as f32 + 0.5, y as f32 + 0.5);
                     let edge = |a: Vec2, b: Vec2| (b - a).x * (q - a).y - (b - a).y * (q - a).x;
                     let l = [edge(p[1], p[2]), edge(p[2], p[0]), edge(p[0], p[1])].map(|e| e / area);
-                    if l.iter().any(|&l| l < 0.0) {
+                    if l.iter().zip(owns).any(|(&l, owns)| l < 0.0 || (l == 0.0 && !owns)) {
                         continue;
                     }
                     let mut src: [f32; 4] =
@@ -210,4 +218,30 @@ pub fn save(path: &str, frames: &[Picture], size: [usize; 2]) {
         image::ColorType::Rgb8,
     )
     .unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fan's triangles share edges that run through the pixels' middles:
+    /// each pixel is painted once all the same.
+    #[test]
+    fn an_edge_two_triangles_share_is_painted_once() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(21.0, 21.0));
+        let half = Color32::from_rgba_premultiplied(100, 100, 100, 0);
+        let picture = Renderer::new(1.0).frame(rect, Color32::BLACK, |painter| {
+            let mut fan = Mesh::default();
+            fan.colored_vertex(egui::pos2(10.5, 10.5), half);
+            let round = [(0.0, 0.0), (10.5, 0.0), (21.0, 0.0), (21.0, 10.5), (21.0, 21.0), (10.5, 21.0), (0.0, 21.0), (0.0, 10.5)];
+            for (i, (x, y)) in round.into_iter().enumerate() {
+                fan.colored_vertex(egui::pos2(x, y), half);
+                fan.add_triangle(0, 1 + i as u32, 1 + (i as u32 + 1) % 8);
+            }
+            painter.add(fan);
+        });
+        for (i, p) in picture.iter().enumerate() {
+            assert!((p[0] - 100.0 / 255.0).abs() < 1e-3, "{},{}: {}", i % 21, i / 21, p[0]);
+        }
+    }
 }
