@@ -1,7 +1,7 @@
 //! The own scheme's panel, opened by its swatch in the visualization's
 //! menu: the scheme's colours, how the visualization shown lays them out
 //! and the tools (`settings::scheme_editor`, shared with the settings'
-//! General page). It hangs under the display as a menu does, so the
+//! Visualization page). It hangs under the display as a menu does, so the
 //! visualization itself shows each change: it has no title and cannot be
 //! moved, it follows the display, and a click outside it or Esc close it.
 //! A click on the display closes it too, and does not go on to the next

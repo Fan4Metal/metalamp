@@ -465,12 +465,12 @@ impl Action {
             ),
             Action::Next => tr!("Next track", "Следующий трек"),
             Action::SeekBack => tr!(
-                "Seek back (the step is on the General page)",
-                "Перемотка назад (шаг — на странице «Общие»)"
+                "Seek back (the step is on the Player page)",
+                "Перемотка назад (шаг — на странице «Плеер»)"
             ),
             Action::SeekForward => tr!(
-                "Seek forward (the step is on the General page)",
-                "Перемотка вперёд (шаг — на странице «Общие»)"
+                "Seek forward (the step is on the Player page)",
+                "Перемотка вперёд (шаг — на странице «Плеер»)"
             ),
             Action::Repeat => tr!(
                 "Repeat: off, the playlist, the track",

@@ -87,7 +87,7 @@ Albums are grouped by album artist (else artist) and album title, whatever the y
 
 - **Artists**: the name, the number of albums and of tracks; **All** at the top shows the whole library.
 - **Favourites**: an album is starred by **Add to favourites** in its menu and is marked with a star on its cover; the **★ Favourites** row under **All** shows the starred albums of every artist, the latest first. In the albums' table a starred album has a star in the first column; sorting by that column puts the favourites first. The row appears while any starred album is shown (a view of the library and the search narrow it as they narrow the artists). **Remove from favourites** in the album's menu takes the star away. An album keeps its star through a new reading of the library, its tags edited and its files renamed; the list is kept in `favorites.json` next to the settings.
-- **Albums**: covers with the title and the year (or the artist), or a table with a star for a favourite album, the artist, title, year, number of tracks, genre, length and size; a button on the bar shows the view in use and switches to the other one (its right button lists both and sets the covers' size; so do `Ctrl` and the wheel over the covers). By default, a cover comes from the first track with an embedded picture, with the album's folder (`folder`, `cover`, `front`, `albumart`, JPEG or PNG) as a fallback. **General → Covers → Source priority** can put the folder first; a missing or unreadable picture falls back to the other source. Thumbnails are kept in the `covers` folder.
+- **Albums**: covers with the title and the year (or the artist), or a table with a star for a favourite album, the artist, title, year, number of tracks, genre, length and size; a button on the bar shows the view in use and switches to the other one (its right button lists both and sets the covers' size; so do `Ctrl` and the wheel over the covers). By default, a cover comes from the first track with an embedded picture, with the album's folder (`folder`, `cover`, `front`, `albumart`, JPEG or PNG) as a fallback. **Library → Covers → Source priority** can put the folder first; a missing or unreadable picture falls back to the other source. Thumbnails are kept in the `covers` folder.
 - **Tracks**: number, title, length, album, year, artist, genre, bit rate, rating, plays, the day of the last play and the day the track came into the library (for the tracks of an older index and of a library's first reading, the file's time); the track playing is shown in the colour of the controls (by default).
 - **Plays and ratings**: a play counts once a track has been heard for half its length or four minutes, whichever comes first (time actually heard: a seek or a pause does not count). Ratings of one to five stars are set by the right button's **Rating** menu. Plays and ratings are kept in `stats.json` next to the settings; the music's files are not written.
 - **Columns**: a click on a column's header sorts by that column, a second click reverses the order, a third returns to the library's order; a column's right edge is dragged to change its width (a double click on it fits the column to its longest text, as in Windows' lists); a column's header is dragged to another place to move the column, and the right button on the headers lists the columns to show or hide, with **Columns as they were**. The borders between the panes move too. Columns that do not fit in a pane scroll sideways (the scroll bar, or `Shift` with the mouse wheel).
@@ -187,7 +187,7 @@ Their text can be selected and copied.
 <details>
 <summary>How an MP3's tags are written</summary>
 
-Chosen in the settings window (General, **Tags**):
+Chosen in the settings window (Library, **Tags**):
 
 - **The ID3v2 version**: by default the file's own, and 2.3, which every program and device reads, for a file without a tag; or the file's own and 2.4 for a new tag; or always 2.3 or 2.4.
 - **ID3v1**, the short tag old players and car stereos read, read and written in the code page of Windows (Cyrillic as Windows-1251) or in one chosen in the settings (Windows-1251, 1252, 1250, DOS 866, KOI8-R), for files made on a Windows of another language; when it is changed, the library reads again the MP3s whose tags hold letters other than Latin ones; and **APE**, left by foobar2000 and MP3Gain: by default they get the same fields when the file has them, so they do not keep the old values; they can also be removed or left as they were, and ID3v1 can be written into every file.
@@ -202,13 +202,13 @@ Chosen in the settings window (General, **Tags**):
 - **The cover's menu**: the right button on the cover (or a click, when there is no cover) opens its menu with **Choose a picture…**, the folder's picture (for example `cover.jpg`, when the folder has one) and **Remove the cover**; a JPEG or PNG file dropped on the window does the same. Outside editing, these start it.
 - **Writing**: the new cover is shown at once and written with the fields by **Save**, as the front cover of the file shown or of all the files at once, in place of the cover the tag had; the tag's other pictures (a back cover, a booklet) are kept.
 - **Size**: the same menu sets the largest side of a cover in the tag: as it is, 600 (the default), 1000 or 1500 pixels, or a size of one's own from 100 to 8192 typed in the field after them; a larger picture is made that large and written as JPEG, so that each track of an album does not carry megabytes of it. The choice is kept, and a new cover waiting to be saved is made again for it; under the title the window says the picture's size and the size it will be written at.
-- **Save as folder.jpg** in the same menu writes the cover shown into the files' folder at once (**Replace folder.jpg** when the folder has one); the source priority in **General → Covers** determines whether the library and player prefer the embedded or folder picture; tags have priority by default.
+- **Save as folder.jpg** in the same menu writes the cover shown into the files' folder at once (**Replace folder.jpg** when the folder has one); the source priority in **Library → Covers** determines whether the library and player prefer the embedded or folder picture; tags have priority by default.
 
 </details>
 
 ### Window and player bar
 
-The window has two layouts (the settings window, General, **Window**): with the library (the player bar, the library and the playlist beside it) and **Player and playlist**, as in the early Winamp; `Alt+L` switches between them. The right button on the title row (on its free space or the icon) opens the window's menu: the library and the playlist, ticked while shown, the mini player, keeping the window over the others, minimizing to the tray and the program only in the tray, the statistics, the settings, About and Exit, each with its key. In the default bar the player is on the left and a visualization on the right; the mouse wheel anywhere over the title row and the player bar changes the volume by the volume step (5 % by default).
+The window has two layouts (the settings window, Appearance, **Window**): with the library (the player bar, the library and the playlist beside it) and **Player and playlist**, as in the early Winamp; `Alt+L` switches between them. The right button on the title row (on its free space or the icon) opens the window's menu: the library and the playlist, ticked while shown, the mini player, keeping the window over the others, minimizing to the tray and the program only in the tray, the statistics, the settings, About and Exit, each with its key. In the default bar the player is on the left and a visualization on the right; the mouse wheel anywhere over the title row and the player bar changes the volume by the volume step (5 % by default).
 
 <details>
 <summary>The player bar</summary>
@@ -230,7 +230,7 @@ A narrow window with a player of its own on top (a display with the time over th
 <summary>The taskbar, the tray, the media keys</summary>
 
 - **Taskbar**: the program's button shows the position as its progress (yellow when paused) and has Previous, Play/Pause and Next under its thumbnail.
-- **Tray**: with **Minimize to the tray** (the settings window, General) an icon stays in the notification area: the window minimized leaves the taskbar for it, a click on the icon brings it back, and the icon's menu has Play/Pause, Stop, Previous, Next and Exit; its tooltip names the track playing. With **Only in the tray** the program has no taskbar button at all, shown or minimized, and the icon is always there. Both are also switched in the window's menu (the right button on the title row).
+- **Tray**: with **Minimize to the tray** (the settings window, Player) an icon stays in the notification area: the window minimized leaves the taskbar for it, a click on the icon brings it back, and the icon's menu has Play/Pause, Stop, Previous, Next and Exit; its tooltip names the track playing. With **Only in the tray** the program has no taskbar button at all, shown or minimized, and the icon is always there. Both are also switched in the window's menu (the right button on the title row).
 - **Track notices**: while the window is minimized (or in the tray), a small card by the notification area names each track as it starts for a few seconds: its place in the playlist, the title with its length, the artist, the album with its year and track number, and the cover. While the external input plays, the card names each track the other program goes on to, with "External input" in the place's stead and the cover the program tells (see [External input](#external-input)). The pointer over the card keeps it, a click brings the player's window back, the right button sends it away. It is not shown over a full-screen program or during a presentation. The settings window can also show it while the window is merely not active, turn it off, and set how long it stays.
 - **Media keys** of keyboards, headsets and remotes control the player also while another window is active, and Windows' media panel by the volume shows the track; the settings window can limit them to the player's window or turn them off.
 - **Volume keys** of keyboards and headsets can set the player's volume and mute it instead of the system's: always or only while the player's window is active (the settings window; off by default). A keyboard's volume knob (the wheel or the roller many keyboards have) works the same way: each notch it turns is a press of Volume up or down, so it turns the player's volume by the step, and pressing the knob, where it mutes, mutes the player. Bluetooth headphones that set the volume themselves stay the system's.
@@ -331,12 +331,12 @@ The playlist on the right (`Alt+E` shows or hides it) lists "Artist – Title" w
 <details>
 <summary>The line, dragging, the menu, the cover, the lyrics</summary>
 
-- **The line** is set on the General page of the settings: ready forms (title alone, title – artist, with the album or the year) or a template of one's own with the fields `%artist%`, `%title%`, `%album%`, `%albumartist%`, `%year%`, `%track%`, `%disc%`, `%genre%` and `%filename%`, where a part in square brackets is shown only when a field in it has something (`[%artist% – ]%title%`, the default); the numbers and the lengths can be hidden.
+- **The line** is set on the Player page of the settings: ready forms (title alone, title – artist, with the album or the year) or a template of one's own with the fields `%artist%`, `%title%`, `%album%`, `%albumartist%`, `%year%`, `%track%`, `%disc%`, `%genre%` and `%filename%`, where a part in square brackets is shown only when a field in it has something (`[%artist% – ]%title%`, the default); the numbers and the lengths can be hidden.
 - **Dragging**: tracks (the selection) and albums (from the table or the covers) are dragged from the library into the playlist, to the place a line shows. Entries are selected with `Ctrl` and `Shift`, dragged to another place, removed with `Delete`.
 - **Back**: `Ctrl+Z` (also in the right button's menu, and a button in an emptied playlist) brings the playlist back as it was before the last change: cleared, replaced by an album played, entries added, removed or moved; up to twenty changes, until the program is closed. A track still playing goes on; when the list brought back does not hold it, the track heard then goes on from where it was.
 - **The menu**: the right button's menu also has **Play next** (the entries moved right after the one playing), **Go to album** and **Go to artist**, which show an entry's album or artist in the library, and **Rating**.
 - **Under the list** a panel shows the lyrics of the track playing when it has any, else its cover (as large as the panel allows; a click on it opens the file info). The picture button in the playlist's bar shows or hides the panel; a round button in its top right corner, which appears under the pointer, switches it to the other one (the lyrics over the cover, the cover over the lyrics), and its right button chooses among **Lyrics if there are any, else the cover** (the default), the cover and the lyrics.
-- **The lyrics** of the track playing take the cover's place under the list (in the player and playlist layout the microphone's button opens them in a window of their own, which keeps its size and place; the player's keys work in it too; **Open in a window** in their menu moves them there from under the playlist, and **Show under the playlist** in the window's menu brings them back): from an `.lrc` file of the track's name beside it, else from its tag, else (unless turned off on the General page of the settings, **Lyrics**) from [LRCLIB](https://lrclib.net), an open database of lyrics, which is sent the artist, the title, the album and the length; what it answers is kept in the `lyrics` folder next to the settings. **Source priority** in the same section shows LRCLIB's lyrics before the file's own instead (the file's when LRCLIB has none). Synced lyrics light the line sung and keep it in sight, a click on a line goes to it, and the mouse wheel scrolls them by hand. The right button chooses what the panel shows, copies the lyrics or asks LRCLIB again; over lyrics of the tag or an `.lrc` file it offers **Show LRCLIB's lyrics**, which are then shown for that track from then on, until **Back to the tag's lyrics** (the file itself is not changed); such a choice for a track goes before the priority. Over LRCLIB's lyrics **Save into the tag** writes them into the file's tag, synced ones with their times (LRC), as the file info writes tags, so the file has them without the internet.
+- **The lyrics** of the track playing take the cover's place under the list (in the player and playlist layout the microphone's button opens them in a window of their own, which keeps its size and place; the player's keys work in it too; **Open in a window** in their menu moves them there from under the playlist, and **Show under the playlist** in the window's menu brings them back): from an `.lrc` file of the track's name beside it, else from its tag, else (unless turned off on the Library page of the settings, **Lyrics**) from [LRCLIB](https://lrclib.net), an open database of lyrics, which is sent the artist, the title, the album and the length; what it answers is kept in the `lyrics` folder next to the settings. **Source priority** in the same section shows LRCLIB's lyrics before the file's own instead (the file's when LRCLIB has none). Synced lyrics light the line sung and keep it in sight, a click on a line goes to it, and the mouse wheel scrolls them by hand. The right button chooses what the panel shows, copies the lyrics or asks LRCLIB again; over lyrics of the tag or an `.lrc` file it offers **Show LRCLIB's lyrics**, which are then shown for that track from then on, until **Back to the tag's lyrics** (the file itself is not changed); such a choice for a track goes before the priority. Over LRCLIB's lyrics **Save into the tag** writes them into the file's tag, synced ones with their times (LRC), as the file info writes tags, so the file has them without the internet.
 
 </details>
 
@@ -352,17 +352,41 @@ The playlist on the right (`Alt+E` shows or hides it) lists "Artist – Title" w
 
 ### Settings
 
-The settings window (`F5`, or `Ctrl+P`, or the gear in the library's bar) lists its pages on the left: **General**, **Sound**, **Keyboard shortcuts** and **Updates**. **Reset the page** puts the settings of the page shown back to their defaults; until something else is changed or the window is closed, **Undo the reset** in its place brings them back.
+The settings window (`F5`, or `Ctrl+P`, or the gear in the library's bar) lists its pages on the left: **Appearance**, **Visualization**, **Player**, **Library**, **Sound**, **Keyboard shortcuts** and **Updates**. **Reset the page** puts the settings of the page shown back to their defaults; until something else is changed or the window is closed, **Undo the reset** in its place brings them back.
 
 <details>
-<summary>General</summary>
+<summary>Appearance</summary>
 
-- **Interface**: the language; the theme (ten dark ones, among them dusk, plum, forest green, espresso and rose with a cast of their colour, and three light ones, sepia, lavender and white); the colour of the controls (the theme's own, the default, which changes with the theme, each theme having a colour that suits it, amber in the dark one; nine ready ones; or one's own, picked or typed as HEX, RGB or HSL); the colours of the selection and of the track playing (each from the colour of the controls, grey, slate, blue, teal, purple or one's own; the track playing also the brightest, white on a dark theme); the layout of the window and of the player bar (see [Window and player bar](#window-and-player-bar)); the visualization and its colours (see [Visualizations](#visualizations)).
-- **Covers**: **Source priority**, tags first (the default) or folder first, applied to the library and player without restarting; a missing or unreadable picture falls back to the other source. The tag editor always shows the embedded picture first.
-- **Playlist**: the line of an entry, the numbers and the lengths (see [The playlist](#the-playlist)).
+- **Interface**: the language; the layout of the window and of the player bar (see [Window and player bar](#window-and-player-bar)).
+- **Colours**: the theme (ten dark ones, among them dusk, plum, forest green, espresso and rose with a cast of their colour, and three light ones, sepia, lavender and white); the colour of the controls (the theme's own, the default, which changes with the theme, each theme having a colour that suits it, amber in the dark one; nine ready ones; or one's own, picked or typed as HEX, RGB or HSL); the colours of the selection and of the track playing (each from the colour of the controls, grey, slate, blue, teal, purple or one's own; the track playing also the brightest, white on a dark theme).
+
+</details>
+
+<details>
+<summary>Visualization</summary>
+
+- **Display**: the visualization, its switch and whether a click goes on to the next one (see [Visualizations](#visualizations)).
+- **Colours**: the visualization's colours, or one's own scheme.
+
+</details>
+
+<details>
+<summary>Player</summary>
+
 - **Playback**: the seek step (5 seconds by default, 1–60 s) and the volume step (5 % by default, 1–25 %).
-- **Media keys**: always, in the player's window only, or off; **Volume keys**: the player's always, in its window only, or never (the default), and their own step (2 % by default, 1–25 %; a volume knob sends a press a notch); **Minimize to the tray**, **Only in the tray**.
+- **Playlist**: the line of an entry, the numbers and the lengths (see [The playlist](#the-playlist)).
+- **Media keys**: always, in the player's window only, or off; **Volume keys**: the player's always, in its window only, or never (the default), and their own step (2 % by default, 1–25 %; a volume knob sends a press a notch).
+- **Tray**: **Minimize to the tray**, **Only in the tray**.
 - **Track notices**: while the window is minimized (the default), while it is not active, or never; how long a notice stays (4 seconds by default, 1–15 s).
+
+</details>
+
+<details>
+<summary>Library</summary>
+
+- **Folders**: the folders of music, added and removed here as well as in the folders' menu of the library's bar (**Reset the page** leaves them alone).
+- **Covers**: **Source priority**, tags first (the default) or folder first, applied to the library and player without restarting; a missing or unreadable picture falls back to the other source. The tag editor always shows the embedded picture first.
+- **Lyrics**: the search on the internet and which lyrics go first (see [The playlist](#the-playlist)).
 - **Tags**: how an MP3's tags are written (see [File info](#file-info)).
 
 </details>
@@ -399,8 +423,8 @@ The keys below are the defaults; those of the player's actions can be changed in
 | `Shift+V` | Stop after the current track (again: go on as usual); the Stop button is lit meanwhile, and the playlist's menu has it too |
 | `Ctrl+Right`, `B` | Next track |
 | `Ctrl+Left`, `Z` | Previous track (the start of the current one after its first 3 seconds) |
-| `Shift+Right` / `Shift+Left`, or `Right` / `Left` with the pointer over the player bar | Forward / back by the seek step (5 seconds by default; **Seek step** in the settings window, General, 1–60 s) |
-| `Ctrl+Up` / `Ctrl+Down`, or `Up` / `Down` with the pointer over the player bar | Volume up / down by the volume step (5 % by default; **Volume step** in the settings window, General, 1–25 %) |
+| `Shift+Right` / `Shift+Left`, or `Right` / `Left` with the pointer over the player bar | Forward / back by the seek step (5 seconds by default; **Seek step** in the settings window, Player, 1–60 s) |
+| `Ctrl+Up` / `Ctrl+Down`, or `Up` / `Down` with the pointer over the player bar | Volume up / down by the volume step (5 % by default; **Volume step** in the settings window, Player, 1–25 %) |
 | `M` | Mute |
 | `R` | Repeat: off, the playlist, the track |
 | `S` | Shuffle |

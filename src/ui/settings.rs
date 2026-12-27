@@ -23,6 +23,7 @@ use crate::settings::{
     Settings, TrackNotice, Visual, VolumeKeys, WindowLayout,
 };
 use crate::ui::icons::{self, Icon};
+use crate::ui::library::LibraryAction;
 use crate::update::{Status, Updates, release_url, version_of};
 
 /// The size of the window's content in points.
@@ -36,18 +37,32 @@ const RADIUS: u8 = 10;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     #[default]
-    General,
+    Look,
+    Visuals,
+    Player,
+    Library,
     Sound,
     Keys,
     Updates,
 }
 
 impl Page {
-    pub const ALL: [Page; 4] = [Page::General, Page::Sound, Page::Keys, Page::Updates];
+    pub const ALL: [Page; 7] = [
+        Page::Look,
+        Page::Visuals,
+        Page::Player,
+        Page::Library,
+        Page::Sound,
+        Page::Keys,
+        Page::Updates,
+    ];
 
     fn title(self) -> &'static str {
         match self {
-            Page::General => tr!("General", "Общие"),
+            Page::Look => tr!("Appearance", "Внешний вид"),
+            Page::Visuals => tr!("Visualization", "Визуализация"),
+            Page::Player => tr!("Player", "Плеер"),
+            Page::Library => tr!("Library", "Библиотека"),
             Page::Sound => tr!("Sound", "Звук"),
             Page::Keys => tr!("Keyboard shortcuts", "Горячие клавиши"),
             Page::Updates => tr!("Updates", "Обновления"),
@@ -57,9 +72,21 @@ impl Page {
     /// The line under the page's title.
     fn summary(self) -> &'static str {
         match self {
-            Page::General => tr!(
-                "The language, the theme and colour, the layout of the player bar, the media keys and how tags are written.",
-                "Язык, тема и цвет, вид панели плеера, медиаклавиши и запись тегов."
+            Page::Look => tr!(
+                "The language, the window's layout, the theme and the colours.",
+                "Язык, вид окна, тема и цвета."
+            ),
+            Page::Visuals => tr!(
+                "What the display of the player bar shows, and in what colours.",
+                "Что показывает дисплей панели плеера и какими цветами."
+            ),
+            Page::Player => tr!(
+                "The steps of seeking and the volume, the playlist's lines, the media keys, the tray and the notices.",
+                "Шаги перемотки и громкости, строки плейлиста, медиаклавиши, трей и уведомления."
+            ),
+            Page::Library => tr!(
+                "The folders of music, the covers, the lyrics and how tags are written.",
+                "Папки с музыкой, обложки, тексты песен и запись тегов."
             ),
             Page::Sound => tr!(
                 "The device the sound goes to; one loudness for every track, the limiter, the equalizer, the crossfade and the enhancer.",
@@ -92,6 +119,8 @@ pub struct Changed {
     pub keys: bool,
     /// The theme or the accent: `palette::set` and `apply`.
     pub look: bool,
+    /// A folder to add to the library or to take out of it.
+    pub library: Option<LibraryAction>,
     /// Anything to save.
     pub any: bool,
 }
@@ -126,6 +155,8 @@ pub struct SettingsDialog {
     /// stands in Reset's place until something is changed or the window
     /// is closed.
     was: Option<(Page, Box<Settings>, bool)>,
+    /// What the Library page asks of the folders (`Changed::library`).
+    asked: Option<LibraryAction>,
     /// What the Keys page shows: actions whose name or keys have it.
     key_filter: String,
     /// Open in a window of its own (decided as it opens), and that
@@ -135,20 +166,19 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
-    /// Closed, unless `METALAMP_SETTINGS` names a page (`general`, `sound`,
-    /// `updates`), optionally with a scroll offset after a colon
+    /// Closed, unless `METALAMP_SETTINGS` names a page (`look`, `visuals`,
+    /// `player`, `library`, `sound`, `keys`, `updates`), optionally with a
+    /// scroll offset after a colon
     /// (`sound:800`): then open on it at start, for looking at a page
     /// without a hand on the window (GUI checks).
     pub fn from_env() -> SettingsDialog {
         let mut dialog = SettingsDialog::default();
         if let Ok(spec) = std::env::var("METALAMP_SETTINGS") {
             let (page, offset) = spec.split_once(':').unwrap_or((&spec, ""));
-            dialog.page = match page {
-                "sound" => Page::Sound,
-                "keys" => Page::Keys,
-                "updates" => Page::Updates,
-                _ => Page::General,
-            };
+            dialog.page = Page::ALL
+                .into_iter()
+                .find(|p| format!("{p:?}").to_lowercase() == page)
+                .unwrap_or_default();
             dialog.scroll_to = offset.parse().ok();
             dialog.toggle();
         }
@@ -257,6 +287,7 @@ impl SettingsDialog {
             before.crossfade_manual,
             before.crossfade_seek,
         );
+        changed.library = self.asked.take();
         changed.look = settings.look() != before.look();
         changed.keys = settings.keys != before.keys;
         changed.any = *settings != before || updates.enabled != checking;
@@ -385,7 +416,10 @@ impl SettingsDialog {
                     bottom: 18,
                 })
                 .show(ui, |ui| match self.page {
-                    Page::General => general(ui, settings),
+                    Page::Look => look_page(ui, settings),
+                    Page::Visuals => visuals_page(ui, settings),
+                    Page::Player => player_page(ui, settings),
+                    Page::Library => self.asked = library_page(ui, settings),
                     Page::Sound => sound(ui, settings, (&self.devices, &self.inputs), &mut self.naming),
                     Page::Keys => self.keys_page(ui, &mut settings.keys),
                     Page::Updates => updates_page(ui, updates),
@@ -1131,7 +1165,8 @@ pub(crate) fn switch(ui: &mut Ui, on: &mut bool) -> Response {
 
 const CONTROL: f32 = 250.0;
 
-fn general(ui: &mut Ui, settings: &mut Settings) {
+/// How the program looks: the language, the window's layout, the colours.
+fn look_page(ui: &mut Ui, settings: &mut Settings) {
     section(ui, tr!("Interface", "Интерфейс"), |ui| {
         row(
             ui,
@@ -1158,6 +1193,47 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
             },
         );
         divider(ui);
+        row(
+            ui,
+            tr!("Window", "Окно"),
+            Some(tr!(
+                "With the library: the player bar, the library and the playlist beside it. Player and playlist: the player bar over the playlist alone, as in the early Winamp. Each keeps its own size and place.",
+                "С библиотекой: панель плеера, библиотека и плейлист рядом. Плеер и плейлист: панель плеера над одним плейлистом, как в раннем Winamp. У каждого вида свои размер и место окна."
+            )),
+            CONTROL,
+            |ui| {
+                egui::ComboBox::from_id_salt("settings_window_layout")
+                    .selected_text(settings.window_layout.label())
+                    .width(CONTROL - 10.0)
+                    .show_level(ui, |ui| {
+                        for l in WindowLayout::ALL {
+                            ui.selectable_value(&mut settings.window_layout, l, l.label());
+                        }
+                    });
+            },
+        );
+        divider(ui);
+        row(
+            ui,
+            tr!("Player bar", "Панель плеера"),
+            Some(tr!(
+                "The time in large digits and a visualization on the right (the right button on it chooses one); or the compact bar of one row.",
+                "Крупное время и визуализация справа (правая кнопка на ней — выбор); или компактная панель в одну строку."
+            )),
+            CONTROL,
+            |ui| {
+                egui::ComboBox::from_id_salt("settings_bar")
+                    .selected_text(settings.bar_layout.label())
+                    .width(CONTROL - 10.0)
+                    .show_level(ui, |ui| {
+                        for l in BarLayout::ALL {
+                            ui.selectable_value(&mut settings.bar_layout, l, l.label());
+                        }
+                    });
+            },
+        );
+    });
+    section(ui, tr!("Colours", "Цвета"), |ui| {
         row(
             ui,
             tr!("Theme", "Тема"),
@@ -1234,47 +1310,12 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 );
             },
         );
-        divider(ui);
-        row(
-            ui,
-            tr!("Window", "Окно"),
-            Some(tr!(
-                "With the library: the player bar, the library and the playlist beside it. Player and playlist: the player bar over the playlist alone, as in the early Winamp. Each keeps its own size and place.",
-                "С библиотекой: панель плеера, библиотека и плейлист рядом. Плеер и плейлист: панель плеера над одним плейлистом, как в раннем Winamp. У каждого вида свои размер и место окна."
-            )),
-            CONTROL,
-            |ui| {
-                egui::ComboBox::from_id_salt("settings_window_layout")
-                    .selected_text(settings.window_layout.label())
-                    .width(CONTROL - 10.0)
-                    .show_level(ui, |ui| {
-                        for l in WindowLayout::ALL {
-                            ui.selectable_value(&mut settings.window_layout, l, l.label());
-                        }
-                    });
-            },
-        );
-        divider(ui);
-        row(
-            ui,
-            tr!("Player bar", "Панель плеера"),
-            Some(tr!(
-                "The time in large digits and a visualization on the right (the right button on it chooses one); or the compact bar of one row.",
-                "Крупное время и визуализация справа (правая кнопка на ней — выбор); или компактная панель в одну строку."
-            )),
-            CONTROL,
-            |ui| {
-                egui::ComboBox::from_id_salt("settings_bar")
-                    .selected_text(settings.bar_layout.label())
-                    .width(CONTROL - 10.0)
-                    .show_level(ui, |ui| {
-                        for l in BarLayout::ALL {
-                            ui.selectable_value(&mut settings.bar_layout, l, l.label());
-                        }
-                    });
-            },
-        );
-        divider(ui);
+    });
+}
+
+/// The visualization of the player bar and its colours.
+fn visuals_page(ui: &mut Ui, settings: &mut Settings) {
+    section(ui, tr!("Display", "Дисплей"), |ui| {
         row(
             ui,
             tr!("Visualization", "Визуализация"),
@@ -1319,7 +1360,8 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 });
             },
         );
-        divider(ui);
+    });
+    section(ui, tr!("Colours", "Цвета"), |ui| {
         row(
             ui,
             tr!("Visualization's colours", "Цвета визуализации"),
@@ -1356,34 +1398,10 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
             );
         }
     });
-    section(ui, tr!("Covers", "Обложки"), |ui| {
-        row(
-            ui,
-            tr!("Source priority", "Приоритет источника"),
-            Some(tr!(
-                "For the library and player. If the preferred source has no readable cover, the other is used. The tag editor always shows the file's embedded cover first.",
-                "В библиотеке и плеере. Если в выбранном источнике нет читаемой обложки, используется другой. Редактор тегов всегда сначала показывает встроенную обложку файла."
-            )),
-            CONTROL,
-            |ui| {
-                egui::ComboBox::from_id_salt("settings_cover_priority")
-                    .selected_text(settings.cover_priority.label())
-                    .width(CONTROL - 10.0)
-                    .show_level(ui, |ui| {
-                        for priority in CoverPriority::ALL {
-                            ui.selectable_value(
-                                &mut settings.cover_priority,
-                                priority,
-                                priority.label(),
-                            );
-                        }
-                    });
-            },
-        );
-    });
-    section(ui, tr!("Playlist", "Плейлист"), |ui| {
-        playlist_rows(ui, settings)
-    });
+}
+
+/// The playlist's lines, the steps, the media keys, the tray and the notices.
+fn player_page(ui: &mut Ui, settings: &mut Settings) {
     section(ui, tr!("Playback", "Воспроизведение"), |ui| {
         row(
             ui,
@@ -1402,6 +1420,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 );
             },
         );
+        divider(ui);
         row(
             ui,
             tr!("Volume step", "Шаг громкости"),
@@ -1424,6 +1443,9 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 );
             },
         );
+    });
+    section(ui, tr!("Playlist", "Плейлист"), |ui| {
+        playlist_rows(ui, settings)
     });
     section(ui, tr!("Media keys", "Медиаклавиши"), |ui| {
         row(
@@ -1465,6 +1487,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                     });
             },
         );
+        divider(ui);
         row(
             ui,
             tr!("Volume keys' step", "Шаг клавиш громкости"),
@@ -1488,7 +1511,8 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
                 );
             },
         );
-        divider(ui);
+    });
+    section(ui, tr!("Tray", "Трей"), |ui| {
         row(
             ui,
             tr!("Minimize to the tray", "Сворачивать в трей"),
@@ -1557,6 +1581,38 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
             },
         );
     });
+}
+
+/// The library's folders, its covers, the lyrics and how tags are written;
+/// what was asked of the folders.
+fn library_page(ui: &mut Ui, settings: &mut Settings) -> Option<LibraryAction> {
+    let mut action = None;
+    section(ui, tr!("Folders", "Папки"), |ui| action = folder_rows(ui, settings));
+    section(ui, tr!("Covers", "Обложки"), |ui| {
+        row(
+            ui,
+            tr!("Source priority", "Приоритет источника"),
+            Some(tr!(
+                "For the library and player. If the preferred source has no readable cover, the other is used. The tag editor always shows the file's embedded cover first.",
+                "В библиотеке и плеере. Если в выбранном источнике нет читаемой обложки, используется другой. Редактор тегов всегда сначала показывает встроенную обложку файла."
+            )),
+            CONTROL,
+            |ui| {
+                egui::ComboBox::from_id_salt("settings_cover_priority")
+                    .selected_text(settings.cover_priority.label())
+                    .width(CONTROL - 10.0)
+                    .show_level(ui, |ui| {
+                        for priority in CoverPriority::ALL {
+                            ui.selectable_value(
+                                &mut settings.cover_priority,
+                                priority,
+                                priority.label(),
+                            );
+                        }
+                    });
+            },
+        );
+    });
     section(ui, tr!("Lyrics", "Тексты песен"), |ui| {
         row(
             ui,
@@ -1592,6 +1648,39 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
         );
     });
     section(ui, tr!("Tags", "Теги"), |ui| tag_rows(ui, settings));
+    action
+}
+
+/// The library's folders, each with a cross, and the button that adds one:
+/// as the folders' menu in the library's bar, where a reader of the
+/// settings did not look for them.
+fn folder_rows(ui: &mut Ui, settings: &Settings) -> Option<LibraryAction> {
+    let mut action = None;
+    for (i, folder) in settings.library_folders.iter().enumerate() {
+        let path = folder.display().to_string();
+        row(ui, &path, None, 30.0, |ui| {
+            let tip = tr!(
+                "Remove from the library (the files stay)",
+                "Убрать из библиотеки (файлы остаются)"
+            );
+            if tool(ui, tip, true, Icon::Close).clicked() {
+                action = Some(LibraryAction::RemoveFolder(i));
+            }
+        });
+        divider(ui);
+    }
+    let count = settings.library_folders.len();
+    let title = if count == 0 {
+        tr!("No folder yet", "Папок пока нет")
+    } else {
+        tr!("One more folder", "Ещё одна папка")
+    };
+    row(ui, title, None, CONTROL, |ui| {
+        if ui.button(tr!("Add a folder…", "Добавить папку…")).clicked() {
+            action = Some(LibraryAction::AddFolder);
+        }
+    });
+    action
 }
 
 /// How the file info writes an MP3's tags: the ID3v2 version, its ID3v1
@@ -4032,33 +4121,36 @@ fn update_status(ui: &mut Ui, updates: &mut Updates) {
 /// The settings of `page` in `to` made those of `from`: the page's reset
 /// takes them from the defaults, its undo from the settings before. What
 /// the user made (the equalizer's and the enhancer's presets, the own
-/// scheme of colours) is not a setting of a page and stays. The update
+/// scheme of colours, the library's folders) is not a setting of a page and stays. The update
 /// check is `Updates`' (`SettingsDialog::reset`).
 fn copy_page(page: Page, to: &mut Settings, from: &Settings) {
     macro_rules! copy {
         ($($field:ident),* $(,)?) => {{ $(to.$field = from.$field.clone();)* }};
     }
     match page {
-        Page::General => copy!(
+        Page::Look => copy!(
             language,
+            window_layout,
+            bar_layout,
             theme,
             accent,
             selection,
             playing,
-            window_layout,
-            bar_layout,
+        ),
+        Page::Visuals => copy!(
             visualization,
             playlist_visualization,
             visual_enabled,
             visual_click,
             visual_colours,
             playlist_visual_colours,
-            cover_priority,
+        ),
+        Page::Player => copy!(
+            seek_step,
+            volume_step,
             playlist_format,
             playlist_numbers,
             playlist_lengths,
-            seek_step,
-            volume_step,
             media_keys,
             volume_keys,
             volume_keys_step,
@@ -4066,6 +4158,9 @@ fn copy_page(page: Page, to: &mut Settings, from: &Settings) {
             tray_only,
             track_notice,
             track_notice_seconds,
+        ),
+        Page::Library => copy!(
+            cover_priority,
             lyrics_online,
             lyrics_priority,
             id3v2_version,
@@ -4106,9 +4201,9 @@ mod eq_tests {
             ..Settings::default()
         };
         let mut s = mine.clone();
-        copy_page(Page::General, &mut s, &d);
+        copy_page(Page::Player, &mut s, &d);
         assert_eq!((s.seek_step, s.crossfade), (d.seek_step, mine.crossfade));
-        copy_page(Page::General, &mut s, &mine);
+        copy_page(Page::Player, &mut s, &mine);
         assert!(s == mine);
         copy_page(Page::Sound, &mut s, &d);
         assert_eq!((s.seek_step, s.crossfade), (mine.seek_step, d.crossfade));

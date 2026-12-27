@@ -3245,6 +3245,9 @@ impl eframe::App for App {
         }
         self.player
             .set_line_in_control(self.settings.line_in_control, self.settings.line_in_seek);
+        if let Some(action) = changed.library {
+            self.library_action(action, &ctx);
+        }
         if changed.any {
             self.place_changed = Some(Instant::now());
         }

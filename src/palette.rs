@@ -1,6 +1,6 @@
 //! The look: a base theme (`Theme`: the grounds, lines and text) and an
 //! accent (`Accent`: the controls, the selection, the track playing),
-//! both chosen on the settings' General page and applied at once (`set`,
+//! both chosen on the settings' Appearance page and applied at once (`set`,
 //! then `apply`). Every colour of the interface comes from here as a
 //! function of the palette in use, not as literals scattered about.
 //!
