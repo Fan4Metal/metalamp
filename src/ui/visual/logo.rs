@@ -1,6 +1,7 @@
 //! No visualization: the app icon and the name in the middle of the
 //! display, "AMP" in the accent, over a faint glow of it. Now and then,
-//! rarely, a gleam of light sweeps across the bolt and the name, slanted
+//! rarely, light passes over them, one of two ways by turns: a searchlight
+//! in the dark (`spotlight`), or a gleam of light that sweeps across the bolt and the name, slanted
 //! as a reflection on metal and broken into colours as by a prism: azure
 //! before it, white in it, violet and rose cooling behind. A soft light
 //! goes behind it, sparks fly off where it passes (`sparks`), and a star
@@ -10,6 +11,7 @@ use egui::{Color32, Mesh, Painter, Pos2, Rect, TextureHandle, Vec2, pos2, vec2};
 
 use super::draw::{Rng, ellipse, glow, lerp, smoothstep, spot};
 use super::scene::{Scene, Sound};
+use super::spotlight::{self, Glyph, Shapes, Spotlight};
 use crate::palette;
 
 /// How long a gleam lasts, and the part of it the band takes to cross.
@@ -17,14 +19,37 @@ const SHINE_S: f64 = 2.6;
 const CROSS: (f32, f32) = (0.06, 0.70);
 /// The sparks a gleam strikes off.
 const SPARKS: usize = 44;
-/// Seconds from the logo's showing to the first gleam, and between the
-/// gleams after it.
+/// Seconds from the logo's showing to the first effect, and between the
+/// effects after it.
 const FIRST_S: (f32, f32) = (30.0, 90.0);
 const BETWEEN_S: (f32, f32) = (90.0, 240.0);
-/// A gleam due while the logo was not painted (the window minimized,
+/// An effect due while the logo was not painted (the window minimized,
 /// another visualization shown) and found later than this: put off to
 /// another time, not shown late.
 const LATE_S: f64 = 1.0;
+
+/// The light passing over the logo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Effect {
+    Gleam,
+    Spotlight,
+}
+
+impl Effect {
+    fn lasts(self) -> f64 {
+        match self {
+            Effect::Gleam => SHINE_S,
+            Effect::Spotlight => spotlight::LASTS_S,
+        }
+    }
+
+    fn other(self) -> Effect {
+        match self {
+            Effect::Gleam => Effect::Spotlight,
+            Effect::Spotlight => Effect::Gleam,
+        }
+    }
+}
 
 pub struct Logo {
     /// The app icon's texture, made at the first paint.
@@ -32,32 +57,39 @@ pub struct Logo {
     /// The icon's silhouette in white, for the gleam over it; made at the
     /// first gleam.
     mask: Option<TextureHandle>,
-    /// When the next gleam is due (the context's time); none before the
+    /// When the next effect is due (the context's time); none before the
     /// first paint.
     next: Option<f64>,
-    /// When the gleam going on started.
+    /// When the effect going on started.
     shine: Option<f64>,
-    /// `METALAMP_LOGO_SHINE=<seconds>`: a gleam that often, from the
-    /// start, to look at it.
+    /// The effect going on, else the last one; the first at random.
+    effect: Effect,
+    /// The logo made ready for the searchlight, while it goes on.
+    spotlight: Option<Spotlight>,
+    /// `METALAMP_LOGO_SHINE=<seconds>`: an effect that often, from the
+    /// start, to look at them.
     every: Option<f32>,
-    /// What the sparks of the gleam going on are drawn from.
+    /// What the sparks and the dust of the effect going on are drawn from.
     seed: f32,
     rng: Rng,
 }
 
 impl Default for Logo {
     fn default() -> Self {
+        let mut rng = Rng::from_clock();
         Logo {
             icon: None,
             mask: None,
             next: None,
             shine: None,
+            effect: if rng.unit() < 0.5 { Effect::Gleam } else { Effect::Spotlight },
+            spotlight: None,
             every: std::env::var("METALAMP_LOGO_SHINE")
                 .ok()
                 .and_then(|s| s.trim().parse::<f32>().ok())
                 .filter(|s| s.is_finite() && *s > 0.0),
             seed: 0.0,
-            rng: Rng::from_clock(),
+            rng,
         }
     }
 }
@@ -72,10 +104,42 @@ struct Layout {
     width: f32,
 }
 
+impl Layout {
+    /// The name's glyphs as painted: a rectangle each
+    /// (`Mesh::add_rect_with_uv`: four vertices; the galley's UVs in the
+    /// font atlas's texels).
+    fn glyphs(&self, painter: &Painter) -> Vec<Glyph> {
+        let Some((galley, at)) = &self.name else {
+            return Vec::new();
+        };
+        let [w, h] = painter.fonts(|f| f.font_image_size());
+        let texel = vec2(1.0 / w as f32, 1.0 / h as f32);
+        let mut glyphs = Vec::new();
+        for row in &galley.rows {
+            let offset = at.to_vec2() + row.pos.to_vec2();
+            let range = row.visuals.glyph_vertex_range.clone();
+            for quad in row.visuals.mesh.vertices[range].as_chunks::<4>().0 {
+                let (mut place, mut uv) = (Rect::NOTHING, Rect::NOTHING);
+                for v in quad {
+                    place.extend_with(v.pos + offset);
+                    uv.extend_with(pos2(v.uv.x * texel.x, v.uv.y * texel.y));
+                }
+                glyphs.push(Glyph { place, uv, colour: quad[0].color });
+            }
+        }
+        glyphs
+    }
+}
+
+/// How far the accent's glow behind the logo goes.
+fn glow_reach(layout: &Layout, rect: Rect) -> Vec2 {
+    vec2((layout.width * 0.9).max(rect.height()), rect.height() * 0.66)
+}
+
 impl Logo {
     /// Off: the app icon and the name in the middle of the display,
     /// "AMP" in the accent, over a faint glow of it; the icon alone when
-    /// the name does not fit. A gleam now and then.
+    /// the name does not fit. Light passes over it now and then.
     pub fn paint(&mut self, painter: &Painter, rect: Rect) {
         let ctx = painter.ctx().clone();
         let now = ctx.input(|i| i.time);
@@ -90,11 +154,11 @@ impl Logo {
         }
     }
 
-    /// The gleam at `now` (seconds): its phase from 0 to 1 while one goes
+    /// The effect at `now` (seconds): its phase from 0 to 1 while one goes
     /// on, else none; the next one planned when it is over.
     fn step(&mut self, now: f64) -> Option<f32> {
         if let Some(start) = self.shine {
-            let t = (now - start) / SHINE_S;
+            let t = (now - start) / self.effect.lasts();
             if (0.0..1.0).contains(&t) {
                 return Some(t as f32);
             }
@@ -106,6 +170,7 @@ impl Logo {
             Some(at) if now >= at => {
                 if now - at <= LATE_S {
                     self.shine = Some(now);
+                    self.effect = self.effect.other();
                     self.seed = self.rng.between(0.0, 1000.0);
                     return Some(0.0);
                 }
@@ -152,22 +217,59 @@ impl Logo {
         Layout { icon, name, width }
     }
 
-    /// The logo with the gleam at `phase` (none: no gleam).
+    /// The logo with the effect at `phase` (none: at rest).
     fn draw(&mut self, painter: &Painter, rect: Rect, phase: Option<f32>) {
         let painter = &painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let layout = self.layout(painter, rect);
+        match (self.effect, phase) {
+            (Effect::Spotlight, Some(t)) => self.draw_lit(painter, rect, &layout, t),
+            _ => {
+                self.spotlight = None;
+                self.draw_gleam(painter, rect, &layout, phase);
+            }
+        }
+    }
+
+    /// In the searchlight at `t` of it.
+    fn draw_lit(&mut self, painter: &Painter, rect: Rect, layout: &Layout, t: f32) {
+        let mut mesh = Mesh::default();
+        let glow = 0.11 * (1.0 - spotlight::down(t));
+        soft(&mut mesh, rect.center(), glow_reach(layout, rect), palette::accent(), glow);
+        painter.add(mesh);
+        let side = layout.icon.height();
+        let icon = crate::ui::app_icon(painter.ctx(), side, &mut self.icon);
+        if !spotlight::alone(t) {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            painter.image(icon.id(), layout.icon, uv, Color32::WHITE);
+            if let Some((galley, at)) = &layout.name {
+                painter.galley(*at, galley.clone(), palette::text_bright());
+            }
+        }
+        let shapes = Shapes { display: rect, icon: layout.icon, glyphs: layout.glyphs(painter) };
+        let ppp = painter.ctx().pixels_per_point();
+        if self.spotlight.as_ref().is_none_or(|s| !s.fits(&shapes, ppp)) {
+            let pixels = crate::embedded_icon(icon.size()[0] as u32);
+            self.spotlight = Some(Spotlight::new(painter, shapes, pixels, self.seed));
+        }
+        if let Some(spotlight) = &mut self.spotlight {
+            spotlight.paint(painter, t);
+        }
+    }
+
+    /// At rest, or with the gleam at `phase`.
+    fn draw_gleam(&mut self, painter: &Painter, rect: Rect, layout: &Layout, phase: Option<f32>) {
         // The flare: up and down over the whole gleam.
         let flare = phase.map_or(0.0, |t| (std::f32::consts::PI * t).sin().powi(2));
         let side = layout.icon.height();
-        let sweep = Sweep::new(&layout, rect.center().y);
+        let sweep = Sweep::new(layout, rect.center().y);
         let band = phase.map(|t| sweep.band(t));
 
         // The glow: the accent fading out from behind the logo; dimmed
         // while the gleam's own light goes there, as the two mixed turn
         // grey.
         let mut mesh = Mesh::default();
-        let reach = vec2((layout.width * 0.9).max(rect.height()), rect.height() * 0.66);
-        soft(&mut mesh, rect.center(), reach, palette::accent(), 0.11 * (1.0 - 0.75 * flare));
+        let light = 0.11 * (1.0 - 0.75 * flare);
+        soft(&mut mesh, rect.center(), glow_reach(layout, rect), palette::accent(), light);
         // And a soft light behind the gleam, going with it, of the colour
         // the prism throws there.
         if let Some(b) = &band {
@@ -181,28 +283,10 @@ impl Logo {
         let icon = crate::ui::app_icon(painter.ctx(), side, &mut self.icon);
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         // The gleam's light falls on the icon's silhouette and on each
-        // glyph's rectangle (`Mesh::add_rect_with_uv`: four vertices; the
-        // galley's UVs in the font atlas's texels).
+        // glyph's rectangle.
         let band = band.map(|band| {
-            let mut glyphs = Vec::new();
-            if let Some((galley, at)) = &layout.name {
-                let [w, h] = painter.fonts(|f| f.font_image_size());
-                let texel = vec2(1.0 / w as f32, 1.0 / h as f32);
-                for row in &galley.rows {
-                    let offset = at.to_vec2() + row.pos.to_vec2();
-                    let range = row.visuals.glyph_vertex_range.clone();
-                    for quad in row.visuals.mesh.vertices[range].as_chunks::<4>().0 {
-                        let (mut place, mut uv) = (Rect::NOTHING, Rect::NOTHING);
-                        for v in quad {
-                            place.extend_with(v.pos + offset);
-                            uv.extend_with(pos2(v.uv.x * texel.x, v.uv.y * texel.y));
-                        }
-                        glyphs.push((place, uv));
-                    }
-                }
-            }
             let bolt = Band { white: BOLT_LIGHT, cast: 0.35, ..band };
-            (band, bolt, glyphs, self.mask(painter.ctx(), &icon))
+            (band, bolt, layout.glyphs(painter), self.mask(painter.ctx(), &icon))
         });
         // Behind them, a halo where the band passes: the shapes again,
         // shifted round about, faint, so the white letters flare too.
@@ -215,8 +299,8 @@ impl Logo {
                     let angle = (k as f32 + 0.5) * std::f32::consts::TAU / copies as f32;
                     let shift = Vec2::angled(angle) * radius * side;
                     bolt.strip(&mut bolt_halo, layout.icon.translate(shift), uv, peak, true);
-                    for (place, uv) in glyphs {
-                        band.strip(&mut letters_halo, place.translate(shift), *uv, peak, true);
+                    for g in glyphs {
+                        band.strip(&mut letters_halo, g.place.translate(shift), g.uv, peak, true);
                     }
                 }
             }
@@ -233,18 +317,18 @@ impl Logo {
             bolt.strip(&mut gleam, layout.icon, uv, 0.9, false);
             painter.add(gleam);
             let mut letters = Mesh::default();
-            for (place, uv) in glyphs {
-                band.strip(&mut letters, *place, *uv, 1.0, false);
+            for g in glyphs {
+                band.strip(&mut letters, g.place, g.uv, 1.0, false);
             }
             painter.add(letters);
 
             let t = phase.unwrap_or(0.0);
             let mut over = Mesh::default();
-            self.sparks(&mut over, &layout, &sweep, t);
+            self.sparks(&mut over, layout, &sweep, t);
             // A glint on the bolt as the light comes, and one on the last
             // letter as it goes.
-            let last = glyphs.last().map_or(layout.icon.right_top(), |(place, _)| {
-                pos2(lerp(place.left(), place.right(), 0.80), lerp(place.top(), place.bottom(), 0.12))
+            let last = glyphs.last().map_or(layout.icon.right_top(), |g| {
+                pos2(lerp(g.place.left(), g.place.right(), 0.80), lerp(g.place.top(), g.place.bottom(), 0.12))
             });
             let first = layout.icon.min + vec2(0.62, 0.07) * side;
             for (at, from, long, size, colour) in [
@@ -489,7 +573,7 @@ fn soft(mesh: &mut Mesh, centre: Pos2, radii: Vec2, colour: Color32, strong: f32
 }
 
 /// A star's glint at `at`: four rays and a glow, `light` (0 to 1) of it.
-fn star(mesh: &mut Mesh, at: Pos2, side: f32, light: f32, colour: Color32) {
+pub(super) fn star(mesh: &mut Mesh, at: Pos2, side: f32, light: f32, colour: Color32) {
     let long = side * (0.12 + 0.30 * light);
     let thin = (side * 0.016).max(0.6);
     ellipse(mesh, at, Vec2::splat(side * 0.22), glow(colour, 0.35 * light));
@@ -518,6 +602,7 @@ mod tests {
     fn gleams_come_rarely_and_are_not_shown_late() {
         let mut logo = Logo {
             every: None,
+            effect: Effect::Spotlight,
             ..Logo::default()
         };
         assert_eq!(logo.step(10.0), None);
@@ -533,6 +618,13 @@ mod tests {
         assert_eq!(logo.step(over), None);
         let between = logo.next.unwrap() - over;
         assert!((f64::from(BETWEEN_S.0)..=f64::from(BETWEEN_S.1)).contains(&between), "{between}");
+        // The two by turns.
+        assert_eq!(logo.effect, Effect::Gleam);
+        let at = logo.next.unwrap();
+        assert_eq!(logo.step(at), Some(0.0));
+        assert_eq!(logo.effect, Effect::Spotlight);
+        assert!(logo.step(at + spotlight::LASTS_S - 0.01).is_some());
+        assert_eq!(logo.step(at + spotlight::LASTS_S + 0.01), None);
         // Due while not painted, found long after: put off, not shown.
         let late = logo.next.unwrap() + 30.0;
         assert_eq!(logo.step(late), None);
@@ -540,11 +632,12 @@ mod tests {
     }
 
     #[test]
-    fn a_gleam_paints_in_any_display() {
+    fn the_effects_paint_in_any_display() {
         let ctx = egui::Context::default();
-        for size in [vec2(1.0, 1.0), vec2(40.0, 12.0), vec2(164.0, 36.0), vec2(760.0, 118.0)] {
+        let sizes = [vec2(1.0, 1.0), vec2(40.0, 12.0), vec2(164.0, 36.0), vec2(760.0, 118.0)];
+        for (size, effect) in sizes.iter().flat_map(|&s| [(s, Effect::Gleam), (s, Effect::Spotlight)]) {
             let rect = Rect::from_min_size(pos2(3.0, 3.0), size);
-            let mut logo = Logo::default();
+            let mut logo = Logo { effect, ..Logo::default() };
             for phase in [None, Some(0.0), Some(0.3), Some(0.5), Some(0.99)] {
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     logo.draw(ui.painter(), rect, phase);
@@ -574,6 +667,56 @@ mod tests {
         assert_eq!(sweep.band(1.0).fade, 0.0);
     }
 
+    /// The searchlight's picture of the logo, in its place before the
+    /// lights go down and after they come up, is the logo's own.
+    #[test]
+    fn the_spotlight_takes_the_logos_place_unseen() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 118.0));
+        for scale in [1.0, 1.5, 2.0] {
+            let mut renderer = crate::ui::raster::Renderer::new(scale);
+            renderer.smooth = true;
+            let mut logo = Logo { effect: Effect::Spotlight, ..Logo::default() };
+            let ground = palette::list_bg();
+            let rest = renderer.frame(rect, ground, |p| logo.draw(p, rect, None));
+            for t in [0.0, 0.015, 0.03, 0.985, 1.0] {
+                let lit = renderer.frame(rect, ground, |p| logo.draw(p, rect, Some(t)));
+                let apart = |(a, b): (&[f32; 3], &[f32; 3])| {
+                    (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max)
+                };
+                let most = rest.iter().zip(&lit).map(apart).fold(0.0, f32::max);
+                let mean = rest.iter().zip(&lit).map(apart).sum::<f32>() / rest.len() as f32;
+                assert!(most < 0.25 && mean < 0.002, "{scale} {t}: {most} {mean}");
+            }
+        }
+    }
+
+    /// What the searchlight takes: made ready, then a frame.
+    #[test]
+    #[ignore]
+    fn spotlight_costs() {
+        let ctx = egui::Context::default();
+        for (size, scale) in [(vec2(760.0, 118.0), 1.0), (vec2(760.0, 118.0), 2.0), (vec2(1400.0, 118.0), 2.0)] {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
+            let mut logo = Logo { effect: Effect::Spotlight, ..Logo::default() };
+            let mut took = Vec::new();
+            for i in 0..60 {
+                let mut input = egui::RawInput::default();
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+                let mut ms = 0.0;
+                let mut out = ctx.run_ui(input, |ui| {
+                    let start = std::time::Instant::now();
+                    logo.draw(ui.painter(), rect, Some(0.2 + 0.01 * i as f32));
+                    ms = start.elapsed().as_secs_f64() * 1000.0;
+                });
+                out.textures_delta.clear();
+                took.push(ms);
+            }
+            let first = took.remove(0);
+            took.sort_by(f64::total_cmp);
+            println!("{size:?} at {scale}: ready in {first:.2} ms, a frame {:.2} ms, at most {:.2}", took[29], took[58]);
+        }
+    }
+
     /// Frames of a gleam, drawn by hand into a PNG sheet to look at:
     /// `METALAMP_FRAMES=<file.png> cargo test --release logo_gleam_frames
     /// -- --ignored` (`METALAMP_THEME=light` for the light theme,
@@ -581,6 +724,17 @@ mod tests {
     #[test]
     #[ignore]
     fn logo_gleam_frames() {
+        frames(Effect::Gleam, &[0.22, 0.32, 0.40, 0.48, 0.58, 0.75, 0.88]);
+    }
+
+    /// Likewise of the searchlight.
+    #[test]
+    #[ignore]
+    fn logo_spotlight_frames() {
+        frames(Effect::Spotlight, &[0.10, 0.24, 0.34, 0.42, 0.50, 0.58, 0.68, 0.78, 0.92]);
+    }
+
+    fn frames(effect: Effect, phases: &[f32]) {
         let out = std::env::var("METALAMP_FRAMES").expect("METALAMP_FRAMES=<file.png>");
         if std::env::var("METALAMP_THEME").is_ok_and(|t| t == "light") {
             palette::set(palette::Look {
@@ -593,11 +747,12 @@ mod tests {
             _ => vec2(760.0, 118.0),
         };
         let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
-        let mut renderer = crate::ui::raster::Renderer::new(2.0);
+        let scale = std::env::var("METALAMP_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(2.0);
+        let mut renderer = crate::ui::raster::Renderer::new(scale);
         renderer.smooth = true;
-        let mut logo = Logo::default();
-        let frames: Vec<_> = [None, Some(0.22), Some(0.32), Some(0.40), Some(0.48), Some(0.58), Some(0.75), Some(0.88)]
-            .into_iter()
+        let mut logo = Logo { effect, ..Logo::default() };
+        let frames: Vec<_> = std::iter::once(None)
+            .chain(phases.iter().copied().map(Some))
             .map(|phase| palette::on_screen(|| renderer.frame(rect, palette::list_bg(), |p| logo.draw(p, rect, phase))))
             .collect();
         crate::ui::raster::save(&out, &frames, renderer.pixels(size));

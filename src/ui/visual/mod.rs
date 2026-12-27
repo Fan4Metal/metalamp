@@ -35,6 +35,7 @@ pub mod sand;
 pub mod scope;
 pub mod spectrogram;
 pub mod spectrum;
+pub mod spotlight;
 pub mod staff;
 pub mod star_gate;
 pub mod strata;
