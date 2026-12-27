@@ -1073,7 +1073,7 @@ pub fn show(
             ["track", "tracks"],
             ["трек", "трека", "треков"]
         ),
-        format::long_duration(total)
+        format::total_duration(total)
     );
     painter.text(
         pos2(footer.left() + 10.0, footer.center().y),

@@ -16,8 +16,8 @@ pub fn show(ui: &mut Ui, app: &App) {
     );
     ui.horizontal_centered(|ui| {
         ui.add_space(10.0);
-        // What the library view shows, with
-        // the time its query took; the whole library until a view exists.
+        // What the library view shows; the whole library until a view exists.
+        // The length to the second and the time the query took in the tip.
         let (tracks, length, bytes, took) = match &app.library_view.view {
             Some(v) => (v.tracks.len() as u64, v.length_ms, v.bytes, Some(v.took)),
             None => {
@@ -29,18 +29,21 @@ pub fn show(ui: &mut Ui, app: &App) {
             let mut text = format!(
                 "{} [{}] [{}]",
                 count(tracks, ["track", "tracks"], ["трек", "трека", "треков"]),
-                format::long_duration(length),
+                format::total_duration(length),
                 format::size(bytes),
             );
             // The view in use, when one narrows the library.
             if let Some(name) = app.view_name() {
                 text = format!("{name}: {text}");
             }
+            let length = format::long_duration(length);
+            let mut tip = tr!(format!("Length {length}"), format!("Длительность {length}"));
             if let Some(took) = took {
                 let ms = format::millis_in(crate::i18n::lang(), took.as_secs_f64());
-                text += &tr!(format!(" in {ms}"), format!(" за {ms}"));
+                tip += &tr!(format!("\nFound in {ms}"), format!("\nНайдено за {ms}"));
             }
-            ui.label(RichText::new(text).color(palette::text_weak()).size(12.0));
+            ui.label(RichText::new(text).color(palette::text_weak()).size(12.0))
+                .on_hover_text(tip);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(10.0);

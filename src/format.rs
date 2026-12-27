@@ -26,8 +26,8 @@ pub fn date(unix_secs: u64) -> String {
     }
 }
 
-/// The length of many tracks, as the status line shows it:
-/// `16:40:20`, `15 days+16:40:20` / `15 дн.+16:40:20`.
+/// The length of many tracks to the second, for a tooltip:
+/// `16:40:20`, `15 d 16:40:20` / `15 дн. 16:40:20`.
 pub fn long_duration_in(lang: Lang, ms: u64) -> String {
     let s = ms / 1000;
     let (d, h, m, s) = (s / 86_400, s / 3600 % 24, s / 60 % 60, s % 60);
@@ -36,13 +36,30 @@ pub fn long_duration_in(lang: Lang, ms: u64) -> String {
         return clock;
     }
     match lang {
-        Lang::En => format!("{d} {}+{clock}", if d == 1 { "day" } else { "days" }),
-        Lang::Ru => format!("{d} дн.+{clock}"),
+        Lang::En => format!("{d} d {clock}"),
+        Lang::Ru => format!("{d} дн. {clock}"),
     }
 }
 
 pub fn long_duration(ms: u64) -> String {
     long_duration_in(lang(), ms)
+}
+
+/// The length of many tracks, as the status line and the playlist show it:
+/// `16:40:20`, and from a day on in days and hours, as the statistics:
+/// `15 d 16 h` / `15 дн. 16 ч`.
+pub fn total_duration_in(lang: Lang, ms: u64) -> String {
+    let hours = ms / 3_600_000;
+    let (d, h) = (hours / 24, hours % 24);
+    match lang {
+        _ if d == 0 => long_duration_in(lang, ms),
+        Lang::En => format!("{d} d {h} h"),
+        Lang::Ru => format!("{d} дн. {h} ч"),
+    }
+}
+
+pub fn total_duration(ms: u64) -> String {
+    total_duration_in(lang(), ms)
 }
 
 /// A number's text with the decimal comma of Russian: `0.1` / `0,1`.
@@ -266,10 +283,12 @@ mod tests {
     #[test]
     fn library_length_in_both_languages() {
         let ms = ((15 * 86_400 + 16 * 3600 + 40 * 60 + 20) * 1000) as u64;
-        assert_eq!(long_duration_in(Lang::En, ms), "15 days+16:40:20");
-        assert_eq!(long_duration_in(Lang::Ru, ms), "15 дн.+16:40:20");
-        assert_eq!(long_duration_in(Lang::En, 86_400_000), "1 day+0:00:00");
+        assert_eq!(long_duration_in(Lang::En, ms), "15 d 16:40:20");
+        assert_eq!(long_duration_in(Lang::Ru, ms), "15 дн. 16:40:20");
         assert_eq!(long_duration_in(Lang::En, 60_000), "0:01:00");
+        assert_eq!(total_duration_in(Lang::En, ms), "15 d 16 h");
+        assert_eq!(total_duration_in(Lang::Ru, ms), "15 дн. 16 ч");
+        assert_eq!(total_duration_in(Lang::Ru, 86_399_000), "23:59:59");
     }
 
     #[test]
