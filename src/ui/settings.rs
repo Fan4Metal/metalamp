@@ -3369,17 +3369,22 @@ fn scheme_swatch(
     response
 }
 
-/// The width of the scheme's editor: four slots and the buttons.
+/// The width of the scheme's editor.
 pub(crate) const SCHEME_WIDTH: f32 = 296.0;
-/// A slot's colour disc.
-const SLOT: f32 = 30.0;
+/// The bar of the scheme's three colours: its width (between its end
+/// handles' centres), its height and the radius of the handles on it.
+const SCHEME_BAR: f32 = 184.0;
+const SCHEME_BAR_HEIGHT: f32 = 12.0;
+const HANDLE: f32 = 12.0;
 
-/// The user's own scheme: its four colours in slots (each a click opens the
-/// picker; the light worked out, `auto`, unless one is chosen), the scheme
-/// as `visual` lays it out (`palette::layout_of`) and how, a note for a
-/// colour too dark for a dark ground, and the tools: the low and the high
-/// swapped, the colours taken from the visualization's own, the cover's or
-/// the accent's, the default back. True when it changed.
+/// The user's own scheme: a bar from the low colour to the high one with a
+/// handle on it for each of the three, the light's beside it (each a click
+/// opens the picker; the light worked out, `auto`, unless one is chosen),
+/// how `visual` lays the scheme out (`palette::layout_of`; it is seen in
+/// the display itself), a note for a colour too dark for a dark ground, and
+/// the tools: the low and the high swapped, the colours taken from the
+/// visualization's own, the cover's or the accent's, the default back. True
+/// when it changed.
 pub(crate) fn scheme_editor(
     ui: &mut Ui,
     scheme: &mut palette::VisualScheme,
@@ -3390,92 +3395,22 @@ pub(crate) fn scheme_editor(
     let before = *scheme;
     ui.vertical(|ui| {
         ui.set_width(SCHEME_WIDTH);
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let slot_width = SCHEME_WIDTH / 4.0;
-        ui.horizontal(|ui| {
-            let slots = [
-                (
-                    tr!("Low", "Низ"),
-                    tr!(
-                        "The bass, the left edge, the quiet",
-                        "Бас, левый край, тихое"
-                    ),
-                ),
-                (tr!("Middle", "Середина"), tr!("The middle", "Середина")),
-                (
-                    tr!("High", "Верх"),
-                    tr!(
-                        "The treble, the right edge, the loud",
-                        "Высокие, правый край, громкое"
-                    ),
-                ),
-            ];
-            let mut three = scheme.three();
-            for ((label, hint), colour) in slots.into_iter().zip(&mut three) {
-                ui.allocate_ui_with_layout(
-                    vec2(slot_width, SLOT + 24.0),
-                    Layout::top_down(Align::Center),
-                    |ui| {
-                        let mut picked = Accent::Custom(*colour);
-                        if scheme_slot(ui, &mut picked, hint)
-                            && let Accent::Custom(c) = picked
-                        {
-                            *colour = c;
-                        }
-                        ui.label(RichText::new(label).color(palette::text_weak()));
-                    },
-                );
-            }
-            [scheme.low, scheme.middle, scheme.high] = three;
-            ui.allocate_ui_with_layout(
-                vec2(slot_width, SLOT + 24.0),
-                Layout::top_down(Align::Center),
-                |ui| {
-                    let mut picked = Accent::Custom(scheme.light_shown());
-                    if scheme_slot(
-                        ui,
-                        &mut picked,
-                        tr!(
-                            "The peaks, sparks and flashes; auto: a pale tint of the colours",
-                            "Пики, искры и вспышки; авто — светлый тон цветов"
-                        ),
-                    ) && let Accent::Custom(c) = picked
-                    {
-                        scheme.peak = Some(c);
-                    }
-                    let mut auto = scheme.peak.is_none();
-                    let text = format!("{} {}", tr!("Light", "Блик"), tr!("(auto)", "(авто)"));
-                    let label = if auto { text.as_str() } else { tr!("Light", "Блик") };
-                    ui.label(RichText::new(label).color(palette::text_weak()));
-                    if !auto
-                        && ui
-                            .small_button(tr!("auto", "авто"))
-                            .on_hover_text(tr!(
-                                "Work the light out from the colours",
-                                "Выводить блик из цветов"
-                            ))
-                            .clicked()
-                    {
-                        auto = true;
-                    }
-                    if auto {
-                        scheme.peak = None;
-                    }
-                },
-            );
-        });
-        ui.add_space(6.0);
-        scheme_preview(ui, *scheme, look, visual);
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(format!(
+        scheme_bar(ui, scheme);
+        let how = if visual == Visual::Off {
+            // The logo keeps its colours: nothing shows the scheme.
+            tr!(
+                "Seen once a visualization is chosen",
+                "Видна, когда выбрана визуализация"
+            )
+            .to_owned()
+        } else {
+            format!(
                 "{}: {}",
                 visual.label(),
                 palette::layout_of(visual).label()
-            ))
-            .size(12.0)
-            .color(palette::text_weak()),
-        );
+            )
+        };
+        ui.label(RichText::new(how).size(12.0).color(palette::text_weak()));
         if scheme.three().into_iter().any(VisualScheme::too_dark) {
             ui.label(
                 RichText::new(tr!(
@@ -3550,75 +3485,133 @@ pub(crate) fn scheme_editor(
     *scheme != before
 }
 
-/// A slot of the scheme: a disc of its colour, a click opening the picker
-/// (`colour_fields`). True when a colour was picked.
-fn scheme_slot(ui: &mut Ui, colour: &mut Accent, hint: &str) -> bool {
-    let before = *colour;
-    let (rect, response) = ui.allocate_exact_size(vec2(SLOT, SLOT), Sense::click());
-    let response = response.on_hover_text(hint);
-    let shown = colour.base(palette::current().theme);
-    let r = SLOT / 2.0 - if response.hovered() { 1.0 } else { 2.0 };
-    ui.painter().circle_filled(rect.center(), r, shown);
-    ui.painter()
-        .circle_stroke(rect.center(), r, Stroke::new(1.0, palette::line()));
-    egui::Popup::menu(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| colour_fields(ui, colour));
-    *colour != before
+/// The scheme's colours: the bar of the three with their handles, the
+/// light's handle right of it, and their names under them.
+fn scheme_bar(ui: &mut Ui, scheme: &mut palette::VisualScheme) {
+    let (rect, _) = ui.allocate_exact_size(vec2(SCHEME_WIDTH, 2.0 * HANDLE + 22.0), Sense::hover());
+    let y = rect.top() + HANDLE;
+    let bar = Rect::from_min_size(
+        pos2(rect.left() + HANDLE, y - SCHEME_BAR_HEIGHT / 2.0),
+        vec2(SCHEME_BAR, SCHEME_BAR_HEIGHT),
+    );
+    scheme_gradient(ui.painter(), bar, scheme.shown());
+    let name = |ui: &Ui, x: f32, text: &str| {
+        ui.painter().text(
+            pos2(x, y + HANDLE + 5.0),
+            egui::Align2::CENTER_TOP,
+            text,
+            egui::FontId::proportional(12.5),
+            palette::text_weak(),
+        );
+    };
+    let names = [
+        (
+            tr!("Low", "Низ"),
+            tr!(
+                "The bass, the left edge, the quiet",
+                "Бас, левый край, тихое"
+            ),
+        ),
+        (tr!("Middle", "Середина"), tr!("The middle", "Середина")),
+        (
+            tr!("High", "Верх"),
+            tr!(
+                "The treble, the right edge, the loud",
+                "Высокие, правый край, громкое"
+            ),
+        ),
+    ];
+    let mut three = scheme.three();
+    for (i, ((label, hint), colour)) in names.into_iter().zip(&mut three).enumerate() {
+        let x = egui::lerp(bar.x_range(), i as f32 / 2.0);
+        if let Some(c) = scheme_handle(ui, pos2(x, y), i, *colour, hint, |_| ()) {
+            *colour = c;
+        }
+        name(ui, x, label);
+    }
+    [scheme.low, scheme.middle, scheme.high] = three;
+
+    let x = rect.right() - 34.0;
+    let mut auto = scheme.peak.is_none();
+    let picked = scheme_handle(
+        ui,
+        pos2(x, y),
+        names.len(),
+        scheme.light_shown(),
+        tr!(
+            "The peaks, sparks and flashes; auto: a pale tint of the colours",
+            "Пики, искры и вспышки; авто — светлый тон цветов"
+        ),
+        |ui| {
+            ui.checkbox(&mut auto, tr!("Auto, from the colours", "Авто, из цветов"));
+            ui.add_space(6.0);
+        },
+    );
+    if picked.is_some() {
+        scheme.peak = picked;
+    } else if auto {
+        scheme.peak = None;
+    } else if scheme.peak.is_none() {
+        // The tick taken off: the light worked out is kept as chosen.
+        scheme.peak = Some(scheme.light_shown());
+    }
+    let label = if scheme.peak.is_none() {
+        tr!("Light: auto", "Блик: авто")
+    } else {
+        tr!("Light", "Блик")
+    };
+    name(ui, x, label);
 }
 
-/// The scheme as `visual` lays it out, in a band: the level up, the place
-/// across, the light along its top.
-fn scheme_preview(ui: &mut Ui, scheme: palette::VisualScheme, look: palette::Look, visual: Visual) {
-    const COLUMNS: u32 = 32;
-    const ROWS: u32 = 8;
-    const LIGHT: f32 = 3.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-    let shades = palette::with_own(
-        Palette::of(palette::Look {
-            visual: VisualColours::Scheme,
-            scheme,
-            ..look
-        })
-        .visual,
-        visual,
-    );
-    let body = Rect::from_min_max(rect.min + vec2(0.0, LIGHT), rect.max);
-    let mut mesh = egui::Mesh::default();
-    for row in 0..=ROWS {
-        for column in 0..=COLUMNS {
-            let (place, level) = (column as f32 / COLUMNS as f32, row as f32 / ROWS as f32);
-            let at = body.lerp_inside(vec2(place, 1.0 - level));
-            mesh.colored_vertex(at, shades.at(level, place));
-            if row < ROWS && column < COLUMNS {
-                let i = row * (COLUMNS + 1) + column;
-                mesh.add_triangle(i, i + 1, i + COLUMNS + 1);
-                mesh.add_triangle(i + 1, i + COLUMNS + 2, i + COLUMNS + 1);
-            }
-        }
-    }
-    let top = Rect::from_min_max(rect.min, pos2(rect.right(), body.top()));
-    let first = mesh.vertices.len() as u32;
-    for column in 0..=COLUMNS {
-        let place = column as f32 / COLUMNS as f32;
-        let x = egui::lerp(top.x_range(), place);
-        let light = shades.peak(place);
-        mesh.colored_vertex(pos2(x, top.top()), light);
-        mesh.colored_vertex(pos2(x, top.bottom()), light);
-        if column < COLUMNS {
-            let j = first + 2 * column;
-            mesh.add_triangle(j, j + 1, j + 2);
-            mesh.add_triangle(j + 1, j + 3, j + 2);
-        }
-    }
+/// A handle of the scheme: a disc of its colour in a white ring, as the
+/// picker's marker; a click opens the picker (`colour_fields`) under what
+/// `above` puts there. The colour picked, if one was.
+fn scheme_handle(
+    ui: &Ui,
+    centre: egui::Pos2,
+    index: usize,
+    colour: u32,
+    hint: &str,
+    above: impl FnOnce(&mut Ui),
+) -> Option<u32> {
+    let rect = Rect::from_center_size(centre, egui::Vec2::splat(2.0 * HANDLE + 2.0));
+    let response = ui
+        .interact(rect, ui.id().with(("scheme_handle", index)), Sense::click())
+        .on_hover_text(hint);
+    let before = Accent::Custom(colour);
+    let mut picked = before;
+    let r = HANDLE - if response.hovered() { 0.0 } else { 1.0 };
     let painter = ui.painter();
+    painter.circle_filled(centre, r + 1.0, Color32::from_black_alpha(110));
+    painter.circle_filled(centre, r, Color32::WHITE);
+    painter.circle_filled(centre, r - 2.0, before.base(palette::current().theme));
+    egui::Popup::menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            above(ui);
+            colour_fields(ui, &mut picked);
+        });
+    match picked {
+        Accent::Custom(c) if picked != before => Some(c),
+        _ => None,
+    }
+}
+
+/// The scheme's three `colours` along `bar`: the first at its left end, the
+/// second at the middle, the third at the right (the handles cover its ends).
+fn scheme_gradient(painter: &egui::Painter, bar: Rect, colours: [Color32; 3]) {
+    let mut mesh = egui::Mesh::default();
+    for (i, colour) in (0u32..).zip(colours) {
+        let x = egui::lerp(bar.x_range(), i as f32 / 2.0);
+        mesh.colored_vertex(pos2(x, bar.top()), colour);
+        mesh.colored_vertex(pos2(x, bar.bottom()), colour);
+        if i > 0 {
+            let j = 2 * i;
+            mesh.add_triangle(j - 2, j - 1, j);
+            mesh.add_triangle(j - 1, j + 1, j);
+        }
+    }
     painter.add(mesh);
-    painter.rect_stroke(
-        rect,
-        2.0,
-        Stroke::new(1.0, palette::line()),
-        egui::StrokeKind::Outside,
-    );
 }
 
 /// A disc of `shades`' colours: the level up, the place across. Its edge

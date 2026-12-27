@@ -264,6 +264,18 @@ impl VisualScheme {
             .unwrap_or_else(|| value(self.light(hex(self.middle))))
     }
 
+    /// The three colours as the display shows them: one too dark for it
+    /// lightened (`LEAST_LIGHT`).
+    pub fn shown(self) -> [Color32; 3] {
+        self.three().map(|c| {
+            if VisualScheme::too_dark(c) {
+                lightened(hex(c), LEAST_LIGHT)
+            } else {
+                hex(c)
+            }
+        })
+    }
+
     /// A colour that would hardly show on a dark ground (it is lightened
     /// there: `LEAST_LIGHT`).
     pub fn too_dark(c: u32) -> bool {
@@ -314,8 +326,8 @@ impl SchemeLayout {
                 "от низа к верху по громкости"
             ),
             SchemeLayout::Symmetric => tr!(
-                "the low at the edges, the middle one in the middle, the high at the top",
-                "низ по краям, середина в середине, верх наверху"
+                "the low at the edges, the high at the top",
+                "низ по краям, верх наверху"
             ),
             SchemeLayout::Ring => tr!(
                 "round the twelve notes, closed into a ring",
@@ -805,15 +817,7 @@ impl OwnShades {
     /// The user's `scheme` laid out as `layout` says, a colour too dark for
     /// the display lightened (`LEAST_LIGHT`).
     fn of_user(scheme: VisualScheme, layout: SchemeLayout) -> OwnShades {
-        let lift = |c: u32| {
-            let c = hex(c);
-            if luminance(c) < LEAST_LIGHT {
-                lightened(c, LEAST_LIGHT)
-            } else {
-                c
-            }
-        };
-        let [low, middle, high] = scheme.three().map(lift);
+        let [low, middle, high] = scheme.shown();
         let floor = |c: Color32| mix(c, Color32::BLACK, SCHEME_FLOOR);
         let mut o = OwnShades {
             levels: [0.0; MOST_ROWS],

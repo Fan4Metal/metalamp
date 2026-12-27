@@ -1,33 +1,38 @@
 //! The own scheme's panel, opened by its swatch in the visualization's
-//! menu: the scheme's four colours, how the visualization shown lays them
-//! out and the tools (`settings::scheme_editor`, shared with the settings'
-//! General page), under the display, so the visualization itself shows
-//! each change. Not modal: the player and its keys go on. The cross or
-//! Esc close it; it can be dragged by its free space. When the program's
-//! window cannot hold it under the display (the player alone, a low
-//! window), it is a window of its own, as the sound tuning window is
+//! menu: the scheme's colours, how the visualization shown lays them out
+//! and the tools (`settings::scheme_editor`, shared with the settings'
+//! General page). It hangs under the display as a menu does, so the
+//! visualization itself shows each change: it has no title and cannot be
+//! moved, it follows the display, and a click outside it or Esc close it;
+//! not a click in the player bar, so the visualizations, the tracks and
+//! the pause go on beside it. When the program's window cannot hold it
+//! under the display (the player alone, a low window), it is a window of
+//! its own under the program's, with a title and a cross
 //! (`super::OwnWindow`).
 
-use egui::{Align, Layout, Rect, RichText, pos2, vec2};
+use egui::{Align, Layout, Pos2, Rect, RichText, Vec2, pos2, vec2};
 
 use crate::palette::{self, Look, VisualScheme};
 use crate::settings::Visual;
 use crate::ui::settings::SCHEME_WIDTH;
 
-/// The window's inner margin.
-const MARGIN: i8 = 16;
+/// The panel's inner margin.
+const MARGIN: i8 = 14;
 /// Kept from the window's edges and from the display.
 const GAP: f32 = 6.0;
-/// The window's height until it has been laid out once.
-const HEIGHT: f32 = 230.0;
+/// The panel's height until it has been laid out once.
+const HEIGHT: f32 = 150.0;
 
 #[derive(Default)]
 pub struct SchemeWindow {
     pub open: bool,
-    /// Opened this frame: placed under the display.
+    /// Opened this frame: the click that opened it does not close it.
     fresh: bool,
-    /// The display it opened under (none until it opens).
+    /// The display it hangs under (none until it opens).
     anchor: Option<Rect>,
+    /// A picker or a menu was open as the last frame ended: the click that
+    /// closes it does not close the panel.
+    popup: bool,
     /// In a window of its own (decided as it opens, and when the program's
     /// window gets too small), that window, and its height as last laid
     /// out.
@@ -36,6 +41,12 @@ pub struct SchemeWindow {
     height: f32,
     /// The player's keys pressed in its own window, for the app to run.
     pub cmds: Vec<crate::keymap::Cmd>,
+}
+
+/// Where the player bar leaves the display's rect for the panel, in egui's
+/// temporary data.
+pub fn display_id() -> egui::Id {
+    egui::Id::new("visual_display_rect")
 }
 
 /// The title, by which the window of its own is found too.
@@ -81,6 +92,9 @@ impl SchemeWindow {
         let fresh = std::mem::take(&mut self.fresh);
         let outer = SCHEME_WIDTH + 2.0 * f32::from(MARGIN);
         let screen = ctx.content_rect();
+        if let Some(display) = ctx.data(|d| d.get_temp(display_id())) {
+            self.anchor = Some(display);
+        }
         let anchor = self.anchor.unwrap_or(screen);
         if self.height <= 0.0 {
             self.height = HEIGHT;
@@ -104,37 +118,41 @@ impl SchemeWindow {
             }
             return;
         }
-        let mut window = egui::Window::new(window_title())
+        let popup = std::mem::take(&mut self.popup) || egui::Popup::is_any_open(ctx);
+        // Left-aligned with the display, under it, within the window.
+        let x = anchor
+            .left()
+            .min(screen.right() - outer - GAP)
+            .max(screen.left() + GAP);
+        let shown = egui::Window::new(window_title())
             .id(egui::Id::new("scheme_window"))
             .title_bar(false)
             .resizable(false)
             .collapsible(false)
+            .movable(false)
+            .current_pos(pos2(x, anchor.bottom() + GAP))
             .frame(
-                egui::Frame::window(&ctx.style_of(ctx.theme()))
-                    .fill(palette::card_bg())
-                    .stroke(egui::Stroke::new(1.0, palette::line()))
-                    .inner_margin(egui::Margin::same(MARGIN))
-                    .corner_radius(10.0),
-            );
-        if fresh {
-            // Left-aligned with the display, under it, within the window.
-            let x = anchor
-                .left()
-                .min(screen.right() - outer - GAP)
-                .max(screen.left() + GAP);
-            window = window.current_pos(pos2(x, anchor.bottom() + GAP));
-        }
+                egui::Frame::popup(&ctx.style_of(ctx.theme()))
+                    .inner_margin(egui::Margin::same(MARGIN)),
+            )
+            .show(ctx, |ui| editor(ui, scheme, look, visual));
         let mut close = false;
-        let shown = window.show(ctx, |ui| {
-            close |= content(ui, scheme, look, visual);
-        });
         if let Some(shown) = shown {
-            self.height = shown.response.rect.height();
+            let panel = shown.response.rect;
+            self.height = panel.height();
+            let clicked = ctx.input(|i| {
+                let clicked = i.pointer.any_click();
+                i.pointer.interact_pos().filter(|_| clicked)
+            });
+            close = !fresh
+                && !popup
+                && clicked.is_some_and(|at| closes(at, panel, anchor));
         }
+        self.popup = egui::Popup::is_any_open(ctx);
         // Esc: a picker or a menu open over it takes it first.
         if !fresh
             && keys
-            && !egui::Popup::is_any_open(ctx)
+            && !popup
             && ctx.memory(|m| m.focused().is_none())
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
@@ -146,8 +164,8 @@ impl SchemeWindow {
     }
 
     /// The panel in a window of its own (the sound tuning window's way):
-    /// frameless, owned by the program's window, centred over it, as tall
-    /// as its content; moved by its free space; the cross, Esc or closing
+    /// frameless, owned by the program's window, under it (`beside`), as
+    /// tall as its content; moved by its free space; the cross, Esc or closing
     /// it close it. Whether to close.
     fn window(
         &mut self,
@@ -161,16 +179,25 @@ impl SchemeWindow {
         let margin = f32::from(MARGIN);
         let width = SCHEME_WIDTH + 2.0 * margin;
         let size = vec2(width, self.height);
-        let centre = ctx
+        let main = ctx
             .input(|i| i.viewport().outer_rect)
-            .unwrap_or(ctx.content_rect())
-            .center();
+            .unwrap_or(ctx.content_rect());
+        let work = owner
+            .and_then(crate::win::window_rect)
+            .and_then(crate::win::work_area_at)
+            .map_or(Rect::EVERYTHING, |[left, top, right, bottom]| {
+                Rect::from_min_max(
+                    pos2(left as f32, top as f32),
+                    pos2(right as f32, bottom as f32),
+                ) / ctx.pixels_per_point()
+            });
+        let left = self.anchor.map_or(0.0, |display| display.left());
         let builder = super::OwnWindow::builder(egui::ViewportBuilder::default())
             .with_title(window_title())
             .with_decorations(false)
             .with_resizable(false)
             .with_inner_size(size)
-            .with_position(centre - size / 2.0)
+            .with_position(beside(main, left, size, work))
             .with_minimize_button(false)
             .with_maximize_button(false)
             .with_taskbar(false)
@@ -223,16 +250,47 @@ impl SchemeWindow {
     }
 }
 
-/// The title with the cross, and the editor; whether the cross was
-/// clicked.
+/// Whether a click at `at` closes the panel: one outside it, not in the
+/// player bar (level with the `display` or over it).
+fn closes(at: Pos2, panel: Rect, display: Rect) -> bool {
+    !panel.contains(at) && at.y > display.bottom()
+}
+
+/// Where a window of `size` goes beside the program's (`main`; all in
+/// points of the screen): under it, `left` from its left edge, else over it
+/// where the screen (`work`) ends, never off the screen.
+fn beside(main: Rect, left: f32, size: Vec2, work: Rect) -> Pos2 {
+    let x = (main.left() + left)
+        .min(work.right() - size.x)
+        .max(work.left());
+    let under = main.bottom() + GAP;
+    let over = main.top() - GAP - size.y;
+    let y = if under + size.y <= work.bottom() {
+        under
+    } else if over >= work.top() {
+        over
+    } else {
+        (work.bottom() - size.y).max(work.top())
+    };
+    pos2(x, y)
+}
+
+/// The editor alone, as it hangs under the display.
+fn editor(ui: &mut egui::Ui, scheme: &mut VisualScheme, look: Look, visual: Visual) {
+    crate::ui::settings::round_widgets(ui);
+    ui.set_width(SCHEME_WIDTH);
+    crate::ui::settings::scheme_editor(ui, scheme, look, visual);
+}
+
+/// The window of its own: the title with the cross, and the editor;
+/// whether the cross was clicked.
 fn content(ui: &mut egui::Ui, scheme: &mut VisualScheme, look: Look, visual: Visual) -> bool {
     let mut close = false;
-    crate::ui::settings::round_widgets(ui);
     ui.set_width(SCHEME_WIDTH);
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(window_title())
-                .size(17.0)
+                .size(15.0)
                 .strong()
                 .color(palette::text_bright()),
         );
@@ -240,8 +298,8 @@ fn content(ui: &mut egui::Ui, scheme: &mut VisualScheme, look: Look, visual: Vis
             close |= super::close_cross(ui);
         });
     });
-    ui.add_space(8.0);
-    crate::ui::settings::scheme_editor(ui, scheme, look, visual);
+    ui.add_space(6.0);
+    editor(ui, scheme, look, visual);
     close
 }
 
@@ -249,8 +307,101 @@ fn content(ui: &mut egui::Ui, scheme: &mut VisualScheme, look: Look, visual: Vis
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_click_outside_closes_it_but_not_in_the_bar() {
+        let display = Rect::from_min_max(pos2(560.0, 40.0), pos2(1270.0, 150.0));
+        let panel = Rect::from_min_size(pos2(560.0, 156.0), vec2(324.0, 150.0));
+        assert!(closes(pos2(100.0, 400.0), panel, display));
+        assert!(closes(pos2(1000.0, 200.0), panel, display));
+        assert!(!closes(panel.center(), panel, display));
+        // The display (the next visualization) and the player's buttons.
+        assert!(!closes(display.center(), panel, display));
+        assert!(!closes(pos2(100.0, 100.0), panel, display));
+    }
+
+    /// The whole of it, a frame at a time: it hangs under the display and
+    /// goes with it, a click that opens or closes a picker leaves it open,
+    /// one outside closes it.
+    #[test]
+    fn it_hangs_under_the_display_as_a_menu() {
+        let ctx = egui::Context::default();
+        let mut window = SchemeWindow::default();
+        let mut scheme = VisualScheme::default();
+        let keymap = crate::keymap::Keymap::default();
+        let mut display = Rect::from_min_max(pos2(560.0, 40.0), pos2(1270.0, 150.0));
+        let mut frame = |window: &mut SchemeWindow, display: Rect, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut popup = false;
+            let mut out = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                ctx.data_mut(|d| d.insert_temp(display_id(), display));
+                let look = Look::default();
+                window.show(&ctx, &mut scheme, look, Visual::Spectrum, true, &keymap, None);
+                popup = egui::Popup::is_any_open(&ctx);
+            });
+            out.textures_delta.clear();
+            let rect = ctx.memory(|m| m.area_rect(egui::Id::new("scheme_window")));
+            (popup, rect)
+        };
+        let button = |at: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        window.open_under(display);
+        for _ in 0..3 {
+            frame(&mut window, display, Vec::new());
+        }
+        display = display.translate(vec2(-60.0, 20.0));
+        frame(&mut window, display, Vec::new());
+        let (_, rect) = frame(&mut window, display, Vec::new());
+        let rect = rect.expect("shown");
+        assert!((rect.left() - 500.0).abs() < 1.0, "{rect:?}");
+        assert!((rect.top() - 176.0).abs() < 1.0, "{rect:?}");
+
+        let mut click = |window: &mut SchemeWindow, at: Pos2| {
+            frame(window, display, vec![egui::Event::PointerMoved(at)]);
+            frame(window, display, vec![button(at, true)]);
+            frame(window, display, vec![button(at, false)]);
+            frame(window, display, Vec::new()).0
+        };
+        let low = rect.min + egui::Vec2::splat(f32::from(MARGIN) + 13.0);
+        let outside = pos2(100.0, 700.0);
+        assert!(click(&mut window, low), "the picker opens");
+        assert!(window.open);
+        assert!(!click(&mut window, outside), "the picker closes alone");
+        assert!(window.open);
+        click(&mut window, display.center());
+        assert!(window.open);
+        click(&mut window, outside);
+        assert!(!window.open);
+    }
+
+    #[test]
+    fn its_own_window_is_beside_the_program_s() {
+        let work = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1040.0));
+        let size = vec2(324.0, 180.0);
+        let at = |x: f32, y: f32| {
+            let main = Rect::from_min_size(pos2(x, y), vec2(500.0, 150.0));
+            Rect::from_min_size(beside(main, 10.0, size, work), size)
+        };
+        assert_eq!(at(100.0, 100.0).min, pos2(110.0, 256.0));
+        // At the screen's bottom: over it; at its right edge: within it.
+        assert_eq!(at(100.0, 880.0).bottom(), 874.0);
+        assert_eq!(at(1800.0, 100.0).right(), 1920.0);
+        // No room under it nor over it: still on the screen.
+        let tall = Rect::from_min_max(pos2(0.0, 50.0), pos2(500.0, 1000.0));
+        let there = Rect::from_min_size(beside(tall, 10.0, size, work), size);
+        assert!(work.contains_rect(there));
+    }
+
     /// The panel's content drawn by hand into a PNG to look at, for the
-    /// visualizations of each layout: `METALAMP_FRAMES=<file.png> cargo
+    /// visualizations of each layout, the last as in its own window: `METALAMP_FRAMES=<file.png> cargo
     /// test scheme_panel_frames -- --ignored` (`METALAMP_THEME=light`).
     #[test]
     #[ignore]
@@ -265,7 +416,7 @@ mod tests {
         }
         palette::set(look);
         let margin = f32::from(MARGIN);
-        let size = vec2(SCHEME_WIDTH + 2.0 * margin, 250.0);
+        let size = vec2(SCHEME_WIDTH + 2.0 * margin, 190.0);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), size);
         let mut renderer = crate::ui::raster::Renderer::new(2.0);
         let mut frames = Vec::new();
@@ -277,16 +428,28 @@ mod tests {
             (VisualScheme::default(), Visual::Spectrum),
             (VisualScheme::default(), Visual::Synthwave),
             (VisualScheme::default(), Visual::Chroma),
+            (VisualScheme::default(), Visual::Off),
             (dark, Visual::Waveform),
         ];
-        for (scheme, visual) in cases {
+        let last = cases.len() - 1;
+        for (i, (scheme, visual)) in cases.into_iter().enumerate() {
             let mut scheme = scheme;
-            // Twice: the first frame lays the fonts out.
+            // Twice: the first frame lays the fonts out and sets the style.
             for _ in 0..2 {
-                let picture = renderer.frame_ui(rect, palette::card_bg(), |ui| {
+                let ground = if i == last {
+                    palette::card_bg()
+                } else {
+                    palette::current().panel_bg
+                };
+                let picture = renderer.frame_ui(rect, ground, |ui| {
+                    palette::apply(ui.ctx());
                     let inner = rect.shrink(margin);
                     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-                    content(&mut ui, &mut scheme, look, visual);
+                    if i == last {
+                        content(&mut ui, &mut scheme, look, visual);
+                    } else {
+                        editor(&mut ui, &mut scheme, look, visual);
+                    }
                 });
                 frames.push(picture);
             }

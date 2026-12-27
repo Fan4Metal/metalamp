@@ -336,6 +336,9 @@ fn visual_display(
     logo: bool,
     cmds: &mut Vec<BarCmd>,
 ) {
+    // The own scheme's panel hangs under it, wherever it goes.
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(crate::ui::scheme_window::display_id(), display));
     // Switched off in the settings (or by its key): the logo (or the dark
     // room), and no click and no menu.
     if !now.visual_enabled {
