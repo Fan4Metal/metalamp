@@ -714,6 +714,7 @@ impl ApeTag {
 pub struct EqPreset {
     pub name: String,
     pub preamp: f32,
+    #[serde(rename = "octaves")]
     pub bands: [f32; 10],
 }
 
@@ -1296,6 +1297,24 @@ impl Settings {
                 file.insert("playlist_under_shown".into(), Value::Bool(shown));
             }
         }
+        // Before the equalizer's bands were octaves: its sliders and the
+        // saved presets' read on them.
+        let octaves = |v: &mut Value| {
+            if let Some(o) = v.as_object_mut()
+                && !o.contains_key("octaves")
+                && let Some(old) = o.remove("bands")
+                && let Ok(old) = serde_json::from_value::<[f32; 10]>(old)
+                && let Ok(new) = serde_json::to_value(crate::audio::dsp::eq::from_old_bands(&old))
+            {
+                o.insert("octaves".into(), new);
+            }
+        };
+        if let Some(dsp) = file.get_mut("dsp") {
+            octaves(dsp);
+        }
+        if let Some(Value::Array(presets)) = file.get_mut("eq_presets") {
+            presets.iter_mut().for_each(octaves);
+        }
         // Before the own scheme, the visualization's own colour: the
         // scheme's three colours now (the library's layout's first).
         if !file.contains_key("visual_scheme") {
@@ -1650,6 +1669,19 @@ mod tests {
         assert!(!partial.check_updates);
         assert_eq!(partial.window, None);
         assert_eq!(partial.cover_priority, CoverPriority::Tags);
+    }
+
+    #[test]
+    fn the_old_equalizer_is_read_on_the_octaves() {
+        let json = br#"{"dsp":{"eq":true,"preamp":-2,"bands":[6,4,2,0,0,0,3,5,7,9]},
+            "eq_presets":[{"name":"Mine","preamp":1,"bands":[3,3,3,3,3,3,3,3,3,3]}]}"#;
+        let s = Settings::from_json(json).unwrap();
+        assert!(s.dsp.eq && s.dsp.preamp == -2.0);
+        assert_eq!(s.dsp.bands, [6.0, 6.0, 4.5, 2.5, 0.5, 0.0, 0.0, 1.0, 4.0, 9.0]);
+        assert_eq!(s.eq_presets[0].bands, [3.0; 10]);
+        // Written and read again, they stay.
+        let again = Settings::from_json(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(again.dsp == s.dsp && again.eq_presets == s.eq_presets);
     }
 
     #[test]

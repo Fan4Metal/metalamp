@@ -49,6 +49,9 @@ pub struct DspSettings {
     pub eq: bool,
     /// Decibels, within `eq::RANGE_DB`.
     pub preamp: f32,
+    /// At `eq::BANDS`; `bands` in the file was of the old ones
+    /// (`eq::from_old_bands`).
+    #[serde(rename = "octaves")]
     pub bands: [f32; 10],
     pub enhancer: bool,
     /// The enhancer's controls (the Loud preset's by default).

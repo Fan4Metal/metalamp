@@ -168,6 +168,16 @@ fn shots() -> Vec<Shot> {
             a.eq_window
                 .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));
         }),
+        shot("eq_open")
+            .with(|s| {
+                s.eq_bands_open = true;
+                s.dsp.eq = true;
+                s.dsp.bands = crate::audio::dsp::eq::PRESETS[3].bands;
+            })
+            .open(|a, _| {
+                a.eq_window
+                    .toggle(Rect::from_min_max(pos2(470.0, 120.0), pos2(500.0, 148.0)));
+            }),
         shot("view_editor").open(|a, _| {
             a.view_editor
                 .open_new(&a.library, &a.settings.library_folders);

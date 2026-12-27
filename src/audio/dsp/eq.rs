@@ -1,11 +1,25 @@
-//! Ten-band graphic EQ with compensated band interaction, double-precision
-//! processing and a finite 50 ms coefficient ramp. Band values describe the
-//! combined response at the labelled frequencies, rather than ten unrelated
-//! bells which can add up to 30 dB in the crowded upper bands.
+//! Ten-band graphic EQ, an octave a band, with compensated band interaction,
+//! double-precision processing and a finite 50 ms coefficient ramp. The
+//! first and the last band are shelves, the others bells. Band values
+//! describe the combined response at the labelled frequencies, rather than
+//! ten unrelated filters which would add up.
 
+/// Octaves. Until 0.9.1 they were Winamp's of 1997 (`OLD_BANDS`): three
+/// sliders from 12 to 16 kHz, none under 60 Hz, and holes of 2 dB between
+/// the bells of 1, 3, 6 and 12 kHz.
 pub const BANDS: [f32; 10] = [
+    31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+];
+const OLD_BANDS: [f32; 10] = [
     60.0, 170.0, 310.0, 600.0, 1000.0, 3000.0, 6000.0, 12000.0, 14000.0, 16000.0,
 ];
+/// A bell's Q against that of its octave's width: wider, so that equal
+/// sliders give a flatter line (all at +6: 5.0 to 6.5 dB).
+const WIDER: f64 = 0.85;
+/// The shelves: their Q, and how far inside the band its corner stands
+/// (the shelf is whole at the band and past it).
+const SHELF_Q: f64 = 0.8;
+const SHELF_INSIDE: f64 = 1.6;
 pub const RANGE_DB: f32 = 12.0;
 const RAMP_S: f64 = 0.05;
 
@@ -16,9 +30,21 @@ pub struct Preset {
     pub preamp: f32,
     pub bands: [f32; 10],
 }
+/// The sliders of `OLD_BANDS` on today's bands: read off the line through
+/// them against the logarithm of the frequency, to half a decibel; under
+/// 60 Hz the first slider.
+pub fn from_old_bands(old: &[f32; 10]) -> [f32; 10] {
+    BANDS.map(|hz| {
+        let i = OLD_BANDS.partition_point(|&o| o < hz).clamp(1, 9);
+        let (lo, hi) = (OLD_BANDS[i - 1], OLD_BANDS[i]);
+        let t = ((hz / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0);
+        ((old[i - 1] + t * (old[i] - old[i - 1])) * 2.0).round() / 2.0
+    })
+}
+
 /// Moderate tonal curves with neutral preamp; gain remains a manual control.
 /// Saved user curves retain their values and their manually chosen preamp.
-pub const PRESETS: [Preset; 11] = [
+pub const PRESETS: [Preset; 12] = [
     Preset {
         name: "Flat",
         ru: "Ровный",
@@ -29,61 +55,67 @@ pub const PRESETS: [Preset; 11] = [
         name: "Warm",
         ru: "Тёплый",
         preamp: 0.0,
-        bands: [2.0, 1.5, 0.5, 0.0, -0.5, -0.5, -1.0, -1.0, -1.0, -1.0],
+        bands: [2.0, 2.5, 2.0, 1.0, 0.0, -0.5, -1.0, -1.5, -2.0, -2.0],
     },
     Preset {
         name: "Bright",
         ru: "Светлый",
         preamp: 0.0,
-        bands: [-1.0, -0.5, 0.0, 0.0, 0.0, 0.5, 1.5, 2.0, 2.0, 2.0],
+        bands: [-1.5, -1.0, -0.5, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.5],
     },
     Preset {
         name: "Bass",
         ru: "Бас",
         preamp: 0.0,
-        bands: [3.0, 2.5, 1.0, 0.0, -0.5, -0.5, 0.0, 0.0, 0.0, 0.0],
+        bands: [5.0, 4.5, 3.0, 1.0, 0.0, -0.5, -0.5, 0.0, 0.0, 0.0],
     },
     Preset {
         name: "Bass and treble",
         ru: "Бас и верх",
         preamp: 0.0,
-        bands: [2.0, 1.5, 0.0, -1.0, -1.0, 0.0, 1.0, 1.5, 1.5, 1.5],
+        bands: [4.5, 4.0, 2.0, 0.0, -1.0, -1.0, 0.0, 1.5, 3.0, 3.5],
     },
     Preset {
         name: "Vocal",
         ru: "Вокал",
         preamp: 0.0,
-        bands: [-2.0, -1.0, 0.0, 0.5, 1.5, 2.0, 0.0, -0.5, -0.5, -0.5],
+        bands: [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 2.0, 0.5, -0.5],
     },
     Preset {
         name: "Rock",
         ru: "Рок",
         preamp: 0.0,
-        bands: [2.0, 1.0, -0.5, -1.0, -0.5, 0.5, 1.0, 1.0, 1.0, 1.0],
+        bands: [3.5, 3.0, 1.5, -0.5, -1.5, -1.0, 0.5, 2.0, 2.5, 2.5],
+    },
+    Preset {
+        name: "Metal",
+        ru: "Метал",
+        preamp: 0.0,
+        bands: [3.0, 4.0, 2.0, -1.0, -2.0, -1.0, 1.0, 3.0, 2.5, 2.0],
     },
     Preset {
         name: "Pop",
         ru: "Поп",
         preamp: 0.0,
-        bands: [0.5, 0.0, -0.5, 0.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5],
+        bands: [1.0, 1.5, 1.0, 0.0, 0.5, 1.5, 2.0, 1.5, 1.0, 1.0],
     },
     Preset {
         name: "Electronic",
         ru: "Электронная музыка",
         preamp: 0.0,
-        bands: [2.5, 1.5, 0.0, -0.5, -0.5, 0.0, 1.0, 1.5, 1.5, 1.5],
+        bands: [5.0, 4.0, 1.5, 0.0, -1.0, -0.5, 0.5, 1.5, 2.5, 3.0],
     },
     Preset {
         name: "Acoustic",
         ru: "Акустика",
         preamp: 0.0,
-        bands: [-0.5, -0.5, 0.0, 0.5, 0.5, 1.0, 0.5, 0.5, 0.5, 0.5],
+        bands: [0.5, 1.0, 1.0, 0.5, 0.0, 0.5, 1.5, 2.0, 1.5, 1.5],
     },
     Preset {
         name: "Small speakers",
         ru: "Небольшие колонки",
         preamp: 0.0,
-        bands: [-3.0, 0.0, 1.0, 1.0, 0.5, 0.0, 0.5, 0.0, -0.5, -0.5],
+        bands: [-5.0, -3.0, 2.0, 2.0, 0.5, 0.0, 0.5, 1.0, 0.5, 0.0],
     },
 ];
 
@@ -122,6 +154,28 @@ impl Coeffs {
             b2: (1.0 - alpha * a) / a0,
             a1: -2.0 * c / a0,
             a2: (1.0 - alpha / a) / a0,
+        }
+    }
+    /// A shelf with its corner at `hz`: everything over it (`high`) or
+    /// under it.
+    fn shelf(rate: u32, hz: f64, db: f64, high: bool) -> Self {
+        if db.abs() < 1e-10 {
+            return Self::default();
+        }
+        let a = 10f64.powf(db / 40.0);
+        let w = std::f64::consts::TAU * hz / f64::from(rate);
+        let (sin, cos) = w.sin_cos();
+        let k = a.sqrt() * sin / SHELF_Q;
+        // The high shelf is the low one with the cosine's sign turned.
+        let c = if high { -cos } else { cos };
+        let turn = if high { -1.0 } else { 1.0 };
+        let a0 = (a + 1.0) + (a - 1.0) * c + k;
+        Self {
+            b0: a * ((a + 1.0) - (a - 1.0) * c + k) / a0,
+            b1: turn * 2.0 * a * ((a - 1.0) - (a + 1.0) * c) / a0,
+            b2: a * ((a + 1.0) - (a - 1.0) * c - k) / a0,
+            a1: turn * -2.0 * ((a - 1.0) + (a + 1.0) * c) / a0,
+            a2: ((a + 1.0) + (a - 1.0) * c - k) / a0,
         }
     }
     fn gain_db(self, rate: u32, hz: f64) -> f64 {
@@ -189,17 +243,22 @@ impl Response {
                 (std::f64::consts::PI * f.min(f64::from(rate) * 0.49) / f64::from(rate)).tan()
             };
             let width = warp((hz * next).sqrt()) - warp((hz * prev).sqrt());
-            q[i] = (warp(hz) / width.max(1e-9)).clamp(0.3, 12.0);
+            q[i] = (WIDER * warp(hz) / width.max(1e-9)).clamp(0.3, 12.0);
         }
-        let make = |gains: &[f64; 10]| {
-            std::array::from_fn::<_, 10, _>(|i| {
-                if active[i] {
-                    Coeffs::peak(rate, f64::from(BANDS[i]), q[i], gains[i])
-                } else {
-                    Coeffs::default()
-                }
-            })
+        // The first band and the last the rate has are shelves.
+        let filter = |i: usize, db: f64| {
+            let hz = f64::from(BANDS[i]);
+            if !active[i] {
+                Coeffs::default()
+            } else if i == 0 {
+                Coeffs::shelf(rate, hz * SHELF_INSIDE, db, false)
+            } else if i + 1 == count {
+                Coeffs::shelf(rate, hz / SHELF_INSIDE, db, true)
+            } else {
+                Coeffs::peak(rate, hz, q[i], db)
+            }
         };
+        let make = |gains: &[f64; 10]| std::array::from_fn::<_, 10, _>(|i| filter(i, gains[i]));
         let mut gains = wanted;
         // Newton fitting compensates the response of neighbouring bells.
         // Setup work only: audio processing never solves a system or allocates.
@@ -218,10 +277,8 @@ impl Response {
                 error = error.max(system[i][10].abs());
                 for j in 0..10 {
                     if active[j] {
-                        let lo = Coeffs::peak(rate, f64::from(BANDS[j]), q[j], gains[j] - 0.05)
-                            .gain_db(rate, hz);
-                        let hi = Coeffs::peak(rate, f64::from(BANDS[j]), q[j], gains[j] + 0.05)
-                            .gain_db(rate, hz);
+                        let lo = filter(j, gains[j] - 0.05).gain_db(rate, hz);
+                        let hi = filter(j, gains[j] + 0.05).gain_db(rate, hz);
                         system[i][j] = (hi - lo) / 0.1;
                     }
                 }
@@ -418,14 +475,33 @@ mod tests {
             }
         }
     }
+    /// Equal sliders are a nearly flat line, from the bottom to the top.
+    #[test]
+    fn equal_sliders_are_level() {
+        for rate in [44100, 48000, 96000] {
+            let r = Response::new(rate, 0.0, &[6.0; 10]);
+            for i in 0..200 {
+                let hz = 16.0 * (20000f32 / 16.0).powf(i as f32 / 199.0);
+                let db = r.gain_db(hz);
+                assert!((db - 6.0).abs() < 1.2, "{rate} {hz}: {db}");
+            }
+        }
+    }
+    #[test]
+    fn old_sliders_are_read_on_the_new_bands() {
+        assert_eq!(from_old_bands(&[0.0; 10]), [0.0; 10]);
+        assert_eq!(from_old_bands(&[-4.5; 10]), [-4.5; 10]);
+        let new = from_old_bands(&[6.0, 4.0, 2.0, 0.0, 0.0, 0.0, 3.0, 5.0, 7.0, 9.0]);
+        assert_eq!(new, [6.0, 6.0, 4.5, 2.5, 0.5, 0.0, 0.0, 1.0, 4.0, 9.0]);
+    }
     #[test]
     fn presets_keep_neutral_preamp_and_moderate_curves() {
         for p in PRESETS {
             assert_eq!(p.preamp, 0.0, "{}", p.name);
             for rate in [44100, 48000, 96000, 192000] {
                 let r = Response::new(rate, p.preamp, &p.bands);
-                assert!(r.peak_db() <= 3.1, "{} {rate}: {} dB", p.name, r.peak_db());
-                assert!(p.bands.iter().all(|v| v.abs() <= 3.0));
+                assert!(r.peak_db() <= 5.8, "{} {rate}: {} dB", p.name, r.peak_db());
+                assert!(p.bands.iter().all(|v| v.abs() <= 5.0));
             }
         }
     }
@@ -437,7 +513,7 @@ mod tests {
             Equalizer::new(rate, 2, 0.0, &[0.0; 10]).process(&mut flat);
             assert_eq!(flat, input);
             let bands = PRESETS[6].bands;
-            for hz in [60.0, 1000.0, 14000.0] {
+            for hz in [31.0, 62.0, 1000.0, 16000.0] {
                 let actual = measured(rate, &bands, hz);
                 let expected = Response::new(rate, 0.0, &bands).gain_db(hz as f32);
                 assert!(
@@ -466,16 +542,25 @@ mod tests {
         e.process(&mut silent);
         assert!(silent.iter().all(|&x| x == 0.0));
     }
+    /// From all the sliders down to all up, a constant level (which the
+    /// first band, a shelf, moves too) slides to its new place: no step on
+    /// the way and no swing past it.
     #[test]
-    fn changing_filters_preserves_dc_without_a_thump() {
-        for rate in [48000, 192000] {
-            let mut eq = Equalizer::new(rate, 2, 0.0, &[-12.0; 10]);
-            eq.process(&mut vec![0.2; rate as usize * 4]);
+    fn changing_filters_slides_without_a_thump() {
+        for rate in [48000u32, 192000] {
+            let mut eq = Equalizer::new(rate, 1, 0.0, &[-12.0; 10]);
+            let mut before = vec![0.1; rate as usize * 2];
+            eq.process(&mut before);
             eq.configure(0.0, &[12.0; 10]);
-            let mut dc = vec![0.2; rate as usize / 2];
+            let mut dc = vec![0.1; rate as usize];
             eq.process(&mut dc);
-            let error = dc.iter().map(|&x| (x - 0.2).abs()).fold(0f32, f32::max);
-            assert!(error < 0.0001, "{rate}: {error}");
+            let (from, to) = (before[before.len() - 1], dc[dc.len() - 1]);
+            let wanted = |db: f32| 0.1 * 10f32.powf(db / 20.0);
+            assert!(from < wanted(-10.0) && to > wanted(10.0), "{rate}: {from} {to}");
+            let step = dc.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
+            assert!(step < 0.002 * 48000.0 / rate as f32, "{rate}: {step}");
+            let peak = dc.iter().copied().fold(0f32, f32::max);
+            assert!(peak < to * 1.1, "{rate}: {peak} past {to}");
         }
     }
 
