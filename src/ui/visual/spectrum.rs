@@ -46,12 +46,23 @@ const ECHO_S: f32 = 0.06;
 /// The bars' heights are the levels to this power: dense music filled the
 /// display with a wall of bars alike.
 const SPREAD: f32 = 1.5;
-/// The LED spectrum's bars and their segments: a segment and the gap
-/// under it, an unlit one's share of its colour.
-pub const LED_PITCH: f32 = 9.0;
-const LED_SEGMENT: f32 = 3.0;
-const LED_GAP: f32 = 1.0;
-const LED_UNLIT: f32 = 0.09;
+/// The LED spectrum's bars and their diodes.
+const LED_PANEL: Diodes = Diodes { pitch: 11.0, height: 3.8, gap: 1.4, between: 2.4 };
+/// Those of a display under `FLOOR_FROM` high: with the larger ones the
+/// narrow bar's had seven rows.
+const LED_SMALL: Diodes = Diodes { pitch: 9.0, height: 3.0, gap: 1.0, between: 2.0 };
+/// An unlit diode's share of its colour, the light a lit column casts about
+/// it, what a wave lights of an unlit diode, and how strongly the floor
+/// mirrors them.
+const LED_UNLIT: f32 = 0.1;
+const LED_SHINE: f32 = 0.09;
+const LED_WAVE: f32 = 0.6;
+const LED_MIRRORED: f32 = 0.55;
+/// A beat's wave crosses the panel in this many seconds, going out on its
+/// way; its front and the trail behind it, as shares of the width.
+const WAVE_S: f32 = 0.75;
+const WAVE_FRONT: f32 = 0.018;
+const WAVE_TRAIL: f32 = 0.05;
 /// Points per band of the curve.
 pub const CURVE_PITCH: f32 = 4.0;
 
@@ -253,56 +264,118 @@ impl Analyzer {
         painter.add(mesh);
     }
 
-    /// Paints the bars as columns of segments in `rect`: lit up to the
-    /// bar, each in the colour of its height, those just left going out
-    /// slowly over it, the peak's segment lit in the peaks' colour, the
-    /// rest faint; a band struck lights up its column's top.
-    pub fn paint_led(&self, painter: &Painter, rect: Rect) {
+    /// Paints the bars as a panel of diodes in `rect`: lit up to the bar,
+    /// each in the colour of its height with a hot middle, shining on what
+    /// is about them, those just left going out slowly over it, the peak's
+    /// one in the peaks' colour, the rest faint; a band struck lights up
+    /// its column's top, and the beats' `waves` run through the panel, its
+    /// unlit diodes glimmering as they pass. The lowest rows are mirrored
+    /// in the floor.
+    pub fn paint_led(&self, painter: &Painter, rect: Rect, waves: &[Wave]) {
         let bands = self.bars.len();
-        if bands == 0 || rect.height() < LED_SEGMENT {
+        let Diodes { height: segment, gap, between, .. } = Diodes::of(rect.height());
+        if bands == 0 || rect.height() < segment {
             return;
         }
         let pitch = rect.width() / bands as f32;
-        let bar_w = (pitch - BAR_GAP).max(1.0);
-        let count = ((rect.height() + LED_GAP) / (LED_SEGMENT + LED_GAP)).max(1.0) as usize;
+        let bar_w = (pitch - between).max(1.0);
+        let sunk = if rect.height() < FLOOR_FROM { 0.0 } else { (rect.height() * FLOOR).round() };
+        let floor = rect.bottom() - sunk;
+        let height = floor - rect.top();
+        let count = ((height + gap) / (segment + gap)).max(1.0) as usize;
         // The segments stretched to fill the height.
-        let step = (rect.height() + LED_GAP) / count as f32;
+        let step = (height + gap) / count as f32;
         let colours = palette::visual_for(crate::settings::Visual::Led);
         let mut mesh = Mesh::default();
+        // The light the lit columns cast on the panel, under the diodes.
+        for (b, &bar_h) in self.bars.iter().enumerate() {
+            let h = spread(bar_h);
+            if h <= 0.0 {
+                continue;
+            }
+            let x = rect.left() + pitch * (b as f32 + 0.5);
+            let place = b as f32 / (bands - 1).max(1) as f32;
+            let flash = self.flashes[b];
+            let pieces = (h * 8.0).ceil().max(1.0) as usize;
+            let light = |k: usize| {
+                let near = k as f32 / pieces as f32;
+                glow(colours.at(h * near, place), LED_SHINE * (0.35 + 0.65 * near * near) * (1.0 + flash))
+            };
+            for k in 0..pieces {
+                let y = |k: usize| floor - height * h * k as f32 / pieces as f32;
+                let (low, high) = (light(k), light(k + 1));
+                for side in [-1.0, 1.0] {
+                    let far = x + side * 1.5 * pitch;
+                    quad(
+                        &mut mesh,
+                        [pos2(x, y(k)), pos2(x, y(k + 1)), pos2(far, y(k + 1)), pos2(far, y(k))],
+                        [low, high, Color32::TRANSPARENT, Color32::TRANSPARENT],
+                    );
+                }
+            }
+            let size = pitch.min(rect.height() * 0.09) * (1.2 + 1.2 * flash);
+            let tip = glow(colours.at(h, place), 0.12 + 0.22 * flash);
+            ellipse(&mut mesh, pos2(x, floor - height * h), vec2(size, size), tip);
+        }
+        let mirrored = ((sunk / step).ceil() as usize).min(count);
         for (b, (&bar_h, &(peak, age))) in self.bars.iter().zip(&self.peaks).enumerate() {
             let (h, embers, flash) = (spread(bar_h), spread(self.embers[b]), self.flashes[b]);
             let x0 = rect.left() + pitch * b as f32 + (pitch - bar_w) / 2.0;
+            let x1 = x0 + bar_w;
             let place = b as f32 / (bands - 1).max(1) as f32;
+            let panel = colours.at(0.45, place);
+            // The floor's light: the column's, short of the top's red.
+            let deep = colours.at(h.min(0.6), place);
             let lit = (h * count as f32).round() as usize;
             let glowing = ((embers * count as f32).round() as usize).max(lit);
             let peak_at = (peak > 0.0)
                 .then(|| ((spread(peak) * count as f32).ceil() as usize).clamp(1, count) - 1);
             for i in 0..count {
-                let y1 = rect.bottom() - step * i as f32;
+                let y1 = floor - step * i as f32;
+                let y0 = y1 - step + gap;
+                let across = (x0 + bar_w / 2.0 - rect.left()) / rect.width();
+                let up = (floor - (y0 + y1) / 2.0) / rect.width();
+                let wave = waves.iter().map(|w| w.at(across, up)).fold(0.0, f32::max);
                 let colour = colours.at((i as f32 + 0.5) / count as f32, place);
-                let colour = if i < lit {
+                let (edge, middle) = if i < lit {
                     // Nearer the top, brighter.
                     let near = (i + 1) as f32 / lit as f32;
-                    let hot = 0.25 * flash * near.powi(3);
-                    colour.lerp_to_gamma(Color32::WHITE, hot).gamma_multiply(0.5 + 0.5 * near.powf(1.5))
+                    let light = (0.66 + 0.34 * near.powf(1.6) + 0.25 * wave).min(1.0);
+                    let hot = 0.12 + 0.3 * near.powi(6) + 0.3 * flash * near.powi(3) + 0.25 * wave;
+                    let middle = colour.lerp_to_gamma(Color32::WHITE, hot.min(0.8));
+                    (colour.gamma_multiply(0.8 * light), middle.gamma_multiply(light))
                 } else if peak_at == Some(i) {
-                    colours.peak(place).gamma_multiply(held(age).max(0.45))
-                } else if i < glowing {
-                    let left = (glowing - i) as f32 / (glowing - lit) as f32;
-                    colour.gamma_multiply(LED_UNLIT + 0.4 * left)
+                    // Falling, it goes back to its diode's own colour.
+                    let falls = (age.max(0.0) / 0.35).min(1.0);
+                    let c = colours.peak(place).lerp_to_gamma(colour, 0.85 * falls);
+                    let light = 1.0 - 0.35 * falls;
+                    (c.gamma_multiply(0.7 * light), c.gamma_multiply(light))
                 } else {
-                    colour.gamma_multiply(LED_UNLIT)
+                    let left = if i < glowing {
+                        0.4 * (glowing - i) as f32 / (glowing - lit) as f32
+                    } else {
+                        0.0
+                    };
+                    // The panel at rest and the wave in its colour at half
+                    // its height: a red top's diodes unlit were a muddy
+                    // brown, a wave there an alarm.
+                    let light = LED_UNLIT + left + LED_WAVE * wave;
+                    let c = panel.lerp_to_gamma(colour, left / light);
+                    (c.gamma_multiply(0.75 * light), c.gamma_multiply(1.2 * light))
                 };
-                mesh.add_colored_rect(
-                    Rect::from_min_max(pos2(x0, y1 - step + LED_GAP), pos2(x0 + bar_w, y1)),
-                    colour,
-                );
-            }
-            if lit > 0 && flash > 0.02 {
-                let at = pos2(x0 + bar_w / 2.0, rect.bottom() - step * (lit as f32 - 0.5));
-                let size = pitch.min(rect.height() * 0.08) * (1.2 + 1.6 * flash);
-                let tip = colours.at(h, place);
-                ellipse(&mut mesh, at, vec2(size, size * 1.2), glow(tip, 0.26 * flash));
+                diode(&mut mesh, x0, x1, y0, y1, edge, middle);
+                if i < mirrored {
+                    // In the floor upside down, going out with the depth.
+                    let top = floor + gap + step * i as f32;
+                    let bottom = (top + step - gap).min(rect.bottom());
+                    let fade = LED_MIRRORED * (1.0 - (top - floor) / sunk).max(0.0);
+                    if bottom > top {
+                        // The whole column's light, not its dim foot's.
+                        let c = if i < lit { colour.lerp_to_gamma(deep, 0.5) } else { edge };
+                        let c = c.gamma_multiply(fade * (0.8 + 0.4 * flash).min(1.0));
+                        mesh.add_colored_rect(Rect::from_min_max(pos2(x0, top), pos2(x1, bottom)), c);
+                    }
+                }
             }
         }
         painter.add(mesh);
@@ -466,6 +539,54 @@ impl LitBar {
     }
 }
 
+/// The sizes of the LEDs, in points: a bar with the gap beside it, a diode,
+/// the gap under it and the one between two bars.
+struct Diodes {
+    pitch: f32,
+    height: f32,
+    gap: f32,
+    between: f32,
+}
+
+impl Diodes {
+    /// Those of a display `height` high.
+    fn of(height: f32) -> Diodes {
+        if height < FLOOR_FROM { LED_SMALL } else { LED_PANEL }
+    }
+}
+
+/// A beat's wave of light through the LEDs, from the bass outwards.
+#[derive(Clone, Copy, Debug)]
+pub struct Wave {
+    /// Seconds since the beat, and its strength (0 to 1).
+    age: f32,
+    strength: f32,
+}
+
+impl Wave {
+    /// Its light `across` and `up` the panel, both as shares of its width.
+    fn at(&self, across: f32, up: f32) -> f32 {
+        const FROM: f32 = 0.06;
+        let far = ((across - FROM).powi(2) + up * up).sqrt();
+        let past = self.age / WAVE_S - far;
+        let wide = if past < 0.0 { WAVE_FRONT } else { WAVE_TRAIL };
+        let left = (1.0 - self.age / WAVE_S).max(0.0);
+        self.strength * left.sqrt() * (-(past / wide).powi(2)).exp()
+    }
+}
+
+/// A diode: a lens lit in its `middle`, darker to its `edge`.
+fn diode(mesh: &mut Mesh, x0: f32, x1: f32, y0: f32, y1: f32, edge: Color32, middle: Color32) {
+    let i = mesh.vertices.len() as u32;
+    mesh.colored_vertex(pos2((x0 + x1) / 2.0, (y0 + y1) / 2.0), middle);
+    for p in [pos2(x0, y0), pos2(x1, y0), pos2(x1, y1), pos2(x0, y1)] {
+        mesh.colored_vertex(p, edge);
+    }
+    for k in 0..4 {
+        mesh.add_triangle(i, i + 1 + k, i + 1 + (k + 1) % 4);
+    }
+}
+
 /// A peak's light `age` seconds into its fall: bright while it holds.
 fn held(age: f32) -> f32 {
     0.85 * (1.0 - 0.65 * (age.max(0.0) / 0.4).min(1.0))
@@ -539,6 +660,8 @@ fn bar(
 pub struct Spectrum {
     analyzer: Analyzer,
     beat: Beat,
+    /// The beats' waves through the LEDs, the latest last.
+    waves: Vec<Wave>,
     visual: Visual,
 }
 
@@ -547,6 +670,7 @@ impl Spectrum {
         Spectrum {
             analyzer: Analyzer::new(),
             beat: Beat::default(),
+            waves: Vec::new(),
             visual,
         }
     }
@@ -559,9 +683,19 @@ impl Scene for Spectrum {
 
     fn hear(&mut self, sound: &Sound, size: egui::Vec2) {
         self.beat.hear(sound);
-        self.beat.follow(sound.heard.is_some(), sound.clock.elapsed());
+        let elapsed = sound.clock.elapsed();
+        self.beat.follow(sound.heard.is_some(), elapsed);
+        if self.visual == Visual::Led {
+            for wave in &mut self.waves {
+                wave.age += elapsed;
+            }
+            self.waves.retain(|w| w.age < WAVE_S);
+            if let Some(strength) = self.beat.struck().filter(|_| sound.heard.is_some()) {
+                self.waves.push(Wave { age: 0.0, strength: strength.clamp(0.0, 1.0) });
+            }
+        }
         let pitch = match self.visual {
-            Visual::Led => LED_PITCH,
+            Visual::Led => Diodes::of(size.y).pitch,
             Visual::Curve => CURVE_PITCH,
             _ => BAR_PITCH,
         };
@@ -577,7 +711,7 @@ impl Scene for Spectrum {
 
     fn paint(&mut self, painter: &Painter, rect: Rect) {
         match self.visual {
-            Visual::Led => self.analyzer.paint_led(painter, rect),
+            Visual::Led => self.analyzer.paint_led(painter, rect, &self.waves),
             Visual::Curve => self.analyzer.paint_curve(painter, rect, self.beat.kick()),
             Visual::Mirror => self.analyzer.paint_mirror(painter, rect, self.beat.kick()),
             _ => self.analyzer.paint(painter, rect, self.beat.kick()),
@@ -653,6 +787,48 @@ mod tests {
         // Another width: no lines of the old one.
         a.update_bars(vec![0.0; 6], 0.02);
         assert!(a.echoes.iter().all(|e| e.len() == 6));
+    }
+
+    #[test]
+    fn a_wave_runs_outwards_and_goes_out() {
+        let at = |age: f32, across: f32| Wave { age, strength: 1.0 }.at(across, 0.0);
+        let top = |age: f32| {
+            let light = (0..=100).map(|i| at(age, i as f32 / 100.0));
+            light.enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).expect("light")
+        };
+        let (near, far) = (top(0.15), top(0.45));
+        assert!(near.0 < far.0 && near.1 > far.1 && far.1 > 0.5, "{near:?} {far:?}");
+        // Nothing far before its front, and nothing left at its end.
+        assert!(at(0.15, 0.5) < 0.001);
+        assert!((0..=100).all(|i| at(WAVE_S, i as f32 / 100.0) == 0.0));
+    }
+
+    /// Any size a display may have, with bars, peaks and a wave: painted,
+    /// all of it within the display's height but for the soft light.
+    #[test]
+    fn the_leds_fit_any_display() {
+        let mut a = Analyzer::new();
+        a.update_bars(vec![1.0, 0.7, 0.3, 0.0, 0.9, 0.5, 0.2, 1.0], 0.02);
+        a.update_bars(vec![0.4; 8], 0.05);
+        let wave = [Wave { age: 0.2, strength: 1.0 }];
+        for height in [1.0, 5.0, 24.0, 59.0, 60.0, 118.0, 700.0] {
+            let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(90.0, height));
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                a.paint_led(&ui.ctx().debug_painter(), rect, &wave);
+            });
+            out.textures_delta.clear();
+            let meshes = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            });
+            let mut diodes = 0;
+            for v in meshes.flat_map(|m| &m.vertices).filter(|v| v.color.a() > 0) {
+                assert!(v.pos.y >= rect.top() - 0.01 && v.pos.y <= rect.bottom() + 0.01, "{height}: {:?}", v.pos);
+                diodes += 1;
+            }
+            assert_eq!(diodes > 0, height >= LED_SMALL.height, "{height}");
+        }
     }
 
     #[test]
