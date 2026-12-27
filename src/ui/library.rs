@@ -911,9 +911,13 @@ pub fn show(
         vec2(SPLITTER, rest.height()),
     );
     let right = Rect::from_min_max(pos2(split_v.right(), rest.top()), rest.max);
+    let least = match settings.album_view {
+        AlbumView::Grid => least_covers(right.height(), settings.cover_size),
+        AlbumView::Table => LEAST_ALBUMS,
+    };
     let height = settings
         .tracks_height
-        .clamp(100.0, (right.height() - 140.0).max(100.0));
+        .clamp(100.0, (right.height() - SPLITTER - least).max(100.0));
     let albums = Rect::from_min_max(
         right.min,
         pos2(right.right(), right.bottom() - height - SPLITTER),
@@ -981,6 +985,19 @@ pub fn show(
     );
     ui.advance_cursor_after_rect(full);
     (actions, changed)
+}
+
+/// The least height of the albums' pane.
+const LEAST_ALBUMS: f32 = 140.0;
+
+/// The covers' least height in a library `height` high: in a low window (its
+/// least size) one whole row, the tracks giving way, for the height kept
+/// for them left half a cover; the higher the window, the less is asked
+/// for, so that there the border goes where it is dragged.
+fn least_covers(height: f32, cover: f32) -> f32 {
+    let row = table::HEADER_HEIGHT + cover.clamp(MIN_COVER, MAX_COVER) + 56.0;
+    let low = ((600.0 - height) / 200.0).clamp(0.0, 1.0);
+    egui::lerp(LEAST_ALBUMS..=row.max(LEAST_ALBUMS), low)
 }
 
 /// The row under the artists: the view in use (the whole library, or one
@@ -2800,6 +2817,18 @@ mod tests {
         assert_eq!(folder(&[r"D:\music\x.mp3"]), None);
         assert_eq!(folder(&[r"D:\Music\A\x.mp3", r"E:\Other\y.mp3"]), None);
         assert_eq!(folder(&[]), None);
+    }
+
+    #[test]
+    fn a_low_window_shows_a_whole_row_of_covers() {
+        let row = table::HEADER_HEIGHT + 152.0 + 56.0;
+        assert_eq!(least_covers(350.0, 152.0), row);
+        assert_eq!(least_covers(700.0, 152.0), LEAST_ALBUMS);
+        // Between them without a jump.
+        let steps: Vec<f32> = (350..700).map(|h| least_covers(h as f32, 152.0)).collect();
+        assert!(steps.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 1.0));
+        // Covers under the least height are asked for no less.
+        assert_eq!(least_covers(350.0, MIN_COVER).max(LEAST_ALBUMS), least_covers(350.0, MIN_COVER));
     }
 
     #[test]
