@@ -8,7 +8,7 @@
 //! goes past full scale is clipped as the samples are written to the
 //! device, `audio::clip_for_windows`, as in the players of old,
 //! and a raised preamp is heard; while the enhancer is on the switch is
-//! `enhancer_limiter`, off by default); `compare.rs` plays the sound
+//! `enhancer_limiter`, on by default too); `compare.rs` plays the sound
 //! without them as loud as with them. `DspSettings` is
 //! what the settings window edits (`settings.dsp`); the engine gets a
 //! copy with `Cmd::Dsp` and keeps the filters' state across changes.
@@ -61,13 +61,14 @@ pub struct DspSettings {
     /// The look-ahead limiter after the rest while the enhancer is off; on
     /// by default.
     pub limiter: bool,
-    /// The limiter while the enhancer is on; off by default. The enhancer
-    /// leaves `enhancer::OUTPUT_TRIM_DB` of room, and its rare peaks past
+    /// The limiter while the enhancer is on; on by default. The enhancer
+    /// leaves `enhancer::OUTPUT_TRIM_DB` of room, so at a volume of 80 %
+    /// and less the limiter is at work 0-5 % of the time; at 100 8-38 %,
+    /// 0.1-0.7 dB on average (12 recordings). Without it the peaks past
     /// full scale are clipped as they are written to the device (Windows
-    /// itself would hold the whole sound down): on the music it was fitted on,
-    /// about as many samples (0.01-0.11 %) as the modelled enhancer clips
-    /// of its own output (0.01-0.09 %), and no limiter's recovery moves
-    /// the bass's gain.
+    /// itself would hold the whole sound down): 0.03-0.37 % of the samples
+    /// at 100, the most on old recordings with their dynamics left. Off by
+    /// default until the ceiling followed the volume (`set_volume`).
     pub enhancer_limiter: bool,
     /// -100 (the left alone) to 100 (the right alone); 0: both.
     pub balance: i8,
@@ -85,7 +86,7 @@ impl Default for DspSettings {
             enhancer: false,
             enhancement: Enhancement::LOUD,
             limiter: true,
-            enhancer_limiter: false,
+            enhancer_limiter: true,
             balance: 0,
             mono: false,
         }
@@ -417,10 +418,11 @@ mod tests {
             enhancer: true,
             ..Default::default()
         };
-        // Off with the enhancer by default, whatever the other switch says.
-        assert!(s.limiter && !s.limiter_enabled());
+        // On by default; its own, whatever the other switch says.
+        assert!(s.limiter && s.limiter_enabled());
+        *s.limiter_mut() = false;
+        assert!(s.limiter && !s.enhancer_limiter && !s.limiter_enabled());
         *s.limiter_mut() = true;
-        assert!(s.enhancer_limiter && s.limiter_enabled());
         s.limiter = false;
         assert!(s.limiter_enabled());
         // Switched on, it keeps the enhancer's peaks under the ceiling.
