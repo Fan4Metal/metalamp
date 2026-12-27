@@ -653,8 +653,8 @@ impl SettingsDialog {
                 ui,
                 tr!("Default keys", "Клавиши по умолчанию"),
                 Some(tr!(
-                    "A click on a key waits for another to take its place, + for one more; Esc gives up. A key another action had is taken from it.",
-                    "Щелчок по клавише ждёт нажатия новой на её место, «+» — ещё одной; Esc — отмена. Клавиша другого действия переходит к этому."
+                    "A click on a key waits for another in its place, + for one more.\nEsc gives up. A key another action had is taken from it.",
+                    "Щелчок по клавише ждёт новой на её место, «+» — ещё одной.\nEsc — отмена. Клавиша другого действия переходит к этому."
                 )),
                 150.0,
                 |ui| {
@@ -1042,6 +1042,36 @@ pub(crate) fn divider(ui: &mut Ui) {
     );
 }
 
+/// A row's hint in two: its first line, in sight under the title, and the
+/// rest, the tip of the mark after the title (`more_mark`). Whole, the
+/// hints were paragraphs taller than their controls, which nobody reads
+/// while looking for a switch.
+fn split_hint(hint: &str) -> (Option<&str>, Option<&str>) {
+    match hint.split_once('\n') {
+        Some((short, more)) => (Some(short), Some(more)),
+        None => (Some(hint), None),
+    }
+}
+
+/// The question mark in a circle after a row's title, whose end is `at`:
+/// the pointer over it shows the rest of the hint.
+fn more_mark(ui: &Ui, id: egui::Id, at: egui::Pos2, more: &str) {
+    const R: f32 = 6.5;
+    let centre = at + vec2(8.0 + R, 0.0);
+    // A target larger than the mark.
+    let rect = Rect::from_center_size(centre, egui::Vec2::splat(2.0 * R + 8.0));
+    let response = ui.interact(rect, id.with("more"), Sense::hover());
+    let colour = if response.hovered() {
+        palette::text_bright()
+    } else {
+        palette::text_weak()
+    };
+    let painter = ui.painter();
+    painter.circle_stroke(centre, R, Stroke::new(1.0, colour));
+    painter.text(centre, Align2::CENTER_CENTER, "?", FontId::proportional(10.0), colour);
+    response.on_hover_text(more);
+}
+
 /// A row of a card: the name with an optional hint under it on the left,
 /// what `control` adds right-aligned in `control_width` points on the
 /// right, centred vertically.
@@ -1061,6 +1091,7 @@ pub(crate) fn row<R>(
         palette::text(),
         text_width,
     );
+    let (hint, more) = hint.map_or((None, None), split_hint);
     let hint = hint.map(|h| {
         ui.painter().layout(
             h.to_owned(),
@@ -1071,9 +1102,15 @@ pub(crate) fn row<R>(
     });
     let text_height = title.size().y + hint.as_ref().map_or(0.0, |h| 2.0 + h.size().y);
     let height = text_height.max(ui.spacing().interact_size.y) + 2.0 * PAD;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let mut y = rect.center().y - text_height / 2.0;
     let title_height = title.size().y;
+    if let Some(more) = more {
+        // After the title's last line.
+        let end = title.rows.last().map_or(0.0, |r| r.rect().right());
+        let at = pos2(rect.left() + end, y + title_height - title_height / title.rows.len().max(1) as f32 / 2.0);
+        more_mark(ui, response.id, at, more);
+    }
     ui.painter()
         .galley(pos2(rect.left(), y), title, palette::text());
     y += title_height + 2.0;
@@ -1100,6 +1137,7 @@ pub(crate) fn tall_row<R>(
     control: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     const PAD: f32 = 8.0;
+    let (hint, more) = split_hint(hint);
     ui.add_space(PAD);
     let width = ui.available_width();
     let text_width = (width - control_width - 24.0).max(80.0);
@@ -1108,8 +1146,13 @@ pub(crate) fn tall_row<R>(
         ui.vertical(|ui| {
             ui.set_width(text_width);
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(title).size(14.0).color(palette::text()));
-            ui.label(RichText::new(hint).size(12.5).color(palette::text_weak()));
+            let title = ui.label(RichText::new(title).size(14.0).color(palette::text()));
+            if let Some(more) = more {
+                more_mark(ui, title.id, title.rect.right_center(), more);
+            }
+            if let Some(hint) = hint {
+                ui.label(RichText::new(hint).size(12.5).color(palette::text_weak()));
+            }
         });
         ui.add_space(width - text_width - control_width);
         ui.vertical(|ui| {
@@ -1197,8 +1240,8 @@ fn look_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Window", "Окно"),
             Some(tr!(
-                "With the library: the player bar, the library and the playlist beside it. Player and playlist: the player bar over the playlist alone, as in the early Winamp. Each keeps its own size and place.",
-                "С библиотекой: панель плеера, библиотека и плейлист рядом. Плеер и плейлист: панель плеера над одним плейлистом, как в раннем Winamp. У каждого вида свои размер и место окна."
+                "With the library, or the player over the playlist alone, as in the early Winamp.\nWith the library: the player bar, the library and the playlist beside it. Player and playlist: the player bar over the playlist alone. Each keeps its own size and place.",
+                "С библиотекой или только плеер над плейлистом, как в раннем Winamp.\nС библиотекой: панель плеера, библиотека и плейлист рядом. Плеер и плейлист: панель плеера над одним плейлистом. У каждого вида свои размер и место окна."
             )),
             CONTROL,
             |ui| {
@@ -1217,8 +1260,8 @@ fn look_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Player bar", "Панель плеера"),
             Some(tr!(
-                "The time in large digits and a visualization on the right (the right button on it chooses one); or the compact bar of one row.",
-                "Крупное время и визуализация справа (правая кнопка на ней — выбор); или компактная панель в одну строку."
+                "Large, with a visualization, or compact, of one row.\nThe large one has the time in large digits and a visualization on the right; the right button on it chooses which.",
+                "Крупная с визуализацией или компактная в одну строку.\nВ крупной — время большими цифрами и визуализация справа; правая кнопка на ней выбирает, какая."
             )),
             CONTROL,
             |ui| {
@@ -1269,8 +1312,8 @@ fn look_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Selection", "Выделение"),
             Some(tr!(
-                "The ground of the selected rows: mixed from the colour above, from one of its own, or one's own colour as it is.",
-                "Фон выбранных строк: из цвета выше, своего оттенка или своего цвета как есть."
+                "The ground of the selected rows.\nMixed from the colour above, from one of its own, or one's own colour as it is.",
+                "Фон выбранных строк.\nИз цвета выше, своего оттенка или своего цвета как есть."
             )),
             ACCENTS_WIDTH,
             |ui| {
@@ -1295,8 +1338,8 @@ fn look_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Track playing", "Играющий трек"),
             Some(tr!(
-                "Its text in the lists and the playlist: mixed from the colour above, the brightest, a shade of its own, or one's own colour as it is.",
-                "Его текст в списках и плейлисте: из цвета выше, самый яркий, свой оттенок или свой цвет как есть."
+                "Its text in the lists and the playlist.\nMixed from the colour above, the brightest, a shade of its own, or one's own colour as it is.",
+                "Его текст в списках и плейлисте.\nИз цвета выше, самый яркий, свой оттенок или свой цвет как есть."
             )),
             ACCENTS_WIDTH,
             |ui| {
@@ -1320,8 +1363,8 @@ fn visuals_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Visualization", "Визуализация"),
             Some(tr!(
-                "On the right of the player bar with a visualization; each window layout (with the library, the player and playlist) keeps its own; a click on it goes on to the next one (unless switched off below), the right button lists them, \"No visualization\" (the program's name) among them. Switched off, it shows the program's name (the narrow player's room stays dark), takes no clicks and no time.",
-                "Справа на панели плеера с визуализацией; у каждого вида окна (с библиотекой, плеер и плейлист) своя; щелчок по ней переключает на следующую (если не выключено ниже), правая кнопка показывает список, в том числе «Без визуализации» (название программы). Выключенная здесь, она показывает название программы (в узком плеере место остаётся тёмным), не отзывается на щелчки и не тратит время."
+                "Of the window's present layout: each keeps its own.\nIt shows on the right of the player bar with a visualization. The right button on it lists them all, \"No visualization\" (the program's name) among them. Switched off here, it shows the program's name (the narrow player's room stays dark), takes no clicks and no time.",
+                "Для нынешнего вида окна: у каждого вида она своя.\nПоказывается справа на панели плеера с визуализацией. Правая кнопка на ней открывает список, в том числе «Без визуализации» (название программы). Выключенная здесь, она показывает название программы (в узком плеере место остаётся тёмным), не отзывается на щелчки и не тратит время."
             )),
             CONTROL,
             |ui| {
@@ -1350,8 +1393,8 @@ fn visuals_page(ui: &mut Ui, settings: &mut Settings) {
                 "Щелчок переключает визуализацию"
             ),
             Some(tr!(
-                "A click on the visualization goes on to the next one. Off, it is chosen from the list of the right button or here.",
-                "Щелчок по визуализации переключает на следующую. Если выключено, она выбирается из списка по правой кнопке или здесь."
+                "Off, it is chosen from the list of the right button or here.",
+                "Если выключено, она выбирается из списка по правой кнопке или здесь."
             )),
             CONTROL,
             |ui| {
@@ -1366,8 +1409,8 @@ fn visuals_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Visualization's colours", "Цвета визуализации"),
             Some(tr!(
-                "Apart from the theme: each visualization's own colours, chosen for it, the accent's shades, a rainbow across the frequencies, Winamp's green to red or fire by the level, the colours of the cover of the track playing across the frequencies (the accent's shades for a track without one), or one's own scheme.",
-                "Отдельно от темы: свои цвета у каждой визуализации, подобранные для неё, оттенки акцента, радуга по частотам, зелёный-жёлтый-красный как в Winamp или огонь по уровню, цвета обложки играющего трека по частотам (для трека без обложки — оттенки акцента), либо своя схема."
+                "Each one's own, by the accent, by the cover and others.\nApart from the theme: each visualization's own colours, chosen for it; the accent's shades; a rainbow across the frequencies; Winamp's green to red or fire by the level; the colours of the cover of the track playing across the frequencies (the accent's shades for a track without one); or one's own scheme.",
+                "Свои у каждой, по акценту, по обложке и другие.\nОтдельно от темы: свои цвета у каждой визуализации, подобранные для неё; оттенки акцента; радуга по частотам; зелёный-жёлтый-красный как в Winamp или огонь по уровню; цвета обложки играющего трека по частотам (для трека без обложки — оттенки акцента); либо своя схема."
             )),
             ACCENTS_WIDTH,
             |ui| {
@@ -1384,8 +1427,8 @@ fn visuals_page(ui: &mut Ui, settings: &mut Settings) {
                 ui,
                 tr!("Your own scheme", "Своя схема"),
                 tr!(
-                    "Three colours and a light for every visualization, each laid out as it suits it: across the frequencies, by the loudness (the spectrum, the fire), symmetric (synthwave, the lightning) or round the notes (the stave). Each colour as chosen shows where it is loudest.",
-                    "Три цвета и блик для всех визуализаций, каждая раскладывает их по-своему: по частотам, по громкости (спектр, огонь), симметрично (синтвейв, молния) или по кругу нот (хромаграмма). Выбранный цвет виден как есть там, где громче всего."
+                    "Three colours and a light for every visualization.\nEach lays them out as it suits it: across the frequencies, by the loudness (the spectrum, the fire), symmetric (synthwave, the lightning) or round the notes (the stave). Each colour as chosen shows where it is loudest.",
+                    "Три цвета и блик для всех визуализаций.\nКаждая раскладывает их по-своему: по частотам, по громкости (спектр, огонь), симметрично (синтвейв, молния) или по кругу нот (хромаграмма). Выбранный цвет виден как есть там, где громче всего."
                 ),
                 ACCENTS_WIDTH,
                 |ui| {
@@ -1407,8 +1450,8 @@ fn player_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Seek step", "Шаг перемотки"),
             Some(tr!(
-                "How far Shift+Left / Shift+Right, and Left / Right with the pointer over the player bar, seek.",
-                "На сколько перематывают Shift+Влево / Shift+Вправо и Влево / Вправо с указателем над панелью плеера."
+                "Of the seek keys.\nShift+Left / Shift+Right, and Left / Right with the pointer over the player bar.",
+                "Для клавиш перемотки.\nShift+Влево / Shift+Вправо и Влево / Вправо с указателем над панелью плеера."
             )),
             CONTROL,
             |ui| {
@@ -1425,8 +1468,8 @@ fn player_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Volume step", "Шаг громкости"),
             Some(tr!(
-                "How far Ctrl+Up / Ctrl+Down, Up / Down with the pointer over the player bar and a wheel notch over it change the volume.",
-                "На сколько меняют громкость Ctrl+Вверх / Ctrl+Вниз, Вверх / Вниз с указателем над панелью плеера и щелчок колеса над ней."
+                "Of the volume's keys and the wheel.\nCtrl+Up / Ctrl+Down, Up / Down with the pointer over the player bar and a wheel notch over it.",
+                "Для клавиш громкости плеера и колеса мыши.\nCtrl+Вверх / Ctrl+Вниз, Вверх / Вниз с указателем над панелью плеера и щелчок колеса над ней."
             )),
             CONTROL,
             |ui| {
@@ -1452,8 +1495,8 @@ fn player_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Media keys", "Медиаклавиши"),
             Some(tr!(
-                "The keys of keyboards, headsets and remotes. \"Always\": also while another window is active, through Windows' media controls, whose panel by the volume shows the track.",
-                "Клавиши клавиатур, гарнитур и пультов. «Всегда»: и когда активно другое окно, через медиаэлементы Windows, панель которых у регулятора громкости показывает трек."
+                "The keys of keyboards, headsets and remotes.\n\"Always\": also while another window is active, through Windows' media controls, whose panel by the volume shows the track.",
+                "Клавиши клавиатур, гарнитур и пультов.\n«Всегда»: и когда активно другое окно, через медиаэлементы Windows, панель которых у регулятора громкости показывает трек."
             )),
             CONTROL,
             |ui| {
@@ -1472,8 +1515,8 @@ fn player_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Volume keys", "Клавиши громкости"),
             Some(tr!(
-                "The volume keys of keyboards and headsets set the player's volume (by their own step, below) and mute it, instead of the system's. \"Never\": they set the system's volume, as usual. Bluetooth headphones that set the volume themselves are not heard.",
-                "Клавиши громкости клавиатур и гарнитур меняют громкость плеера (на свой шаг, ниже) и выключают его звук вместо системных. «Никогда»: они, как обычно, меняют громкость системы. Bluetooth-наушники, меняющие громкость сами, не слышны."
+                "Set the player's volume instead of the system's.\nThe volume keys of keyboards and headsets set the player's volume (by their own step, below) and mute it. \"Never\": they set the system's volume, as usual. Bluetooth headphones that set the volume themselves are not heard.",
+                "Меняют громкость плеера вместо системной.\nКлавиши громкости клавиатур и гарнитур меняют громкость плеера (на свой шаг, ниже) и выключают его звук. «Никогда»: они, как обычно, меняют громкость системы. Bluetooth-наушники, меняющие громкость сами, не слышны."
             )),
             CONTROL,
             |ui| {
@@ -1492,8 +1535,8 @@ fn player_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Volume keys' step", "Шаг клавиш громкости"),
             Some(tr!(
-                "How far a press of a volume key changes the player's volume. A volume knob sends a press a notch, so a small step suits it.",
-                "На сколько одно нажатие клавиши громкости меняет громкость плеера. Регулятор-колёсико шлёт нажатие на каждый щелчок, поэтому ему подходит маленький шаг."
+                "A small one suits a volume knob.\nA knob sends a press a notch, so each notch changes the player's volume by this much.",
+                "Регулятору-колёсику подходит маленький.\nОн шлёт нажатие на каждый щелчок, и каждый меняет громкость плеера на этот шаг."
             )),
             CONTROL,
             |ui| {
@@ -1517,8 +1560,8 @@ fn player_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Minimize to the tray", "Сворачивать в трей"),
             Some(tr!(
-                "An icon in the notification area: minimized, the window leaves the taskbar for it; a click on it brings the window back, its menu controls playing.",
-                "Значок в области уведомлений: свёрнутое окно уходит с панели задач в него; щелчок по значку возвращает окно, его меню управляет воспроизведением."
+                "Minimized, the window leaves the taskbar for an icon by the clock.\nA click on the icon brings the window back, its menu controls playing.",
+                "Свёрнутое окно уходит с панели задач в значок у часов.\nЩелчок по значку возвращает окно, его меню управляет воспроизведением."
             )),
             50.0,
             |ui| switch(ui, &mut settings.tray),
@@ -1528,8 +1571,8 @@ fn player_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Only in the tray", "Только в трее"),
             Some(tr!(
-                "The program has no button on the taskbar, shown or minimized: its icon in the notification area brings the window back.",
-                "У программы нет кнопки на панели задач ни у открытого, ни у свёрнутого окна: окно возвращает значок в области уведомлений."
+                "No button on the taskbar, shown or minimized.\nThe icon in the notification area brings the window back.",
+                "Без кнопки на панели задач, и когда окно открыто.\nОкно возвращает значок в области уведомлений."
             )),
             50.0,
             |ui| switch(ui, &mut settings.tray_only),
@@ -1540,8 +1583,8 @@ fn player_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Show", "Показывать"),
             Some(tr!(
-                "A small window by the notification area names each track as it starts, with its cover, for a few seconds; the pointer over it keeps it, a click brings the player back. Not shown over a full-screen program or a presentation.",
-                "Небольшое окно у области уведомлений на несколько секунд называет каждый начавшийся трек и показывает его обложку; указатель над ним удерживает его, щелчок возвращает окно плеера. Не показывается поверх полноэкранной программы и во время презентации."
+                "A card with the track's name and cover as it starts.\nIt shows by the notification area for a few seconds; the pointer over it keeps it, a click brings the player back. Not shown over a full-screen program or a presentation.",
+                "Карточка с названием и обложкой начавшегося трека.\nПоявляется у области уведомлений на несколько секунд; указатель над ней удерживает её, щелчок возвращает окно плеера. Не показывается поверх полноэкранной программы и во время презентации."
             )),
             CONTROL,
             |ui| {
@@ -1593,8 +1636,8 @@ fn library_page(ui: &mut Ui, settings: &mut Settings) -> Option<LibraryAction> {
             ui,
             tr!("Source priority", "Приоритет источника"),
             Some(tr!(
-                "For the library and player. If the preferred source has no readable cover, the other is used. The tag editor always shows the file's embedded cover first.",
-                "В библиотеке и плеере. Если в выбранном источнике нет читаемой обложки, используется другой. Редактор тегов всегда сначала показывает встроенную обложку файла."
+                "From the tags or the folder; the other when it has none.\nFor the library and player. The tag editor always shows the file's embedded cover first.",
+                "Из тегов или из папки; если там нет — из другого.\nДля библиотеки и плеера. Редактор тегов всегда сначала показывает встроенную обложку файла."
             )),
             CONTROL,
             |ui| {
@@ -1618,8 +1661,8 @@ fn library_page(ui: &mut Ui, settings: &mut Settings) -> Option<LibraryAction> {
             ui,
             tr!("Look on the internet", "Искать в интернете"),
             Some(tr!(
-                "Lyrics that neither the file's tag nor an .lrc file beside it has are looked for on LRCLIB (lrclib.net), synced ones first: the artist, the title, the album and the length of the track playing are sent there. What it answers is kept, so a track is asked for once. The lyrics show under the playlist, by the microphone's button.",
-                "Текст, которого нет ни в теге файла, ни в файле .lrc рядом с ним, ищется в LRCLIB (lrclib.net), в первую очередь синхронизированный: туда отправляются исполнитель, название, альбом и длительность играющего трека. Ответ сохраняется, так что о каждом треке сервис спрашивается один раз. Текст показывается под плейлистом, по кнопке с микрофоном."
+                "On LRCLIB (lrclib.net), which is sent the artist, the title, the album and the length.\nAsked for lyrics that neither the file's tag nor an .lrc file beside it has, synced ones first. What it answers is kept, so a track is asked for once. The lyrics show under the playlist, by the microphone's button.",
+                "В LRCLIB (lrclib.net): туда отправляются исполнитель, название, альбом и длительность.\nИщется текст, которого нет ни в теге файла, ни в файле .lrc рядом с ним, в первую очередь синхронизированный. Ответ сохраняется, так что о каждом треке сервис спрашивается один раз. Текст показывается под плейлистом, по кнопке с микрофоном."
             )),
             50.0,
             |ui| switch(ui, &mut settings.lyrics_online),
@@ -1629,8 +1672,8 @@ fn library_page(ui: &mut Ui, settings: &mut Settings) -> Option<LibraryAction> {
             ui,
             tr!("Source priority", "Приоритет источника"),
             Some(tr!(
-                "Which lyrics are shown when both the file (its tag or an .lrc file) and LRCLIB have them; the other is shown when the preferred one has none. A choice made for a track in the lyrics' menu goes first.",
-                "Какой текст показывается, если он есть и в файле (в теге или файле .lrc), и в LRCLIB; если в выбранном источнике текста нет, показывается другой. Выбор, сделанный для трека в меню текста, важнее."
+                "When both the file and LRCLIB have lyrics.\nThe file's are in its tag or an .lrc file. The other is shown when the preferred one has none. A choice made for a track in the lyrics' menu goes first.",
+                "Когда текст есть и в файле, и в LRCLIB.\nВ файле — в теге или файле .lrc рядом. Если в выбранном источнике текста нет, показывается другой. Выбор, сделанный для трека в меню текста, важнее."
             )),
             CONTROL,
             |ui| {
@@ -1690,8 +1733,8 @@ fn tag_rows(ui: &mut Ui, settings: &mut Settings) {
         ui,
         tr!("ID3v2 version of MP3", "Версия ID3v2 в MP3"),
         Some(tr!(
-            "The version an MP3's tag is written in when its tags are edited. 2.3 is read by every program and device, Windows Explorer and car stereos among them; 2.4 keeps text in UTF-8 and full dates, but some devices do not read it. \"As in the file\" keeps a file's version and gives a file without a tag the one named.",
-            "Версия, в которой пишется тег MP3 при правке тегов. 2.3 читают все программы и устройства, в том числе Проводник Windows и магнитолы; 2.4 хранит текст в UTF-8 и полные даты, но часть устройств его не читает. «Как в файле» сохраняет версию файла, а файлу без тега даёт указанную."
+            "2.3 is read by every program and device.\nThe version an MP3's tag is written in when its tags are edited. 2.3 is read by Windows Explorer and car stereos too; 2.4 keeps text in UTF-8 and full dates, but some devices do not read it. \"As in the file\" keeps a file's version and gives a file without a tag the one named.",
+            "2.3 читают все программы и устройства.\nВерсия, в которой пишется тег MP3 при правке тегов. 2.3 читают и Проводник Windows, и магнитолы; 2.4 хранит текст в UTF-8 и полные даты, но часть устройств его не читает. «Как в файле» сохраняет версию файла, а файлу без тега даёт указанную."
         )),
         CONTROL,
         |ui| {
@@ -1710,8 +1753,8 @@ fn tag_rows(ui: &mut Ui, settings: &mut Settings) {
         ui,
         tr!("ID3v1 of MP3", "ID3v1 в MP3"),
         Some(tr!(
-            "The short tag at an MP3's end that old players and car stereos read (30 letters a field, in the code page below). Left as it was, it keeps the values from before an edit.",
-            "Короткий тег в конце MP3, который читают старые плееры и магнитолы (30 букв в поле, в кодировке ниже). Если его не трогать, в нём останутся значения до правки."
+            "A short tag for old players and car stereos.\nIt stands at an MP3's end, 30 letters a field, in the code page below. Left as it was, it keeps the values from before an edit.",
+            "Короткий тег для старых плееров и магнитол.\nСтоит в конце MP3, 30 букв в поле, в кодировке ниже. Если его не трогать, в нём останутся значения до правки."
         )),
         CONTROL,
         |ui| {
@@ -1730,8 +1773,8 @@ fn tag_rows(ui: &mut Ui, settings: &mut Settings) {
         ui,
         tr!("ID3v1 code page", "Кодировка ID3v1"),
         Some(tr!(
-            "ID3v1 keeps bytes, not letters: they are read and written in this code page. Windows' own is the one Winamp, the old taggers and car stereos use; another is for files made on a Windows of another language. Changed, the library reads again the MP3s with letters past Latin ones.",
-            "ID3v1 хранит байты, а не буквы: они читаются и пишутся в этой кодировке. Кодировку Windows используют Winamp, старые редакторы тегов и магнитолы; другая нужна для файлов, сделанных на Windows другого языка. При смене библиотека перечитывает MP3, в тегах которых есть буквы помимо латинских."
+            "In which its letters are read and written.\nID3v1 keeps bytes, not letters. Windows' own code page is the one Winamp, the old taggers and car stereos use; another is for files made on a Windows of another language. Changed, the library reads again the MP3s with letters past Latin ones.",
+            "В ней читаются и пишутся его буквы.\nID3v1 хранит байты, а не буквы. Кодировку Windows используют Winamp, старые редакторы тегов и магнитолы; другая нужна для файлов, сделанных на Windows другого языка. При смене библиотека перечитывает MP3, в тегах которых есть буквы помимо латинских."
         )),
         CONTROL,
         |ui| {
@@ -1750,8 +1793,8 @@ fn tag_rows(ui: &mut Ui, settings: &mut Settings) {
         ui,
         tr!("APE of MP3", "APE в MP3"),
         Some(tr!(
-            "The tag foobar2000 and MP3Gain leave at an MP3's end. Updated, it gets the fields changed and keeps the rest (MP3Gain's ReplayGain among it); removed, that goes too.",
-            "Тег, который оставляют в конце MP3 foobar2000 и MP3Gain. При обновлении в него пишутся изменённые поля, а остальное (в том числе ReplayGain от MP3Gain) сохраняется; при удалении пропадает и оно."
+            "The tag foobar2000 and MP3Gain leave.\nIt stands at an MP3's end. Updated, it gets the fields changed and keeps the rest (MP3Gain's ReplayGain among it); removed, that goes too.",
+            "Тег, который оставляют foobar2000 и MP3Gain.\nСтоит в конце MP3. При обновлении в него пишутся изменённые поля, а остальное (в том числе ReplayGain от MP3Gain) сохраняется; при удалении пропадает и оно."
         )),
         CONTROL,
         |ui| {
@@ -1778,8 +1821,8 @@ fn sound(
             ui,
             tr!("Device", "Устройство"),
             Some(tr!(
-                "Windows' default device follows the one chosen in Windows. A device that is not present when a track starts is replaced by the default one until it is back.",
-                "Устройство Windows по умолчанию следует выбранному в Windows. Устройство, которого нет при запуске трека, подменяется устройством по умолчанию, пока оно не вернётся."
+                "Where the sound goes.\nWindows' default device follows the one chosen in Windows. A device that is not present when a track starts is replaced by the default one until it is back.",
+                "Куда выводится звук.\nУстройство Windows по умолчанию следует выбранному в Windows. Устройство, которого нет при запуске трека, подменяется устройством по умолчанию, пока оно не вернётся."
             )),
             CONTROL,
             |ui| {
@@ -1826,12 +1869,13 @@ fn sound(
                     });
             },
         );
+        divider(ui);
         row(
             ui,
             tr!("External input", "Внешний вход"),
             Some(tr!(
-                "The recording device the external input plays (L, or the window's menu): what another program plays into a virtual cable comes out of its recording end (VB-Audio's CABLE Output) and is heard through the processing. The program is sent to the cable's other end (CABLE Input) in Windows' sound settings, and the output above must not be that end.",
-                "Устройство записи, которое играет внешний вход (L или меню окна): то, что другая программа играет в виртуальный кабель, выходит из его записывающего конца (CABLE Output у VB-Audio) и звучит через обработку. Программу направляют в другой конец кабеля (CABLE Input) в параметрах звука Windows, и вывод выше не должен быть этим концом."
+                "Another program's sound, through a virtual cable (L).\nWhat the program plays into the cable comes out of its recording end (VB-Audio's CABLE Output), chosen here, and is heard through the processing. The program is sent to the cable's other end (CABLE Input) in Windows' sound settings, and the output above must not be that end. The input is switched on with L or in the window's menu.",
+                "Звук другой программы через виртуальный кабель (L).\nТо, что программа играет в кабель, выходит из его записывающего конца (CABLE Output у VB-Audio), выбранного здесь, и звучит через обработку. Программу направляют в другой конец кабеля (CABLE Input) в параметрах звука Windows, и вывод выше не должен быть этим концом. Вход включается клавишей L или в меню окна."
             )),
             CONTROL,
             |ui| {
@@ -1869,24 +1913,26 @@ fn sound(
                     });
             },
         );
+        divider(ui);
         row(
             ui,
             tr!("Control the program", "Управлять программой"),
             Some(tr!(
-                "While the external input plays, Previous, Next and Pause (the buttons, the keys, the tray, the taskbar) go to the program playing into it, as far as it takes them (Yandex Music, Spotify, the browsers do); stopping the external input pauses it. Off, they act on MetalAMP alone and the program is controlled in its own window.",
-                "Пока играет внешний вход, «Предыдущий», «Следующий» и «Пауза» (кнопки, клавиши, трей, панель задач) передаются программе, которая в него играет, если она их принимает (Яндекс Музыка, Spotify, браузеры принимают); остановка внешнего входа ставит её на паузу. Если выключено, они действуют только на MetalAMP, а программой управляют в её собственном окне."
+                "The player's buttons act on the program heard.\nWhile the external input plays, Previous, Next and Pause (the buttons, the keys, the tray, the taskbar) go to the program playing into it, as far as it takes them (Yandex Music, Spotify, the browsers do); stopping the external input pauses it. Off, they act on MetalAMP alone and the program is controlled in its own window.",
+                "Кнопки плеера действуют на программу, которая играет.\nПока играет внешний вход, «Предыдущий», «Следующий» и «Пауза» (кнопки, клавиши, трей, панель задач) передаются программе, которая в него играет, если она их принимает (Яндекс Музыка, Spotify, браузеры принимают); остановка внешнего входа ставит её на паузу. Если выключено, они действуют только на MetalAMP, а программой управляют в её собственном окне."
             )),
             CONTROL,
             |ui| {
                 switch(ui, &mut settings.line_in_control);
             },
         );
+        divider(ui);
         row(
             ui,
             tr!("Seek in the program", "Перемотка в программе"),
             Some(tr!(
-                "While the external input plays, the seek bar, the seek keys and a synced line of the lyrics clicked seek in the program's track, when it tells where it is and takes a seek.",
-                "Пока играет внешний вход, полоса перемотки, клавиши перемотки и щелчок по строке синхронного текста перематывают трек в программе, если она сообщает, где в нём находится, и принимает перемотку."
+                "The seek bar moves the program's track.\nWhile the external input plays, the seek bar, the seek keys and a synced line of the lyrics clicked seek in the program's track, when it tells where it is and takes a seek.",
+                "Полоса перемотки перематывает трек в программе.\nПока играет внешний вход, полоса перемотки, клавиши перемотки и щелчок по строке синхронного текста перематывают трек в программе, если она сообщает, где в нём находится, и принимает перемотку."
             )),
             CONTROL,
             |ui| {
@@ -1926,8 +1972,8 @@ fn processing(
                 "Одна громкость у всех треков"
             ),
             Some(tr!(
-                "A track is measured (EBU R128) in the background before its first play and brought to -18 LUFS; the measurement is kept, so each track is read once. A quiet track is raised only as far as its peaks allow.",
-                "Трек измеряется (EBU R128) в фоне перед первым воспроизведением и приводится к -18 LUFS; замер сохраняется, так что каждый трек читается один раз. Тихий трек поднимается лишь настолько, насколько позволяют его пики."
+                "Quiet tracks are raised and loud ones lowered, to -18 LUFS.\nA track is measured (EBU R128) in the background before its first play; the measurement is kept, so each track is read once. A quiet track is raised only as far as its peaks allow.",
+                "Тихие треки поднимаются, громкие приглушаются, до -18 LUFS.\nТрек измеряется (EBU R128) в фоне перед первым воспроизведением; замер сохраняется, так что каждый трек читается один раз. Тихий трек поднимается лишь настолько, насколько позволяют его пики."
             )),
             50.0,
             |ui| switch(ui, &mut dsp.normalize),
@@ -1957,8 +2003,8 @@ fn processing(
             ui,
             tr!("Mono", "Моно"),
             Some(tr!(
-                "Both channels carry the same sound, the two mixed: for one earphone, or speakers far apart.",
-                "Оба канала звучат одинаково, смесью двух: для одного наушника или далеко разнесённых колонок."
+                "Both channels carry the same sound, the two mixed.\nFor one earphone, or speakers far apart.",
+                "Оба канала звучат одинаково, смесью двух.\nДля одного наушника или далеко разнесённых колонок."
             )),
             50.0,
             |ui| switch(ui, &mut dsp.mono),
@@ -1972,8 +2018,8 @@ fn processing(
                 ui,
                 tr!("Crossfade", "Кроссфейд"),
                 Some(tr!(
-                    "The end of a track fades into the start of the next, this many seconds; 0: one after the other, without a gap.",
-                    "Конец трека плавно переходит в начало следующего за столько секунд; 0 — один за другим, без паузы."
+                    "The end of a track fades into the start of the next.\nOver this many seconds; 0: one after the other, without a gap.",
+                    "Конец трека плавно переходит в начало следующего.\nЗа столько секунд; 0 — один за другим, без паузы."
                 )),
                 CONTROL,
                 |ui| {
@@ -2000,8 +2046,8 @@ fn processing(
                 ui,
                 tr!("On a track chosen", "При выборе трека"),
                 Some(tr!(
-                    "A track chosen while another plays (Next, Previous, a double click) fades in as the other fades out, this many seconds; 0: the other fades out at once.",
-                    "Трек, выбранный во время игры другого (Следующий, Предыдущий, двойной щелчок), плавно вступает, пока тот затихает, за столько секунд; 0 — прежний трек сразу затихает."
+                    "The one playing fades out as the one chosen fades in.\nA track chosen while another plays: Next, Previous, a double click. Over this many seconds; 0: the other fades out at once.",
+                    "Прежний трек затихает, пока вступает выбранный.\nТрек, выбранный во время игры другого: «Следующий», «Предыдущий», двойной щелчок. За столько секунд; 0 — прежний трек сразу затихает."
                 )),
                 CONTROL,
                 |ui| {
@@ -2020,8 +2066,8 @@ fn processing(
                 ui,
                 tr!("On a seek", "При перемотке"),
                 Some(tr!(
-                    "On: after a seek the old place and the new one sound together for 0.3 s, the one fading out as the other fades in. Off: the old place fades out in 30 ms, then the new one fades in in 30 ms, a short dip without overlap. Neither clicks.",
-                    "Включено — после перемотки старое и новое место 0,3 с звучат вместе: одно затихает, другое нарастает. Выключено — старое место затихает за 30 мс, затем новое нарастает за 30 мс: короткий провал без наложения. Щелчка нет в обоих случаях."
+                    "The old place and the new one sound together for a moment.\nOn: for 0.3 s, the one fading out as the other fades in. Off: the old place fades out in 30 ms, then the new one fades in in 30 ms, a short dip without overlap. Neither clicks.",
+                    "Старое и новое место мгновение звучат вместе.\nВключено — 0,3 с: одно затихает, другое нарастает. Выключено — старое место затихает за 30 мс, затем новое нарастает за 30 мс: короткий провал без наложения. Щелчка нет в обоих случаях."
                 )),
                 50.0,
                 |ui| switch(ui, crossfade.3),
@@ -2586,8 +2632,8 @@ fn slider_tick_x(
 /// state in the equalizer's window (`ui::eq_window`).
 pub(crate) fn limiter_hint() -> &'static str {
     tr!(
-        "Uses 4x inter-sample peak detection and adaptive release to hold peaks near -1 dBTP after processing, so raised bands, preamp or enhancer never clip; a raised preamp then makes a loud track denser rather than louder. Turned off, a raise is heard in full, and what passes full scale is clipped.\n\nWith the enhancer on, the switch is its own, off by default: the enhancer leaves room for its peaks, and the rare ones past full scale are clipped. It is worth turning on with the equalizer's bands raised or the enhancer's controls near their ends.",
-        "Контролирует межсемпловые пики с передискретизацией 4× и адаптивным восстановлением, удерживая их около -1 dBTP после обработки, чтобы поднятые полосы, предусиление или улучшение звука не клиповали; поднятое предусиление тогда делает громкий трек плотнее, а не громче. Если его выключить, подъём слышен целиком, а то, что выходит за полную шкалу, обрезается.\n\nПри включённом улучшении звука у лимитера свой переключатель, по умолчанию выключенный: улучшение оставляет запас для своих пиков, а редкие пики за полной шкалой обрезаются. Его стоит включить, если подняты полосы эквалайзера или регуляторы улучшения стоят у краёв."
+        "Keeps the peaks from clipping after the processing.\nUses 4x inter-sample peak detection and adaptive release to hold peaks near -1 dBTP after processing, so raised bands, preamp or enhancer never clip; a raised preamp then makes a loud track denser rather than louder. Turned off, a raise is heard in full, and what passes full scale is clipped.\n\nWith the enhancer on, the switch is its own, off by default: the enhancer leaves room for its peaks, and the rare ones past full scale are clipped. It is worth turning on with the equalizer's bands raised or the enhancer's controls near their ends.",
+        "Не даёт пикам обрезаться после обработки.\nКонтролирует межсемпловые пики с передискретизацией 4× и адаптивным восстановлением, удерживая их около -1 dBTP после обработки, чтобы поднятые полосы, предусиление или улучшение звука не клиповали; поднятое предусиление тогда делает громкий трек плотнее, а не громче. Если его выключить, подъём слышен целиком, а то, что выходит за полную шкалу, обрезается.\n\nПри включённом улучшении звука у лимитера свой переключатель, по умолчанию выключенный: улучшение оставляет запас для своих пиков, а редкие пики за полной шкалой обрезаются. Его стоит включить, если подняты полосы эквалайзера или регуляторы улучшения стоят у краёв."
     )
 }
 
@@ -3381,10 +3427,10 @@ fn playlist_rows(ui: &mut Ui, settings: &mut Settings) {
         tr!("Template", "Шаблон"),
         Some(&tr!(
             format!(
-                "The fields {fields}; a part in square brackets is shown only when a field in it has something: [%artist% – ]%title%."
+                "One's own line, such as [%artist% – ]%title%.\nThe fields {fields}; a part in square brackets is shown only when a field in it has something."
             ),
             format!(
-                "Поля {fields}; часть в квадратных скобках показывается, только если в ней есть хоть одно поле: [%artist% – ]%title%."
+                "Своя строка, например [%artist% – ]%title%.\nПоля {fields}; часть в квадратных скобках показывается, только если в ней есть хоть одно поле."
             )
         )),
         CONTROL,
@@ -4189,6 +4235,23 @@ fn copy_page(page: Page, to: &mut Settings, from: &Settings) {
 #[cfg(test)]
 mod eq_tests {
     use super::*;
+
+    /// What stands in sight under a title is a line or two: the rest goes
+    /// after a line break, into the mark's tip.
+    #[test]
+    fn hints_in_sight_are_short() {
+        assert_eq!(split_hint("One.\nTwo."), (Some("One."), Some("Two.")));
+        assert_eq!(split_hint("One."), (Some("One."), None));
+        let source = include_str!("settings.rs");
+        let source = source[..source.find("mod eq_tests").expect("the tests")].replace("\\\"", "'");
+        for text in source.split("Some(tr!(").skip(1) {
+            let text = &text[..text.find("))").unwrap_or(text.len())];
+            for part in text.split('"').skip(1).step_by(2) {
+                let sight = part.split("\\n").next().unwrap_or_default();
+                assert!(sight.chars().count() <= 100, "{sight}");
+            }
+        }
+    }
 
     /// A page's reset touches that page alone, and its undo brings back
     /// what was.
