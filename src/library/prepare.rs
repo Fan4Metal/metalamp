@@ -370,6 +370,9 @@ pub struct Profile {
     pub keep: Vec<TagPart>,
     /// An MP3's ID3v1 and APE tags removed (else as the settings say).
     pub only_id3v2: bool,
+    /// An MP3's ID3v2 tags after its first, left by another tagger,
+    /// removed.
+    pub old_id3v2: bool,
     /// The fields every file is to have.
     pub required: Vec<Need>,
     /// Fields read from the files' and the folder's names by masks
@@ -515,6 +518,7 @@ impl Default for Profile {
                 TagPart::Music,
             ],
             only_id3v2: false,
+            old_id3v2: true,
             genre_split: ";,/|".to_owned(),
             genre_count: 1,
             genre_join: "; ".to_owned(),
@@ -572,6 +576,17 @@ pub fn presets_one_by_one<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<
     let values = Vec::<serde_json::Value>::deserialize(d)?;
     Ok(values
         .into_iter()
+        .map(|mut value| {
+            // One kept before there was `old_id3v2`: on where the preset
+            // cleans the tags.
+            if let Some(profile) = value.get_mut("profile").and_then(|p| p.as_object_mut())
+                && !profile.contains_key("old_id3v2")
+                && let Some(clean) = profile.get("clean").cloned()
+            {
+                profile.insert("old_id3v2".to_owned(), clean);
+            }
+            value
+        })
         .filter_map(|value| match serde_json::from_value::<Preset>(value) {
             Ok(preset) => Some(preset),
             Err(e) => {
@@ -593,6 +608,7 @@ pub fn first_presets() -> Vec<Preset> {
         unify: Vec::new(),
         fill: Vec::new(),
         clean: false,
+        old_id3v2: false,
         required: Vec::new(),
         tag_cover: TagCover::Keep,
         cover_file: CoverFile::Keep,
@@ -1462,6 +1478,8 @@ pub struct FilePlan {
     pub cover_now: Option<((u32, u32), usize)>,
     /// Its ID3v1 or APE tag removed.
     pub other_tags: bool,
+    /// Its ID3v2 tags after the first removed: what each says.
+    pub old_tags: Vec<[String; MAIN]>,
     /// Its new name, in its folder.
     pub rename: Option<PathBuf>,
     /// Why its tag is not written (a format not written, a tag that
@@ -1483,7 +1501,11 @@ impl FilePlan {
     /// Its tag is written.
     pub fn writes(&self) -> bool {
         self.skip.is_none()
-            && (!self.fields.is_empty() || !self.removed.is_empty() || self.cover || self.other_tags)
+            && (!self.fields.is_empty()
+                || !self.removed.is_empty()
+                || self.cover
+                || self.other_tags
+                || !self.old_tags.is_empty())
     }
 
     /// Anything changes.
@@ -2107,6 +2129,9 @@ pub fn plan(
                     }
             });
             plan.other_tags = profile.only_id3v2 && (tag.id3v1 || tag.ape);
+            if profile.old_id3v2 {
+                plan.old_tags.clone_from(&tag.old);
+            }
             let lyrics = tag.parts.iter().any(|i| i.part == TagPart::Lyrics)
                 && !(profile.clean && !profile.keep.contains(&TagPart::Lyrics));
             for need in &profile.required {
@@ -2576,6 +2601,7 @@ pub fn apply(
             if profile.clean {
                 changes.keep = Some(profile.keep.clone());
             }
+            changes.drop_old = !f.old_tags.is_empty();
             if f.cover
                 && let Some(cover) = &plan.cover
             {
@@ -2898,6 +2924,7 @@ fn write_journal(path: &Path, plan: &Plan, outcome: &Outcome, finished: bool) ->
                 }).collect::<Vec<_>>(),
                 "removed": f.removed.iter().map(|i| serde_json::json!([i.code, i.value])).collect::<Vec<_>>(),
                 "cover": f.cover,
+                "old_tags": f.old_tags,
             })
         })
         .collect();
@@ -3026,6 +3053,33 @@ mod tests {
         assert_eq!(g("synthwave/Retrowave; SYNTHWAVE", &all), "Synthwave; Retrowave");
         let names = &first_presets()[1].profile;
         assert_eq!(g("Dark Synth, Shredwave", names), "Dark Synth, Shredwave");
+    }
+
+    /// An old ID3v2 tag is removed where the preset says so; a preset kept
+    /// before it could: as it cleans the tags.
+    #[test]
+    fn old_tags_go() {
+        let mut old: [String; MAIN] = Default::default();
+        old[Key::Title as usize] = "Old".into();
+        let mut f = file(r"Z:\A\01 - T.mp3", &[(Key::Title, "T")], &[]);
+        f.tag.as_mut().unwrap().old = vec![old.clone()];
+        let source = Source {
+            folder: PathBuf::from(r"Z:\A"),
+            one_place: true,
+            files: vec![f],
+            ..Default::default()
+        };
+        let presets = first_presets();
+        let planned = |p: &Preset| plan(&source, &p.profile, &ThisAlbum::default(), &mut no_cover).files[0].old_tags.clone();
+        assert_eq!(planned(&presets[0]), [old]);
+        assert!(planned(&presets[1]).is_empty());
+        #[derive(Deserialize)]
+        struct Kept(#[serde(deserialize_with = "presets_one_by_one")] Vec<Preset>);
+        let kept = r#"[{"name": "a", "profile": {"clean": true}}, {"name": "b", "profile": {"clean": false}},
+            {"name": "c", "profile": {}}, {"name": "d", "profile": {"clean": true, "old_id3v2": false}}]"#;
+        let kept: Kept = serde_json::from_str(kept).unwrap();
+        let on: Vec<bool> = kept.0.iter().map(|p| p.profile.old_id3v2).collect();
+        assert_eq!(on, [true, false, true, false]);
     }
 
     /// What was replaced in the whole library is replaced in a new album,

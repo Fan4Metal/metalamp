@@ -934,6 +934,38 @@ fn removed_row(item: &Item) -> Row {
     }
 }
 
+/// An ID3v2 tag after the first, removed: what it says, each field with its
+/// name in the tooltip.
+fn old_tag_row(old: &[String; edit::MAIN]) -> Row {
+    let said: Vec<(edit::Key, &str)> = edit::Key::ALL
+        .iter()
+        .map(|k| (*k, old[*k as usize].as_str()))
+        .filter(|(_, v)| !v.is_empty())
+        .collect();
+    let before = if said.is_empty() {
+        RichText::new(tr!("(empty)", "(пусто)")).color(palette::text_weak())
+    } else {
+        let values: Vec<&str> = said.iter().map(|(_, v)| *v).collect();
+        RichText::new(values.join(" · ").replace(['\r', '\n'], " ")).color(palette::text())
+    };
+    let mut hint = tr!(
+        "A second ID3v2 tag, left after the file's own by another program",
+        "Второй тег ID3v2, оставшийся после основного от другой программы"
+    )
+    .to_owned();
+    for (k, v) in said {
+        hint += &format!("\n{}: {v}", k.label());
+    }
+    Row {
+        cells: [
+            RichText::new(tr!("Old ID3v2 tag", "Старый тег ID3v2")).color(palette::text_weak()),
+            before,
+            RichText::new(tr!("removed", "удаляется")).color(palette::text_weak()),
+        ],
+        hint: Some(hint),
+    }
+}
+
 /// A tag's item named in words: as the file info names its field, a user
 /// text frame by its description.
 fn item_name(item: &Item) -> String {
@@ -1194,6 +1226,7 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                         RichText::new(tr!("removed", "удаляются")).color(palette::text_weak()),
                     ]));
                 }
+                rows.extend(f.old_tags.iter().map(old_tag_row));
                 if !f.missing.is_empty() {
                     let names: Vec<&str> = f.missing.iter().map(|n| n.label()).collect();
                     rows.push(Row::from([
@@ -1212,7 +1245,8 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                             + usize::from(f.rename.is_some())
                             + f.removed.len()
                             + usize::from(f.cover)
-                            + usize::from(f.other_tags);
+                            + usize::from(f.other_tags)
+                            + f.old_tags.len();
                         RichText::new(tr!(format!("changes: {n}"), format!("изменений: {n}")))
                             .color(palette::accent())
                     }
@@ -2577,6 +2611,17 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
             )),
             60.0,
             |ui| switch(ui, &mut p.only_id3v2),
+        );
+        divider(ui);
+        row(
+            ui,
+            tr!("Remove old ID3v2 tags", "Удалять старые теги ID3v2"),
+            Some(tr!(
+                "Some MP3s hold a second ID3v2 tag after their own, left by another program; some players read it",
+                "В некоторых MP3 после основного тега остался второй, от другой программы; часть плееров читает его"
+            )),
+            60.0,
+            |ui| switch(ui, &mut p.old_id3v2),
         );
     });
     section(ui, tr!("Check", "Проверка"), |ui| {

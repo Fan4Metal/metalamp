@@ -290,6 +290,8 @@ pub struct Changes {
     /// The parts of the tag beyond the main fields that stay, the rest
     /// removed (an album's preparation, `prepare`); `None`: all stay.
     pub keep: Option<Vec<TagPart>>,
+    /// An MP3's ID3v2 tags after its first removed (`drop_old_tags`).
+    pub drop_old: bool,
 }
 
 /// The parts of a tag beyond the main fields, kept or removed as a whole
@@ -679,6 +681,9 @@ pub struct Inspected {
     /// An MP3's ID3v1 and APE tags.
     pub id3v1: bool,
     pub ape: bool,
+    /// What an MP3's ID3v2 tags after its first say, a tag each: the main
+    /// fields.
+    pub old: Vec<[String; MAIN]>,
 }
 
 /// Reads `path`'s tag as [`Inspected`] (nothing is written).
@@ -701,6 +706,7 @@ pub fn inspect(path: &Path) -> Result<Inspected, String> {
                 cover,
                 id3v1: false,
                 ape: false,
+                old: Vec::new(),
             })
         },
         None,
@@ -715,6 +721,7 @@ pub fn inspect(path: &Path) -> Result<Inspected, String> {
             inspected.id3v1 = mp3.id3v1().is_some();
             inspected.ape = mp3.ape().is_some();
         }
+        inspected.old = super::tags::old_tags(path).iter().map(values).collect();
     }
     Ok(inspected)
 }
@@ -892,8 +899,43 @@ fn write_tags(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), Stri
     )?;
     if FileType::from_path(path) == Some(FileType::Mpeg) {
         other_tags(path, changes, how)?;
+        if changes.drop_old {
+            drop_old_tags(path).map_err(|e| in_use(&e.to_string()))?;
+        }
     }
     Ok(())
+}
+
+/// Removes the ID3v2 tags after an MP3's first (another tagger's, which
+/// wrote its own before them): their place becomes the first one's padding,
+/// so the sound stays where it is and nothing but them is written over.
+/// The zeros go first: stopped there, the file holds its tag, zeros and its
+/// sound.
+fn drop_old_tags(path: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let tags = crate::audio::mp3gap::leading_tags(&mut file);
+    let (Some(first), Some(last)) = (tags.first(), tags.last()) else {
+        return Ok(());
+    };
+    if tags.len() == 1 {
+        return Ok(());
+    }
+    let mut header = [0u8; 10];
+    file.seek(SeekFrom::Start(first.start))?;
+    file.read_exact(&mut header)?;
+    file.seek(SeekFrom::Start(first.end))?;
+    std::io::copy(&mut std::io::repeat(0).take(last.end - first.end), &mut file)?;
+    // A tag with a footer may have no padding, and one with an extended
+    // header can say how much it has: the zeros stay between it and the
+    // sound, where every player passes over them.
+    let size = last.end - first.start - 10;
+    if header[5] & 0x50 == 0 && size < 1 << 28 {
+        let sevens = [21, 14, 7, 0].map(|shift| (size >> shift) as u8 & 0x7F);
+        file.seek(SeekFrom::Start(first.start + 6))?;
+        file.write_all(&sevens)?;
+    }
+    file.sync_data()
 }
 
 /// An MP3's APE and ID3v1 tags after its ID3v2 was written: the fields
@@ -2498,6 +2540,58 @@ mod tests {
                 assert!(bytes.ends_with(&[junk.clone(), sound.clone()].concat()), "{name}");
             }
         }
+        // The old tag removed: its place is the first one's.
+        let file = dir.join("tag.mp3");
+        let old = inspect(&file).unwrap().old;
+        assert_eq!(old.iter().map(|o| o[Key::Title as usize].as_str()).collect::<Vec<_>>(), ["Old"]);
+        let changes = Changes {
+            drop_old: true,
+            ..Default::default()
+        };
+        write(&file, &changes, WriteTags::default()).unwrap();
+        assert!(inspect(&file).unwrap().old.is_empty());
+        let main = read(&file, Id3Version::default()).unwrap().main;
+        assert_eq!(main[Key::Title as usize], "New");
+        assert_eq!(main[Key::Genre as usize], "Doom Metal");
+        let bytes = std::fs::read(&file).unwrap();
+        assert_eq!(bytes.windows(3).filter(|w| w == b"ID3").count(), 1);
+        let tag_end = crate::audio::mp3gap::id3v2_len(&bytes);
+        assert_eq!(bytes[tag_end..], sound);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `METALAMP_SAMPLE=<an MP3 with a second ID3v2 tag> cargo test
+    /// a_real_old_tag -- --ignored`: on a copy, the old tag removed, the
+    /// fields and every byte of the sound as they were.
+    #[test]
+    #[ignore = "needs a real file"]
+    fn a_real_old_tag() {
+        let sample = std::env::var("METALAMP_SAMPLE").expect("METALAMP_SAMPLE=<a file>");
+        let dir = std::env::temp_dir().join(format!("metalamp_real_old_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("copy.mp3");
+        std::fs::copy(&sample, &file).unwrap();
+        let sound = || {
+            let tags = crate::audio::mp3gap::leading_tags(&mut std::fs::File::open(&file).unwrap());
+            (tags.len(), std::fs::read(&file).unwrap()[tags.last().unwrap().end as usize..].to_vec())
+        };
+        let (before, (tags, bytes)) = (inspect(&file).unwrap(), sound());
+        println!("{tags} tags, the old: {:?}", before.old);
+        assert!(!before.old.is_empty());
+        let changes = Changes {
+            drop_old: true,
+            ..Default::default()
+        };
+        let how = WriteTags {
+            id3v1: Id3v1Tag::Keep,
+            ape: ApeTag::Keep,
+            ..Default::default()
+        };
+        write(&file, &changes, how).unwrap();
+        let after = inspect(&file).unwrap();
+        assert!(after.old.is_empty());
+        assert_eq!((after.main, after.cover), (before.main, before.cover));
+        assert!(sound() == (1, bytes), "the sound changed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

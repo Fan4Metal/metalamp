@@ -210,6 +210,25 @@ fn open_dsd(path: &Path) -> Result<TaggedFile, FileParseError> {
     Ok(TaggedFile::new(FileType::Aiff, properties, tags))
 }
 
+/// The ID3v2 tags left after an MP3's first: old ones, which the library
+/// and most players do not read.
+pub(super) fn old_tags(path: &Path) -> Vec<lofty::tag::Tag> {
+    use lofty::tag::{Tag, TagType};
+    let read = |range: std::ops::Range<u64>| {
+        let mut file = File::open(path).ok()?;
+        file.seek(SeekFrom::Start(range.start)).ok()?;
+        let mut bytes = Vec::new();
+        file.take(range.end - range.start).read_to_end(&mut bytes).ok()?;
+        // One without a field is an old tag too.
+        Some(id3_tags(&bytes).pop().unwrap_or_else(|| Tag::new(TagType::Id3v2)))
+    };
+    let Ok(mut file) = File::open(path) else {
+        return Vec::new();
+    };
+    let tags = crate::audio::mp3gap::leading_tags(&mut file);
+    tags.into_iter().skip(1).filter_map(read).collect()
+}
+
 /// The tags lofty reads of an ID3v2 tag's bytes, given to it as the `ID3 `
 /// chunk of an AIFF; none if it cannot read them.
 fn id3_tags(id3: &[u8]) -> Vec<lofty::tag::Tag> {
