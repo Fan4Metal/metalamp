@@ -22,6 +22,7 @@ pub mod history;
 pub mod id3v1;
 pub mod index;
 pub mod lyrics;
+pub mod mix;
 pub mod mkv;
 pub mod ogg_flac;
 pub mod outside;

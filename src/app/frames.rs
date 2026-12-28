@@ -192,6 +192,11 @@ fn shots() -> Vec<Shot> {
                 a.library_view.go_to_genre(&mut a.settings, "Power Metal");
             })
             .click(80.0, 330.0, Secondary),
+        shot("mix").open(|a, _| {
+            a.library_view.go_to_genre(&mut a.settings, "Power Metal");
+            a.start_mix(crate::library::mix::Source::Genre("Power Metal".into()), None);
+            a.player.stop();
+        }),
         shot("main_small").sized(900.0, 560.0),
         shot("main_classic").with(|s| s.bar_layout = BarLayout::Classic),
         shot("main_wide").with(|s| s.playlist_visible = false),

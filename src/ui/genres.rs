@@ -7,14 +7,16 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use egui::{Align2, FontId, Key, Rect, Sense, Stroke, Ui};
+use egui::{Align2, FontId, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::format::natural_cmp;
 use crate::library::genres::{Family, Genres};
+use crate::library::mix::Source;
 use crate::library::{Library, TrackId};
 use crate::palette;
 use crate::settings::{Browse, Settings};
 use crate::ui::font;
+use crate::ui::icons::{self, Icon};
 use crate::ui::library::{
     LibraryAction, LibraryView, MenuChoice, Pane, View, arrangement, context_menu, favorites_label,
     page, pane_ui, store_arrangement, store_sort, type_ahead, widths,
@@ -23,6 +25,8 @@ use crate::ui::table::{self, Column, Sort, Table, Twig};
 
 /// The height of the tabs.
 pub const TABS: f32 = 26.0;
+/// The mix's button under the genres.
+const MIX_ROW: f32 = 38.0;
 
 /// What is chosen: a whole family, or one genre (lower-case name).
 #[derive(Clone, Debug, PartialEq)]
@@ -209,6 +213,62 @@ pub fn current_row(view: &View, open: &BTreeSet<Family>) -> usize {
     }
 }
 
+/// What a mix from the pane is of: what is chosen in it.
+fn source_of(view: &View) -> Source {
+    match &view.genre {
+        Some(Pick::Family(family)) => Source::Family(*family),
+        Some(Pick::Genre(key)) => {
+            let mut genres = view.families.iter().flat_map(|f| &f.genres);
+            let name = genres.find(|g| g.key == *key).map(|g| g.name.clone());
+            Source::Genre(name.unwrap_or_else(|| key.clone()))
+        }
+        None if view.in_favorites => Source::Favorites,
+        None => Source::All,
+    }
+}
+
+/// The row under the genres: a click plays a mix of what is chosen.
+fn mix_row(ui: &mut Ui, rect: Rect, source: &Source) -> bool {
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, 0.0, palette::list_bg());
+    let button = rect.shrink2(vec2(8.0, 5.0));
+    let resp = ui.interact(button, ui.id().with("mix_row"), Sense::click());
+    let ground = if resp.hovered() {
+        palette::hover()
+    } else {
+        palette::header_bg()
+    };
+    painter.rect_filled(button, 5.0, ground);
+    icons::paint(
+        &painter,
+        Icon::Shuffle,
+        pos2(button.left() + 16.0, button.center().y),
+        icons::SIZE,
+        palette::accent(),
+        ground,
+    );
+    let left = button.left() + 32.0;
+    let name = source.name();
+    let text = tr!(format!("Mix: {name}"), format!("Подборка: {name}"));
+    let galley = crate::ui::elided(
+        &painter,
+        text,
+        FontId::proportional(font::TEXT),
+        palette::text_bright(),
+        button.right() - 8.0 - left,
+    );
+    let y = button.center().y - galley.size().y / 2.0;
+    painter.galley(pos2(left, y), galley, palette::text_bright());
+    let clicked = resp.clicked();
+    resp.on_hover_text(tr!(
+        "Plays a playlist picked from this that goes on by itself: what is rated high and the \
+         favourites oftener, some not heard yet, no artist twice in a row",
+        "Играет плейлист, подобранный из этого, и сам его пополняет: чаще — с высокой оценкой \
+         и из избранного, иногда — ещё не слушанное, один исполнитель не идёт подряд"
+    ));
+    clicked
+}
+
 /// The two tabs over the left column; true when the choice changed.
 pub fn tabs(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
     let painter = ui.painter().clone();
@@ -289,6 +349,12 @@ pub fn pane(
 ) {
     lv.artists_rect = Some(rect);
     let Some(view) = &lv.view else { return };
+    let source = source_of(view);
+    let foot = rect.with_min_y(rect.bottom() - MIX_ROW);
+    let rect = rect.with_max_y(foot.top());
+    if mix_row(ui, foot, &source) {
+        actions.push(LibraryAction::Mix(source.clone()));
+    }
     let columns = [
         Column::left(tr!("Genre", "Жанр")),
         Column::right(tr!("Albums", "Альбомы")),
@@ -374,11 +440,13 @@ pub fn pane(
         Line::Genre(i, g) => Some((&view.families[i].genres[g].key, view.families[i].family)),
         _ => None,
     };
-    let extras: Vec<MenuChoice> = menu_genre.iter().map(|(_, f)| MenuChoice::Family(*f)).collect();
+    let mut extras = vec![MenuChoice::Mix];
+    extras.extend(menu_genre.iter().map(|(_, f)| MenuChoice::Family(*f)));
     match context_menu(resp.area.as_ref(), resp.secondary.is_some(), "genres", &extras) {
         Some(MenuChoice::Play) => lv.play_shown = true,
         Some(MenuChoice::Enqueue) => actions.push(LibraryAction::Enqueue(view.tracks.clone())),
         Some(MenuChoice::PlayNext) => actions.push(LibraryAction::PlayNext(view.tracks.clone())),
+        Some(MenuChoice::Mix) => actions.push(LibraryAction::Mix(source)),
         Some(MenuChoice::PutIn(family)) => {
             if let Some((key, _)) = menu_genre {
                 put_in(settings, key, family);

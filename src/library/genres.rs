@@ -138,6 +138,11 @@ fn says_nothing(genre: &str) -> bool {
     )
 }
 
+/// Whether a tag names a genre at all.
+pub fn named(tag: &str) -> bool {
+    parts(tag).iter().any(|g| !says_nothing(&g.to_lowercase()))
+}
+
 /// The genres of a tag, which may name several, however they are parted:
 /// "New Age, Ambient" two; in "Heavy/Power Metal" the word both share goes
 /// to each ("Heavy Metal", "Power Metal"). Each once, whatever its case.

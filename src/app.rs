@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use egui::{Key, Modifiers};
 
 use crate::library::Library;
+use crate::library::genres::Genres;
+use crate::library::mix::{self, Source};
 use crate::library::scan::{Scan, ScanMsg, Wake};
 use crate::settings::{PLAYLIST_SIZE, Settings, Shape, WindowLayout, WindowPlace};
 use crate::ui::about::AboutDialog;
@@ -118,6 +120,8 @@ pub struct App {
     /// When files last came from another start (Explorer starts one per
     /// file of a selection: those within 300 ms make one playlist).
     last_received: Option<Instant>,
+    /// The library and the list the mix had nothing more for.
+    mix_dry: Option<(u64, u64)>,
     playlist_view: crate::ui::playlist::PlaylistView,
     /// The playlist's revision and current entry last saved.
     saved_playlist: (u64, Option<usize>),
@@ -265,6 +269,11 @@ impl App {
         {
             player.resume = Some((entry.id, settings.playlist_position));
         }
+        if let Some(source) = settings.playlist_mix.clone()
+            && !player.queue.is_empty()
+        {
+            player.queue.set_mix(source);
+        }
         // Files on the command line (Explorer's Open) play at once.
         let files = expand_playlists(files);
         // The rest of an Explorer selection comes from the other starts
@@ -319,6 +328,7 @@ impl App {
             file_info: crate::ui::info::InfoView::new(player.releaser()),
             player,
             last_received,
+            mix_dry: None,
             playlist_view: crate::ui::playlist::PlaylistView::default(),
             saved_playlist,
             info_request: None,
@@ -532,6 +542,8 @@ impl App {
                 track,
                 to_album,
             } => self.go_to(album, track, to_album),
+            LibraryAction::Mix(source) => self.start_mix(source, None),
+            LibraryAction::MixLike(track, from_it) => self.start_mix_like(track, from_it),
             LibraryAction::GoToGenre(name) => {
                 self.library_view.go_to_genre(&mut self.settings, &name);
                 self.place_changed = Some(Instant::now());
@@ -1290,6 +1302,12 @@ impl App {
                     let paths = self.playlist_paths(&indices);
                     self.file_info.open(ctx, paths, true);
                 }
+                crate::ui::playlist::PlaylistAction::MixLike(i) => {
+                    let entry = self.player.queue.entries().get(i);
+                    if let Some(t) = entry.and_then(|e| self.library.track_at(&e.path)) {
+                        self.start_mix_like(t, true);
+                    }
+                }
                 crate::ui::playlist::PlaylistAction::Rate(indices, n) => {
                     let paths = self.playlist_paths(&indices);
                     self.stats.rate(&paths, n);
@@ -1848,6 +1866,85 @@ impl App {
         self.settings.shuffle = self.player.queue.shuffle();
         self.settings.playlist_current = self.player.queue.current();
         self.settings.playlist_position = self.player.position_to_keep();
+        self.settings.playlist_mix = self.player.queue.mix().cloned();
+    }
+
+    /// `n` tracks more for a mix of `source` that follows `list`.
+    fn picked(&self, source: &Source, list: Vec<PathBuf>, n: usize) -> Vec<PathBuf> {
+        let start = Instant::now();
+        let genres = Genres::of(&self.library, &self.settings.genre_families);
+        let from = mix::From {
+            library: &self.library,
+            genres: &genres,
+            stats: &self.stats,
+            starred: self.favorites.keys().collect(),
+            list,
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        };
+        let tracks = mix::pick(source, &from, n, &mut mix::Random::now());
+        log::debug!("mix of {source:?}: {} in {:?}", tracks.len(), start.elapsed());
+        self.paths_of(&tracks)
+    }
+
+    /// The playlist becomes a mix of `source` and plays, from the track
+    /// `first` if one is given; that one heard already, it plays on and
+    /// the mix comes after it.
+    fn start_mix(&mut self, source: Source, first: Option<crate::library::TrackId>) {
+        const FIRST: usize = 20;
+        let first = first.and_then(|t| self.library.tracks.get(t as usize)).map(|t| t.path.clone());
+        let current = self.player.queue.current();
+        let plays_on = first.is_some()
+            && self.player.live.is_none()
+            && self.player.status != crate::player::Status::Stopped
+            && self.player.queue.current_entry().map(|e| &e.path) == first.as_ref()
+            && self.player.playing_path() == first.as_ref();
+        if plays_on {
+            let others: Vec<usize> = (0..self.player.queue.len()).filter(|&i| Some(i) != current).collect();
+            self.player.queue.remove(&others);
+        } else {
+            let list: Vec<PathBuf> = first.into_iter().collect();
+            let mut paths = list.clone();
+            paths.extend(self.picked(&source, list, FIRST));
+            if paths.is_empty() {
+                return;
+            }
+            self.player.play_paths(paths, 0);
+        }
+        self.player.queue.set_mix(source);
+        self.follow_mix();
+        self.place_changed = Some(Instant::now());
+    }
+
+    /// A mix of the genre of `track`; `from_it`: it plays first.
+    fn start_mix_like(&mut self, track: crate::library::TrackId, from_it: bool) {
+        let genres = Genres::of(&self.library, &self.settings.genre_families);
+        if let Some(source) = mix::like(&self.library, &genres, track) {
+            self.start_mix(source, from_it.then_some(track));
+        }
+    }
+
+    /// A mix with few tracks to come gets more.
+    fn follow_mix(&mut self) {
+        /// The tracks to come it is kept at, at least, and what is added.
+        const AHEAD: usize = 10;
+        const MORE: usize = 10;
+        let queue = &self.player.queue;
+        let Some(source) = queue.mix() else { return };
+        let of = (self.library.generation, queue.revision);
+        if !self.loaded || queue.left() >= AHEAD || self.mix_dry == Some(of) {
+            return;
+        }
+        let source = source.clone();
+        let list = queue.entries().iter().map(|e| e.path.clone()).collect();
+        let more = self.picked(&source, list, MORE);
+        if more.is_empty() {
+            self.mix_dry = Some(of);
+            return;
+        }
+        self.player.queue.grow_mix(more);
+        self.player.refresh_preload();
     }
 
     /// Write the playlist when it or its current entry changed.
@@ -2640,6 +2737,7 @@ impl eframe::App for App {
         if let Some(answer) = self.dialogs.take() {
             self.answer(answer);
         }
+        self.follow_mix();
         self.remember_playlist(false);
         let changes = self.player.poll();
         if changes.track {

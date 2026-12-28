@@ -132,6 +132,8 @@ pub struct Settings {
     /// Where in it playing was left (ms; 0: at its start), taken up by
     /// the first Play after a start.
     pub playlist_position: u64,
+    /// What the playlist is a mix of, if it is one (`library::mix`).
+    pub playlist_mix: Option<crate::library::mix::Source>,
     /// The player bar's time counts down to the track's end.
     pub time_remaining: bool,
     pub bar_layout: BarLayout,
@@ -1055,6 +1057,7 @@ impl Default for Settings {
             hidden_playlists: Vec::new(),
             playlist_current: None,
             playlist_position: 0,
+            playlist_mix: None,
             time_remaining: false,
             bar_layout: BarLayout::default(),
             visualization: Visual::default(),

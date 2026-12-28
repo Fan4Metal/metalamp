@@ -92,6 +92,10 @@ pub enum LibraryAction {
     Prepare(AlbumId),
     /// Choose a folder and prepare its album.
     PrepareFolder,
+    /// Play a mix, which goes on by itself.
+    Mix(crate::library::mix::Source),
+    /// Play a mix of a track's genre, from the track itself (true) or not.
+    MixLike(TrackId, bool),
     /// Show a genre, as the tags spell it, in the genres' column.
     GoToGenre(String),
     /// "Go to album" (`to_album`) or "Go to artist": `album`'s, from
@@ -1914,7 +1918,7 @@ fn albums_table(
             resp.area.as_ref(),
             resp.secondary.is_some(),
             "albums",
-            album_extras(library, view, menu_album),
+            &album_extras(library, view, menu_album),
         ),
         &settings.library_folders,
         actions,
@@ -1997,6 +2001,11 @@ fn album_menu(
         Some(MenuChoice::Info) if album.is_some() => {
             actions.push(LibraryAction::AlbumInfo(album_tracks(library, view, album)));
         }
+        Some(MenuChoice::MixLike) => {
+            if let Some(track) = album.and_then(|a| album_genre_track(library, a)) {
+                actions.push(LibraryAction::MixLike(track, false));
+            }
+        }
         Some(MenuChoice::Prepare) => {
             if let Some(album) = album {
                 actions.push(LibraryAction::Prepare(album));
@@ -2015,30 +2024,36 @@ fn album_menu(
 /// prepares it (not an album of a CUE sheet, whose tracks are no files to
 /// tag and rename) and shows its tracks' info; the menu of every album
 /// shown, none of them.
-fn album_extras(library: &Library, view: &View, album: Option<AlbumId>) -> &'static [MenuChoice] {
-    let Some(a) = album else { return &[] };
+fn album_extras(library: &Library, view: &View, album: Option<AlbumId>) -> Vec<MenuChoice> {
+    let Some(a) = album else { return Vec::new() };
     let of_sheet = library.albums.get(a as usize).is_some_and(|album| {
         album
             .tracks
             .iter()
             .any(|&t| crate::library::cue::is_track(&library.tracks[t as usize].path))
     });
-    match (view.is_favorite(a), of_sheet) {
-        (true, false) => &[
-            MenuChoice::GoToArtist,
-            MenuChoice::Unstar,
-            MenuChoice::Prepare,
-            MenuChoice::Info,
-        ],
-        (false, false) => &[
-            MenuChoice::GoToArtist,
-            MenuChoice::Star,
-            MenuChoice::Prepare,
-            MenuChoice::Info,
-        ],
-        (true, true) => &[MenuChoice::GoToArtist, MenuChoice::Unstar, MenuChoice::Info],
-        (false, true) => &[MenuChoice::GoToArtist, MenuChoice::Star, MenuChoice::Info],
+    let mut extras = vec![MenuChoice::GoToArtist, MenuChoice::Info];
+    extras.push(if view.is_favorite(a) {
+        MenuChoice::Unstar
+    } else {
+        MenuChoice::Star
+    });
+    if !of_sheet {
+        extras.push(MenuChoice::Prepare);
     }
+    if album_genre_track(library, a).is_some() {
+        extras.push(MenuChoice::MixLike);
+    }
+    extras
+}
+
+/// The first of an album's tracks that has a genre.
+fn album_genre_track(library: &Library, album: AlbumId) -> Option<TrackId> {
+    let tracks = &library.albums.get(album as usize)?.tracks;
+    tracks
+        .iter()
+        .copied()
+        .find(|&t| crate::library::genres::named(&library.tracks[t as usize].genre))
 }
 
 /// `tracks` picked up for the playlist (egui's drag and drop).
@@ -2497,7 +2512,7 @@ fn albums_grid(
             Some(&out.inner),
             secondary,
             "albums_grid",
-            album_extras(library, view, menu_album),
+            &album_extras(library, view, menu_album),
         ),
         &settings.library_folders,
         actions,
@@ -2633,23 +2648,32 @@ fn tracks_pane(
         let tracks: Vec<TrackId> = lv.selected.iter().map(|&r| view.tracks[r]).collect();
         drag_tracks(&ui, library, &tracks);
     }
-    let extras: &[MenuChoice] = if lv.selected.is_empty() {
-        &[]
-    } else {
-        &[
+    let mut extras = Vec::new();
+    // The genre of the first one selected.
+    let mix_from = lv
+        .selected
+        .first()
+        .map(|&r| view.tracks[r])
+        .filter(|&t| crate::library::genres::named(&library.tracks[t as usize].genre));
+    if !lv.selected.is_empty() {
+        extras.extend([
             MenuChoice::GoToAlbum,
             MenuChoice::GoToArtist,
             MenuChoice::Rating,
             MenuChoice::EditTags,
             MenuChoice::Info,
-        ]
-    };
+        ]);
+        extras.extend(mix_from.map(|_| MenuChoice::MixLike));
+    }
     match context_menu(
         resp.area.as_ref(),
         resp.secondary.is_some(),
         "tracks",
-        extras,
+        &extras,
     ) {
+        Some(MenuChoice::MixLike) => {
+            actions.extend(mix_from.map(|t| LibraryAction::MixLike(t, true)));
+        }
         Some(MenuChoice::Play) if !lv.selected.is_empty() => {
             actions.push(play_selection(view, &lv.selected));
         }
@@ -2769,6 +2793,10 @@ pub(super) enum MenuChoice {
     /// An album starred, or its star taken away.
     Star,
     Unstar,
+    /// A mix of what is chosen in the genres' pane; one of a track's or an
+    /// album's genre.
+    Mix,
+    MixLike,
     /// The families' submenu of a genre in this one (in `extras`), and the
     /// one chosen in it.
     Family(Family),
@@ -2812,6 +2840,12 @@ pub(super) fn context_menu(
                 MenuChoice::Enqueue,
                 tr!("Add to the playlist", "Добавить в плейлист"),
             );
+            if extras.contains(&MenuChoice::Mix) {
+                item(ui, MenuChoice::Mix, tr!("Mix", "Подборка"));
+            }
+            if extras.contains(&MenuChoice::MixLike) {
+                item(ui, MenuChoice::MixLike, mix_like_label());
+            }
             // The keys go from a track, not from an album clicked (the
             // albums' list or their grid).
             let album = id.starts_with("albums");
@@ -2922,6 +2956,11 @@ pub fn rating_menu(ui: &mut Ui) -> Option<u8> {
 /// The menus' "Play next", shared with the playlist's.
 pub fn play_next_label() -> &'static str {
     tr!("Play next", "Воспроизвести следующим")
+}
+
+/// The menus' mix of a track's genre, shared with the playlist's.
+pub fn mix_like_label() -> &'static str {
+    tr!("Mix of this genre", "Подборка в этом жанре")
 }
 
 /// The menus' "Edit tags…", shared with the playlist's.

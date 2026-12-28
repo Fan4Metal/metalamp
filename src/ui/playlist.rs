@@ -27,6 +27,8 @@ use crate::{format, palette};
 
 const HEADER: f32 = 36.0;
 const FOOTER: f32 = 24.0;
+/// The row over the list that says it is a mix.
+const MIX: f32 = 24.0;
 /// The cover under the list: its largest side, its margins, and the
 /// least the list keeps above it (else the cover is left out).
 const COVER_MAX: f32 = 360.0;
@@ -194,6 +196,8 @@ pub enum PlaylistAction {
     GoTo(usize, bool),
     /// The tag editor for entries.
     EditTags(Vec<usize>),
+    /// A mix of an entry's genre, from it.
+    MixLike(usize),
     /// The entries' files rated.
     Rate(Vec<usize>, u8),
     /// Entries moved right after the current one.
@@ -407,10 +411,14 @@ pub fn show(
         pv.counts = counts;
     }
     if pv.revision != player.queue.revision {
-        // The list changed elsewhere: indices no longer mean the same rows.
-        pv.selected.clear();
-        pv.anchor = None;
-        pv.shift_range = None;
+        // The list changed elsewhere: indices no longer mean the same rows,
+        // unless only more of the mix came after them.
+        let grew = player.queue.grew_at;
+        if grew != player.queue.revision || grew != pv.revision + 1 {
+            pv.selected.clear();
+            pv.anchor = None;
+            pv.shift_range = None;
+        }
         pv.revision = player.queue.revision;
     }
     let full = ui.available_rect_before_wrap();
@@ -553,7 +561,9 @@ pub fn show(
     // would be, as wide as the panel.
     let side = (full.width() - 2.0 * COVER_PAD).min(COVER_MAX);
     let cover_h = side + COVER_PAD;
-    let list_h = full.height() - HEADER - FOOTER;
+    let mix = player.queue.mix().map(|s| s.name());
+    let mix_h = if mix.is_some() { MIX } else { 0.0 };
+    let list_h = full.height() - HEADER - mix_h - FOOTER;
     let wanted = *panel_shown && !pv.no_library;
     match lyrics {
         crate::library::lyrics::State::Found(_) => pv.auto_lyrics = true,
@@ -579,13 +589,19 @@ pub fn show(
         )
     });
     let body = Rect::from_min_max(
-        pos2(full.left(), header.bottom()),
+        pos2(full.left(), header.bottom() + mix_h),
         pos2(
             full.right(),
             full.bottom() - FOOTER - under_rect.map_or(0.0, |_| cover_h + COVER_PAD),
         ),
     );
     painter.rect_filled(body, 0.0, palette::list_bg());
+    if let Some(name) = mix {
+        let row = Rect::from_min_size(header.left_bottom(), vec2(full.width(), MIX));
+        if mix_row(ui, row, &name) {
+            player.queue.end_mix();
+        }
+    }
     let lyrics_rect = under_rect.filter(|_| lyrics_here);
     let cover_rect = under_rect.filter(|_| !lyrics_here);
     let mut chosen = None;
@@ -941,6 +957,18 @@ pub fn show(
                     ui.close();
                 }
             }
+            let genre = entry
+                .and_then(|i| player.queue.entries().get(i))
+                .and_then(|e| library.track_at(&e.path))
+                .is_some_and(|t| crate::library::genres::named(&library.tracks[t as usize].genre));
+            if ui
+                .add_enabled(genre, egui::Button::new(super::library::mix_like_label()))
+                .clicked()
+                && let Some(i) = entry
+            {
+                actions.push(PlaylistAction::MixLike(i));
+                ui.close();
+            }
             ui.add_enabled_ui(first.is_some(), |ui| {
                 if let Some(n) = super::library::rating_menu(ui) {
                     actions.push(PlaylistAction::Rate(pv.selection(), n));
@@ -1113,6 +1141,46 @@ pub fn show(
     }
     ui.advance_cursor_after_rect(full);
     actions
+}
+
+/// The row that says what the list is a mix of, with a cross to have no
+/// more added to it; true when that was clicked.
+fn mix_row(ui: &mut Ui, rect: Rect, name: &str) -> bool {
+    let painter = ui.painter().clone();
+    let y = rect.center().y;
+    let ground = palette::panel_bg();
+    let icon = pos2(rect.left() + 18.0, y);
+    icons::paint(&painter, Icon::Shuffle, icon, 13.0, palette::accent(), ground);
+    let cross = Rect::from_center_size(pos2(rect.right() - 18.0, y), vec2(24.0, 20.0));
+    let left = rect.left() + 32.0;
+    let galley = crate::ui::elided(
+        &painter,
+        tr!(format!("Mix: {name}"), format!("Подборка: {name}")),
+        FontId::proportional(font::TEXT),
+        palette::text(),
+        cross.left() - 6.0 - left,
+    );
+    painter.galley(pos2(left, y - galley.size().y / 2.0), galley, palette::text());
+    let words = ui.interact(rect.with_max_x(cross.left()), egui::Id::new("playlist_mix"), Sense::hover());
+    words.on_hover_text(tr!(
+        "The playlist is a mix: more tracks come by themselves while it plays",
+        "Плейлист — подборка: пока он играет, новые треки добавляются сами"
+    ));
+    let resp = ui.interact(cross, egui::Id::new("playlist_mix_end"), Sense::click());
+    if resp.hovered() {
+        painter.rect_filled(cross, 3.0, palette::hover());
+    }
+    let colour = if resp.hovered() {
+        palette::text_bright()
+    } else {
+        palette::text_weak()
+    };
+    icons::paint(&painter, Icon::Close, cross.center(), 11.0, colour, ground);
+    resp.on_hover_text(tr!(
+        "Add no more; the list stays",
+        "Больше не пополнять; список останется"
+    ))
+    .clicked()
 }
 
 /// Taking back the playlist's last change.

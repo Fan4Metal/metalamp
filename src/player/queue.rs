@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::library::mix::Source;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,9 +42,18 @@ pub struct Entry {
 /// entry's id, the position in it (ms), and whether it sounds.
 pub type Place = (u64, u64, bool);
 
+/// What the list is a mix of (`library::mix`), which goes on being added
+/// to; `id` tells it from another of the same.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mix {
+    pub source: Source,
+    id: u64,
+}
+
 /// The list as it was before a change.
 struct Past {
     entries: Vec<Entry>,
+    mix: Option<Mix>,
     current: Option<u64>,
     order: Vec<u64>,
     place: Option<Place>,
@@ -63,6 +74,10 @@ pub struct Queue {
     seed: u64,
     /// Counts the changes, for views made of the list.
     pub revision: u64,
+    /// The revision at which only more of the mix came at the end: the
+    /// rows before it are as they were.
+    pub grew_at: u64,
+    mix: Option<Mix>,
     /// The lists before the last changes, the latest at the end.
     past: Vec<Past>,
     /// What is heard now, told by the player before anything changes the
@@ -114,6 +129,7 @@ impl Queue {
         }
         self.past.push(Past {
             entries: self.entries.clone(),
+            mix: self.mix.clone(),
             current: self.current_entry().map(|e| e.id),
             order: self.order_ids(),
             place: self.place,
@@ -131,6 +147,7 @@ impl Queue {
         let past = self.past.pop()?;
         let now = self.current_entry().map(|e| e.id);
         self.entries = past.entries;
+        self.mix = past.mix;
         self.current = now
             .and_then(|id| self.index_of(id))
             .or_else(|| past.current.and_then(|id| self.index_of(id)));
@@ -152,6 +169,7 @@ impl Queue {
             self.keep();
         }
         self.entries = paths.into_iter().map(|p| self.new_entry(p)).collect();
+        self.mix = None;
         self.current = None;
         self.reshuffle();
         self.revision += 1;
@@ -160,8 +178,59 @@ impl Queue {
     /// `paths` at the list's end; the index of the first added.
     pub fn add(&mut self, paths: Vec<PathBuf>) -> usize {
         self.keep();
-        let first = self.entries.len();
+        let new = paths.into_iter().map(|p| self.new_entry(p)).collect();
+        self.append(new)
+    }
+
+    /// What the list is a mix of, if it is one.
+    pub fn mix(&self) -> Option<&Source> {
+        self.mix.as_ref().map(|m| &m.source)
+    }
+
+    /// The list as it is becomes a mix of `source`.
+    pub fn set_mix(&mut self, source: Source) {
+        self.last_id += 1;
+        self.mix = Some(Mix {
+            source,
+            id: self.last_id,
+        });
+    }
+
+    /// The mix is added to no more, its list stays; also in the lists
+    /// that can be brought back.
+    pub fn end_mix(&mut self) {
+        let Some(mix) = self.mix.take() else { return };
+        for past in &mut self.past {
+            if past.mix.as_ref() == Some(&mix) {
+                past.mix = None;
+            }
+        }
+    }
+
+    /// More of the mix at its end. No step of its own to take back; the
+    /// lists of this mix kept for that get it too, else taking back an old
+    /// change would take away what came, and plays, since.
+    pub fn grow_mix(&mut self, paths: Vec<PathBuf>) {
         let new: Vec<Entry> = paths.into_iter().map(|p| self.new_entry(p)).collect();
+        for past in self.past.iter_mut().filter(|p| p.mix == self.mix) {
+            if past.order.len() == past.entries.len() {
+                past.order.extend(new.iter().map(|e| e.id));
+            }
+            past.entries.extend(new.iter().cloned());
+        }
+        self.append(new);
+        self.grew_at = self.revision;
+    }
+
+    /// The entries still to come after the current one.
+    pub fn left(&self) -> usize {
+        let at = self.current.and_then(|c| self.order_pos(c));
+        self.order_len() - at.map_or(0, |p| p + 1)
+    }
+
+    /// `new` at the list's end; the index of the first.
+    fn append(&mut self, new: Vec<Entry>) -> usize {
+        let first = self.entries.len();
         self.entries.extend(new);
         if self.shuffle {
             // The new ones are shuffled into what is still to come.
@@ -581,6 +650,46 @@ mod tests {
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn a_mix_grows_and_can_be_undone_and_ended() {
+        let names = |q: &Queue| -> String { q.entries().iter().map(|e| e.path.to_string_lossy()).collect() };
+        for shuffle in [false, true] {
+            let mut q = Queue::default();
+            q.set_shuffle(shuffle);
+            q.replace(paths(&["z"]));
+            q.replace(paths(&["a", "b", "c"]));
+            q.set_mix(Source::All);
+            q.set_current(Some(0));
+            q.set_shuffle(shuffle);
+            assert_eq!(q.left(), 2);
+            // An entry taken out, then more of the mix: taking the removal
+            // back keeps what came since.
+            q.remove(&[1]);
+            q.grow_mix(paths(&["d", "e"]));
+            assert_eq!((names(&q).as_str(), q.left()), ("acde", 3));
+            assert_eq!(q.grew_at, q.revision);
+            q.undo();
+            assert_eq!((names(&q).as_str(), q.left()), ("abcde", 4));
+            assert_eq!(q.mix(), Some(&Source::All));
+            // The list before the mix is none, and is not grown.
+            q.undo();
+            assert_eq!((names(&q).as_str(), q.mix()), ("z", None));
+        }
+        // Another list is no mix, taking it back brings the mix again;
+        // ended, it is one no more.
+        let mut q = Queue::default();
+        q.replace(paths(&["a", "b"]));
+        q.set_mix(Source::Favorites);
+        q.replace(paths(&["x"]));
+        assert_eq!(q.mix(), None);
+        q.undo();
+        assert_eq!(q.mix(), Some(&Source::Favorites));
+        q.remove(&[1]);
+        q.end_mix();
+        q.undo();
+        assert_eq!((names(&q).as_str(), q.mix()), ("ab", None));
     }
 
     #[test]
