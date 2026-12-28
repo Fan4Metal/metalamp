@@ -850,6 +850,37 @@ pub fn write(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), Strin
     result
 }
 
+/// lofty's options to write an MP3 at `path`: it knows the file for one by
+/// a frame within 1024 bytes of its first ID3v2 tag, and refused those with
+/// an old tag left after it, or more zeros than that ("no format could be
+/// determined"). They are given the room up to the first frame; a file
+/// that starts with no tag is not, for lofty would look for one in its
+/// sound as far.
+fn mp3_write_options(path: &Path) -> WriteOptions {
+    /// Zeros past the tags are looked through no farther.
+    const MOST: u64 = 1 << 20;
+    let to_the_frame = || {
+        use std::io::{Read, Seek};
+        let mut file = std::fs::File::open(path).ok()?;
+        let tags = crate::audio::mp3gap::leading_tags(&mut file);
+        let (first, last) = (tags.first()?.end, tags.last()?.end);
+        file.seek(std::io::SeekFrom::Start(last)).ok()?;
+        let mut before = 0u8;
+        let mut at = last;
+        for byte in BufReader::new(file.take(MOST)).bytes() {
+            let byte = byte.ok()?;
+            at += 1;
+            if before == 0xFF && byte & 0xE0 == 0xE0 {
+                return usize::try_from(at - first).ok();
+            }
+            before = byte;
+        }
+        None
+    };
+    let junk = to_the_frame().unwrap_or(0).max(ParseOptions::DEFAULT_MAX_JUNK_BYTES);
+    WriteOptions::default().parse_options(ParseOptions::new().max_junk_bytes(junk))
+}
+
 /// `write` past its checks.
 fn write_tags(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), String> {
     with_tag(
@@ -891,7 +922,7 @@ fn other_tags(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), Stri
                 }
                 apply(&mut common, &changes)?;
                 rest.merge_tag(common)
-                    .save_to_path(path, WriteOptions::default())
+                    .save_to_path(path, mp3_write_options(path))
                     .map_err(|e| failed(&e))?;
             }
             _ => {}
@@ -907,7 +938,7 @@ fn other_tags(path: &Path, changes: &Changes, how: WriteTags) -> Result<(), Stri
             .open(path)
             .map_err(|e| failed(&e))?;
         TagType::Ape
-            .remove_from(&mut file, WriteOptions::default())
+            .remove_from(&mut file, mp3_write_options(path))
             .map_err(|e| failed(&e))?;
     }
     match how.id3v1 {
@@ -970,7 +1001,7 @@ fn with_tag<R>(
             tag: TagType::Id3v2,
             id3v23: v23,
         };
-        (WriteOptions::default().use_id3v23(v23), kind)
+        (mp3_write_options(path).use_id3v23(v23), kind)
     };
     let of = |tag: TagType| Kind {
         tag,
@@ -2424,6 +2455,50 @@ mod tests {
             }
         }
         println!("{refused} of {files} not read whole; frames {frames:?}");
+    }
+
+    /// An MP3 whose sound is over 1024 bytes past its first tag, after an
+    /// old tag or zeros, is written, and what lay there is kept.
+    #[test]
+    fn mp3_with_an_old_tag_after_its_own() {
+        let dir = std::env::temp_dir().join(format!("metalamp_old_tag_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sound = Vec::new();
+        for _ in 0..4 {
+            sound.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x64]);
+            sound.extend_from_slice(&[0; 413]);
+        }
+        let tag = |title: &str, padding: usize| {
+            let mut frame = b"TIT2".to_vec();
+            frame.extend_from_slice(&(title.len() as u32 + 1).to_be_bytes());
+            frame.extend_from_slice(&[0, 0, 0]);
+            frame.extend_from_slice(title.as_bytes());
+            frame.resize(frame.len() + padding, 0);
+            let n = frame.len();
+            let mut tag = b"ID3\x03\0\0".to_vec();
+            tag.extend([0, (n >> 14) as u8 & 127, (n >> 7) as u8 & 127, n as u8 & 127]);
+            tag.extend(frame);
+            tag
+        };
+        for (name, junk) in [("tag.mp3", tag("Old", 2048)), ("zeros.mp3", vec![0; 3000])] {
+            let file = dir.join(name);
+            std::fs::write(&file, [tag("New", 20), junk.clone(), sound.clone()].concat()).unwrap();
+            for ape in [ApeTag::Update, ApeTag::Remove] {
+                let mut changes = Changes::default();
+                changes.main[Key::Genre as usize] = Some("Doom Metal".into());
+                let how = WriteTags {
+                    ape,
+                    ..Default::default()
+                };
+                write(&file, &changes, how).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let main = read(&file, Id3Version::default()).unwrap().main;
+                assert_eq!(main[Key::Title as usize], "New", "{name}");
+                assert_eq!(main[Key::Genre as usize], "Doom Metal", "{name}");
+                let bytes = std::fs::read(&file).unwrap();
+                assert!(bytes.ends_with(&[junk.clone(), sound.clone()].concat()), "{name}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// An MP3 with only an ID3v1 tag shows it, and keeps what it says when
