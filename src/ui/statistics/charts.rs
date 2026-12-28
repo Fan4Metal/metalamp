@@ -532,51 +532,50 @@ pub(super) fn squarify(values: &[f64], rect: Rect) -> Vec<Rect> {
     out
 }
 
-/// A genre on the map: its name, its tracks and its tip; `rest`: the small
-/// ones as one, drawn weaker.
+/// A genre on the map: its name, its tracks and its tip; `go`: its place
+/// among the genres, a click's answer (none: the small ones as one).
 pub(super) struct Patch {
     pub name: String,
     pub value: u64,
     pub tip: String,
-    pub rest: bool,
+    pub go: Option<usize>,
 }
 
-/// A map of shares: a patch each, the more the larger and the stronger in
-/// the accent, its name and count in it where they fit. The patch clicked
-/// (not the small ones').
-pub(super) fn treemap(ui: &Ui, rect: Rect, id: Id, patches: &[Patch]) -> Option<usize> {
+/// Patches that lie together in one colour.
+pub(super) struct Group {
+    pub colour: Color32,
+    pub patches: Vec<Patch>,
+}
+
+/// A map of shares: a patch each, the more the larger, those of a group
+/// side by side and the groups a little apart; its name and count in it
+/// where they fit. The patch clicked.
+pub(super) fn treemap(ui: &Ui, rect: Rect, id: Id, groups: &[Group]) -> Option<usize> {
     let mut clicked = None;
     let painter = ui.painter();
-    let values: Vec<f64> = patches.iter().map(|p| p.value as f64).collect();
-    let most = patches
-        .iter()
-        .filter(|p| !p.rest)
-        .map(|p| p.value)
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    // The gaps between the patches are taken from them, not at the edges.
-    let places = squarify(&values, rect.expand(1.0));
-    for (i, (p, place)) in patches.iter().zip(places).enumerate() {
+    let sum = |g: &Group| g.patches.iter().map(|p| p.value as f64).sum::<f64>();
+    // The gaps are taken from the patches, not at the edges: 2 points
+    // between those of a group, 4 between the groups.
+    let regions = squarify(&groups.iter().map(sum).collect::<Vec<_>>(), rect.expand(2.0));
+    let places = groups.iter().zip(regions).flat_map(|(g, region)| {
+        let values: Vec<f64> = g.patches.iter().map(|p| p.value as f64).collect();
+        let places = squarify(&values, region.shrink(1.0));
+        g.patches.iter().zip(places).map(|(p, place)| (p, g.colour, place))
+    });
+    for (i, (p, fill, place)) in places.enumerate() {
         let place = place.shrink(1.0);
         if place.width() < 1.0 || place.height() < 1.0 {
             continue;
         }
-        let sense = if p.rest { Sense::hover() } else { Sense::click() };
+        let sense = if p.go.is_some() { Sense::click() } else { Sense::hover() };
         let mut resp = ui.interact(place, id.with(i), sense);
-        if !p.rest {
+        if p.go.is_some() {
             resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
         if resp.clicked() {
-            clicked = Some(i);
+            clicked = p.go;
         }
         let hovered = resp.hovered();
-        let fill = if p.rest {
-            palette::track()
-        } else {
-            let share = (p.value as f32 / most as f32).sqrt();
-            palette::card_bg().lerp_to_gamma(palette::accent(), 0.14 + 0.44 * share)
-        };
         let fill = if hovered {
             fill.lerp_to_gamma(palette::text_bright(), 0.14)
         } else {
@@ -621,6 +620,34 @@ pub(super) fn treemap(ui: &Ui, rect: Rect, id: Id, patches: &[Patch]) -> Option<
         });
     }
     clicked
+}
+
+/// The colours' names in lines at the bottom of `rect`, a swatch before
+/// each, over as many lines as they take; what is left over them.
+pub(super) fn legend(ui: &Ui, rect: Rect, names: &[(Color32, &str)]) -> Rect {
+    const LINE: f32 = 18.0;
+    let painter = ui.painter();
+    let mut at = Vec::with_capacity(names.len());
+    let (mut x, mut line) = (0.0, 0);
+    for (colour, name) in names {
+        let font = FontId::proportional(font::NOTE);
+        let g = elided(painter, (*name).to_owned(), font, palette::text_weak(), rect.width() - 14.0);
+        let wide = 14.0 + g.size().x;
+        if x > 0.0 && x + wide > rect.width() {
+            x = 0.0;
+            line += 1;
+        }
+        at.push((x, line, *colour, g));
+        x += wide + 14.0;
+    }
+    let top = rect.bottom() - LINE * (line + 1) as f32;
+    for (x, line, colour, g) in at {
+        let mid = pos2(rect.left() + x, top + LINE * (line as f32 + 0.5));
+        let swatch = Rect::from_center_size(mid + vec2(4.5, 0.0), vec2(9.0, 9.0));
+        painter.rect_filled(swatch, 2.0, colour);
+        painter.galley(pos2(mid.x + 14.0, mid.y - g.size().y / 2.0), g, palette::text_weak());
+    }
+    rect.with_max_y(top - 6.0)
 }
 
 /// A part of a strip.

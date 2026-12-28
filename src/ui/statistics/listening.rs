@@ -949,6 +949,7 @@ mod tests {
             let mut cx = Cx {
                 s: &s,
                 library: &library,
+                families: &Default::default(),
                 now: 0,
                 pictures: &mut pictures,
                 covers: &mut covers,

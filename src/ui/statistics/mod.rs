@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Color32, FontId, Id, Margin, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 use self::charts::{
-    Column, Meter, Patch, Row, STRIP, Seg, columns, donut, empty, growth, hbars, meters,
+    Column, Group, Meter, Patch, Row, STRIP, Seg, columns, donut, empty, growth, hbars, legend, meters,
     step_colour, strip, treemap,
 };
 use self::walls::{Headline, Item, LIST_ROW, Pictures, Piles};
@@ -39,6 +39,7 @@ use crate::format;
 use crate::i18n::{Lang, lang, ru_plural};
 use crate::library::covers::Covers;
 use crate::library::diary::{Diary, Period};
+use crate::library::genres::{Family, Own};
 use crate::library::stats::Stats;
 use crate::library::summary::{self, BITRATE_LOSSLESS, Summary};
 use crate::library::{AlbumId, Library, TrackId};
@@ -110,6 +111,8 @@ enum Go {
 struct Cx<'a> {
     s: &'a Summary,
     library: &'a Library,
+    /// The user's own families of the genres.
+    families: &'a Own,
     now: u64,
     pictures: &'a mut Pictures,
     covers: &'a mut Covers,
@@ -172,6 +175,7 @@ impl StatisticsView {
         ctx: &egui::Context,
         library: &Library,
         stats: &Stats,
+        families: &Own,
         covers: &mut Covers,
     ) -> Option<LibraryAction> {
         if !self.open {
@@ -217,6 +221,7 @@ impl StatisticsView {
         let mut cx = Cx {
             s: summary,
             library,
+            families,
             now: self.now,
             pictures,
             covers,
@@ -520,7 +525,7 @@ fn cards(s: &Summary, d: &Diary, width: f32) -> Vec<Card> {
     }
     out.push(card(Kind::Artists, list(s.top_artists.len())));
     if !s.genres.is_empty() {
-        out.push(card(Kind::Genres, 300.0));
+        out.push(card(Kind::Genres, 340.0));
     }
     out.push(card(Kind::Formats, 270.0));
     out.push(card(Kind::Quality, 270.0));
@@ -1047,7 +1052,22 @@ fn draw(ui: &mut Ui, cx: &mut Cx<'_>, kind: Kind, rect: Rect) {
             }
             let plot = card_frame(ui, rect, tr!("Genres", "Жанры"), &note);
             // The small ones together are none of the genres.
-            if let Some(i) = treemap(ui, plot, id, &genre_patches(s, plot.area())) {
+            let groups = genre_groups(s, cx.families, plot.area());
+            let mut names: Vec<(Color32, &str)> = Vec::new();
+            for (family, group) in &groups {
+                // The families without a colour of their own are one.
+                let name = match family {
+                    Some(f) if family_colour(Some(*f)) != family_colour(None) => f.name(),
+                    Some(_) => tr!("Other families", "Другие направления"),
+                    None => continue,
+                };
+                if !names.iter().any(|(_, n)| *n == name) {
+                    names.push((group.colour, name));
+                }
+            }
+            let plot = legend(ui, plot, &names);
+            let groups: Vec<Group> = groups.into_iter().map(|(_, g)| g).collect();
+            if let Some(i) = treemap(ui, plot, id, &groups) {
                 cx.go.to = Some(Go::Genre(i));
             }
         }
@@ -1330,6 +1350,55 @@ fn sample_rate_segs(s: &Summary) -> Vec<Seg> {
         .collect()
 }
 
+/// The families' colours on the genres' map, fixed so that one keeps its
+/// colour whatever the library: told apart in every pair, also by a colour
+/// blind eye, and the text over them read (checked by calculation, as the
+/// formats'). More of them could not be, so the families seldom met share
+/// a grey (`None` too: the small genres as one).
+fn family_colour(family: Option<Family>) -> Color32 {
+    const DARK: [u32; 6] = [0x773bab, 0xc54193, 0xaa2614, 0x2e77bd, 0x00845d, 0x976c08];
+    const LIGHT: [u32; 6] = [0x896ff2, 0xe468ac, 0xd16927, 0x0badfe, 0x2e9672, 0xd8b00d];
+    let slot = match family {
+        Some(Family::Metal) => 0,
+        Some(Family::Rock) => 1,
+        Some(Family::Pop) => 2,
+        Some(Family::Electronic) => 3,
+        Some(Family::Ambient) => 4,
+        Some(Family::Classical) => 5,
+        _ => return palette::track(),
+    };
+    let hex = if palette::current().dark { DARK[slot] } else { LIGHT[slot] };
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+/// The genres' patches by family, the largest family first and the small
+/// genres as one (no family) last.
+fn genre_groups(s: &Summary, own: &Own, area: f32) -> Vec<(Option<Family>, Group)> {
+    let mut groups: Vec<(Option<Family>, Group)> = Vec::new();
+    for mut patch in genre_patches(s, area) {
+        let family = patch.go.map(|i| {
+            let key = s.genres[i].0.to_lowercase();
+            own.get(&key).copied().unwrap_or_else(|| Family::of(&key))
+        });
+        if let Some(f) = family {
+            patch.tip += &format!("\n{}", f.name());
+        }
+        match groups.iter_mut().find(|(f, _)| *f == family) {
+            Some((_, g)) => g.patches.push(patch),
+            None => groups.push((
+                family,
+                Group {
+                    colour: family_colour(family),
+                    patches: vec![patch],
+                },
+            )),
+        }
+    }
+    let sum = |g: &Group| g.patches.iter().map(|p| p.value).sum::<u64>();
+    groups.sort_by_key(|(family, g)| (family.is_none(), std::cmp::Reverse(sum(g))));
+    groups
+}
+
 /// The genres' patches on a map of `area` square points: those large
 /// enough to see, the rest as one.
 fn genre_patches(s: &Summary, area: f32) -> Vec<Patch> {
@@ -1348,11 +1417,12 @@ fn genre_patches(s: &Summary, area: f32) -> Vec<Patch> {
     };
     let mut patches: Vec<Patch> = s.genres[..seen]
         .iter()
-        .map(|(name, n)| Patch {
+        .enumerate()
+        .map(|(i, (name, n))| Patch {
             name: name.clone(),
             value: *n,
             tip: format!("{name}\n{} · {}", tracks(*n), format::percent(*n, s.tracks)),
-            rest: false,
+            go: Some(i),
         })
         .collect();
     let rest = &s.genres[seen..];
@@ -1367,7 +1437,7 @@ fn genre_patches(s: &Summary, area: f32) -> Vec<Patch> {
             ),
             value: n,
             tip: format!("{}{more}\n{}", named.join(", "), tracks(n)),
-            rest: true,
+            go: None,
         });
     }
     patches
@@ -1510,6 +1580,7 @@ mod tests {
             let mut cx = Cx {
                 s: &s,
                 library: &library,
+                families: &Own::new(),
                 now,
                 pictures: &mut pictures,
                 covers: &mut covers,
@@ -1600,5 +1671,42 @@ mod tests {
         assert_eq!(names(&s), ["Metal", "Rock", "2 more genres"]);
         s.genres.pop();
         assert_eq!(names(&s), ["Metal", "Rock", "Pop"]);
+    }
+
+    /// The genres of a family lie together, the largest family first; one
+    /// put elsewhere by the user is there.
+    #[test]
+    fn genres_lie_by_family() {
+        let genre = |name: &str, n| (name.to_owned(), n);
+        let s = Summary {
+            tracks: 1000,
+            genres: vec![
+                genre("Hard Rock", 300),
+                genre("Power Metal", 250),
+                genre("Doom Metal", 200),
+                genre("Synthwave", 150),
+                genre("Folk", 100),
+            ],
+            ..Summary::default()
+        };
+        let groups = |own: &Own| -> Vec<(Option<Family>, Vec<usize>)> {
+            let groups = genre_groups(&s, own, 100_000.0);
+            groups
+                .into_iter()
+                .map(|(f, g)| (f, g.patches.iter().filter_map(|p| p.go).collect()))
+                .collect()
+        };
+        let of = |f, genres: &[usize]| (Some(f), genres.to_vec());
+        assert_eq!(
+            groups(&Own::new()),
+            [
+                of(Family::Metal, &[1, 2]),
+                of(Family::Rock, &[0]),
+                of(Family::Electronic, &[3]),
+                of(Family::Folk, &[4]),
+            ]
+        );
+        let own = Own::from([("hard rock".to_owned(), Family::Metal)]);
+        assert_eq!(groups(&own)[0], of(Family::Metal, &[0, 1, 2]));
     }
 }

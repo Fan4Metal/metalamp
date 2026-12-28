@@ -3372,6 +3372,7 @@ impl eframe::App for App {
             &ctx,
             &self.library,
             &self.stats,
+            &self.settings.genre_families,
             &mut self.library_view.covers,
         ) {
             self.library_action(action, &ctx);

@@ -151,7 +151,7 @@ The chart button in the library's bar (or `F6`) opens the library's statistics: 
 - **Albums by year**: from the earliest year to the latest.
 - **The library's growth**: the tracks in the library over the months, by when their files came into it (the files' time for a library's first reading).
 - **Track lengths**: the tracks by length in minutes.
-- **Genres**: a map of them by their tracks; a click shows the genre in the library.
+- **Genres**: a map of them by their tracks, those of one family (metal, rock, electronic and so on) together in one colour; a click shows the genre in the library.
 - **Artists**: the ten with the most tracks.
 - **Listening**: the share of the library played at least once, and the tracks played by how long ago they were last heard.
 - **Ratings**: the tracks by their stars.
