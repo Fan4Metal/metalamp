@@ -7,6 +7,7 @@ pub mod about;
 pub mod eq_window;
 pub mod frameless;
 pub mod gain_curve;
+pub mod genres;
 pub mod icons;
 pub mod info;
 pub mod library;

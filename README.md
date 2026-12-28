@@ -23,7 +23,7 @@ MetalAMP is an audio player for Windows built around a media library: the music 
 
 ## Features
 
-- **A media library**: artists with their numbers of albums and tracks, a grid of album covers (or a table), the tracks; choosing an artist narrows the albums, an album the tracks; views narrow the library by rules, a genre or a folder, as Winamp's smart views (see [The library](#the-library) and [Views](#views)).
+- **A media library**: artists with their numbers of albums and tracks, a grid of album covers (or a table), the tracks; choosing an artist or a genre narrows the albums, an album the tracks; views narrow the library by rules, a genre or a folder, as Winamp's smart views (see [The library](#the-library) and [Views](#views)).
 - **Fast**: a library of 4942 tracks is shown from its index in about 12 ms at start-up, and a check of its folders that finds nothing changed takes about 26 ms; a search narrows every pane in under a millisecond.
 - **Gapless playback**: the next track is opened before the current one ends, and MP3 files are cut to their music by their LAME tags (see [Playback](#playback)).
 - **Formats**: MP3, AAC and ALAC (M4A, M4B), WMA and WAV, decoded by Media Foundation, as well as FLAC, Ogg Vorbis (OGG, OGA, also FLAC in Ogg), Opus, AIFF, Matroska and WebM audio (MKA, WEBM: Opus, Vorbis, FLAC or PCM inside; other codecs, such as AAC, through Media Foundation), Monkey's Audio (APE, versions 3.95 and later) and DSD (DSF and DFF, the latter also compressed with DST; converted to PCM at 88.2 kHz); M3U and M3U8 playlists.
@@ -86,6 +86,7 @@ Albums are grouped by album artist (else artist) and album title, whatever the y
 <summary>The panes, the columns, the search, plays and ratings</summary>
 
 - **Artists**: the name, the number of albums and of tracks; **All** at the top shows the whole library.
+- **Genres**: the second tab over the artists lists the genres by what they belong to (metal, rock, electronic and so on), each with its albums and tracks; a triangle unfolds one to its genres. A choice narrows the albums and the tracks as an artist does. What a genre belongs to is worked out from its words (`Symphonic Power Metal` is metal), a tag of several genres (`New Age, Ambient`) counts in each; **Belongs to** in a genre's menu puts it elsewhere. The tags of the files are not changed.
 - **Favourites**: an album is starred by **Add to favourites** in its menu and is marked with a star on its cover; the **★ Favourites** row under **All** shows the starred albums of every artist, the latest first. In the albums' table a starred album has a star in the first column; sorting by that column puts the favourites first. The row appears while any starred album is shown (a view of the library and the search narrow it as they narrow the artists). **Remove from favourites** in the album's menu takes the star away. An album keeps its star through a new reading of the library, its tags edited and its files renamed; the list is kept in `favorites.json` next to the settings.
 - **Albums**: covers with the title and the year (or the artist), or a table with a star for a favourite album, the artist, title, year, number of tracks, genre, length and size; a button on the bar shows the view in use and switches to the other one (its right button lists both and sets the covers' size; so do `Ctrl` and the wheel over the covers). By default, a cover comes from the first track with an embedded picture, with the album's folder (`folder`, `cover`, `front`, `albumart`, JPEG or PNG) as a fallback. **Library → Covers → Source priority** can put the folder first; a missing or unreadable picture falls back to the other source. Thumbnails are kept in the `covers` folder.
 - **Tracks**: number, title, length, album, year, artist, genre, bit rate, rating, plays, the day of the last play and the day the track came into the library (for the tracks of an older index and of a library's first reading, the file's time); the track playing is shown in the colour of the controls (by default).
@@ -149,7 +150,8 @@ The chart button in the library's bar (or `F6`) opens the library's statistics: 
 - **Albums by year**: from the earliest year to the latest.
 - **The library's growth**: the tracks in the library over the months, by when their files came into it (the files' time for a library's first reading).
 - **Track lengths**: the tracks by length in minutes.
-- **Genres** and **Artists**: the ten with the most tracks.
+- **Genres**: a map of them by their tracks; a click shows the genre in the library.
+- **Artists**: the ten with the most tracks.
 - **Listening**: the share of the library played at least once, and the tracks played by how long ago they were last heard.
 - **Ratings**: the tracks by their stars.
 - **Played most**: the ten tracks and the ten artists heard most often.

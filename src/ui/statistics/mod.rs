@@ -102,6 +102,8 @@ enum Go {
     Artist(AlbumId),
     Album(AlbumId),
     Track(AlbumId, TrackId),
+    /// A genre, by its place in `Summary::genres`.
+    Genre(usize),
 }
 
 /// What the cards are drawn from, and what they change.
@@ -123,8 +125,9 @@ struct Going {
 }
 
 impl Go {
-    fn action(self) -> LibraryAction {
+    fn action(self, s: &Summary) -> LibraryAction {
         match self {
+            Go::Genre(i) => LibraryAction::GoToGenre(s.genres[i].0.clone()),
             Go::Artist(album) => LibraryAction::GoTo {
                 album,
                 track: None,
@@ -240,12 +243,12 @@ impl StatisticsView {
                         i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
                             || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
                     }));
-        let to = cx.go.to;
+        let to = cx.go.to.map(|go| go.action(summary));
         if close || to.is_some() {
             self.open = false;
             self.pictures = None;
         }
-        to.map(Go::action)
+        to
     }
 }
 
@@ -1028,11 +1031,11 @@ fn draw(ui: &mut Ui, cx: &mut Cx<'_>, kind: Kind, rect: Rect) {
         Kind::Genres => {
             let mut note = tr!(
                 format!(
-                    "Tracks by genre · {} genres",
+                    "Tracks by genre · {} genres · a click shows it in the library",
                     format::number(s.genres.len() as u64)
                 ),
                 format!(
-                    "Треки по жанрам · всего жанров: {}",
+                    "Треки по жанрам · всего жанров: {} · щелчок — в библиотеку",
                     format::number(s.genres.len() as u64)
                 )
             );
@@ -1043,7 +1046,10 @@ fn draw(ui: &mut Ui, cx: &mut Cx<'_>, kind: Kind, rect: Rect) {
                 );
             }
             let plot = card_frame(ui, rect, tr!("Genres", "Жанры"), &note);
-            treemap(ui, plot, id, &genre_patches(s, plot.area()));
+            // The small ones together are none of the genres.
+            if let Some(i) = treemap(ui, plot, id, &genre_patches(s, plot.area())) {
+                cx.go.to = Some(Go::Genre(i));
+            }
         }
         Kind::Artists => {
             let note = tr!(

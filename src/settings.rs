@@ -79,6 +79,11 @@ pub struct Settings {
     pub view: String,
     /// Albums as a grid of covers or as a table.
     pub album_view: AlbumView,
+    /// What the library's left column lists.
+    pub browse: Browse,
+    /// The genres the user put in another family than their words say,
+    /// lower-case (`library::genres::Family`).
+    pub genre_families: crate::library::genres::Own,
     /// The side of a cover in the grid, in points (`library::MIN_COVER`
     /// to `MAX_COVER`).
     pub cover_size: f32,
@@ -994,6 +999,16 @@ pub enum AlbumView {
     Table,
 }
 
+/// What the library's left column lists: the artists, or the genres by
+/// their families.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Browse {
+    #[default]
+    Artists,
+    Genres,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -1016,6 +1031,8 @@ impl Default for Settings {
             views: Vec::new(),
             view: String::new(),
             album_view: AlbumView::Grid,
+            browse: Browse::Artists,
+            genre_families: Default::default(),
             cover_size: 152.0,
             cover_priority: CoverPriority::default(),
             artists_width: 260.0,

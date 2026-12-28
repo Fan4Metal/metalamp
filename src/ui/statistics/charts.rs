@@ -542,8 +542,10 @@ pub(super) struct Patch {
 }
 
 /// A map of shares: a patch each, the more the larger and the stronger in
-/// the accent, its name and count in it where they fit.
-pub(super) fn treemap(ui: &Ui, rect: Rect, id: Id, patches: &[Patch]) {
+/// the accent, its name and count in it where they fit. The patch clicked
+/// (not the small ones').
+pub(super) fn treemap(ui: &Ui, rect: Rect, id: Id, patches: &[Patch]) -> Option<usize> {
+    let mut clicked = None;
     let painter = ui.painter();
     let values: Vec<f64> = patches.iter().map(|p| p.value as f64).collect();
     let most = patches
@@ -560,7 +562,14 @@ pub(super) fn treemap(ui: &Ui, rect: Rect, id: Id, patches: &[Patch]) {
         if place.width() < 1.0 || place.height() < 1.0 {
             continue;
         }
-        let resp = ui.interact(place, id.with(i), Sense::hover());
+        let sense = if p.rest { Sense::hover() } else { Sense::click() };
+        let mut resp = ui.interact(place, id.with(i), sense);
+        if !p.rest {
+            resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            clicked = Some(i);
+        }
         let hovered = resp.hovered();
         let fill = if p.rest {
             palette::track()
@@ -611,6 +620,7 @@ pub(super) fn treemap(ui: &Ui, rect: Rect, id: Id, patches: &[Patch]) {
             ui.label(&p.tip);
         });
     }
+    clicked
 }
 
 /// A part of a strip.

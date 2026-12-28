@@ -164,6 +164,17 @@ impl Arrangement {
     }
 }
 
+/// A row's place in a tree: how deep it lies and, for one that unfolds,
+/// whether it is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Twig {
+    pub depth: u8,
+    pub open: Option<bool>,
+}
+
+/// The room of a tree's triangle, and what each step inwards takes.
+const TWIG: f32 = 14.0;
+
 /// What happened in a header this frame.
 #[derive(Default)]
 pub struct HeaderResponse {
@@ -194,6 +205,9 @@ pub struct TableResponse {
     pub area: Option<egui::Response>,
     /// A drag started on this row (`Table::drag`).
     pub drag_started: Option<usize>,
+    /// The triangle of this row was clicked (`Table::tree`): the row
+    /// itself was not.
+    pub toggled: Option<usize>,
 }
 
 pub struct Table<'a> {
@@ -208,6 +222,9 @@ pub struct Table<'a> {
     pub scroll_to: Option<usize>,
     /// Rows can be dragged (to the playlist).
     pub drag: bool,
+    /// The rows as a tree: the first column's texts by their depth, a
+    /// triangle before those that unfold.
+    pub tree: Option<&'a dyn Fn(usize) -> Twig>,
 }
 
 impl Table<'_> {
@@ -307,9 +324,45 @@ impl Table<'_> {
                 } else {
                     palette::list_text()
                 };
+                let mut on_triangle = false;
                 for (slot, &i) in shown.iter().enumerate() {
                     let col = &self.columns[i];
-                    let (left, right) = edges[slot];
+                    let (mut left, right) = edges[slot];
+                    if i == 0
+                        && let Some(tree) = self.tree
+                    {
+                        let twig = tree(row);
+                        left += TWIG * f32::from(twig.depth);
+                        if let Some(open) = twig.open {
+                            // The whole of the row's height left of the
+                            // text answers, not the few pixels painted.
+                            let zone = left..left + PAD + TWIG;
+                            let here = resp
+                                .interact_pointer_pos()
+                                .or_else(|| resp.hover_pos())
+                                .is_some_and(|p| zone.contains(&p.x) && p.x < right);
+                            on_triangle = here;
+                            let c = pos2(left + PAD + 4.0, r.center().y);
+                            let color = if here && resp.hovered() {
+                                color
+                            } else {
+                                color.gamma_multiply(0.6)
+                            };
+                            let points = if open {
+                                [vec2(-4.0, -2.0), vec2(4.0, -2.0), vec2(0.0, 2.5)]
+                            } else {
+                                [vec2(-2.0, -4.0), vec2(2.5, 0.0), vec2(-2.0, 4.0)]
+                            };
+                            painter
+                                .with_clip_rect(r.intersect(viewport_rect(ui)))
+                                .add(egui::Shape::convex_polygon(
+                                    points.map(|p| c + p).to_vec(),
+                                    color,
+                                    egui::Stroke::NONE,
+                                ));
+                        }
+                        left += TWIG;
+                    }
                     let clip = Rect::from_min_max(
                         pos2(left + PAD, r.top()),
                         pos2(right - PAD, r.bottom()),
@@ -349,7 +402,9 @@ impl Table<'_> {
                     cell.interact_rect = cell.rect;
                     cell.on_hover_text(tip);
                 }
-                if crate::ui::double_clicked(&resp) {
+                if on_triangle && resp.clicked() {
+                    out.toggled = Some(row);
+                } else if crate::ui::double_clicked(&resp) {
                     out.double_clicked = Some(row);
                 } else if resp.clicked() {
                     out.clicked = Some(row);
@@ -800,6 +855,7 @@ mod tests {
                         rows: 200,
                         scroll_to: None,
                         drag: true,
+                        tree: None,
                     }
                     .show(ui, &mut |_, _| String::new(), &|_| (false, false));
                 });

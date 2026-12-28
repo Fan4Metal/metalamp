@@ -281,15 +281,11 @@ impl Summary {
             f.bytes += t.size;
 
             let mut any = false;
-            for genre in t.genre.split([';', '\0']) {
-                let genre = genre.trim();
-                if genre.is_empty() {
-                    continue;
-                }
+            for genre in crate::library::genres::parts(&t.genre) {
                 any = true;
                 let g = genres.entry(genre.to_lowercase()).or_default();
                 g.0 += 1;
-                *g.1.entry(genre.to_owned()).or_default() += 1;
+                *g.1.entry(genre).or_default() += 1;
             }
             if !any {
                 s.no_genre += 1;

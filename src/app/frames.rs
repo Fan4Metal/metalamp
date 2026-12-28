@@ -183,6 +183,15 @@ fn shots() -> Vec<Shot> {
     let mut all = vec![
         shot("main"),
         shot("main_table").with(|s| s.album_view = AlbumView::Table),
+        shot("genres").with(|s| s.browse = crate::settings::Browse::Genres),
+        shot("genres_metal").open(|a, _| {
+            a.library_view.go_to_genre(&mut a.settings, "Power Metal");
+        }),
+        shot("genres_menu")
+            .open(|a, _| {
+                a.library_view.go_to_genre(&mut a.settings, "Power Metal");
+            })
+            .click(80.0, 330.0, Secondary),
         shot("main_small").sized(900.0, 560.0),
         shot("main_classic").with(|s| s.bar_layout = BarLayout::Classic),
         shot("main_wide").with(|s| s.playlist_visible = false),

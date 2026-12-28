@@ -532,6 +532,11 @@ impl App {
                 track,
                 to_album,
             } => self.go_to(album, track, to_album),
+            LibraryAction::GoToGenre(name) => {
+                self.library_view.go_to_genre(&mut self.settings, &name);
+                self.place_changed = Some(Instant::now());
+                self.playlist_view.focused = false;
+            }
             LibraryAction::EditTags(tracks) => {
                 let paths = self.paths_of(&tracks);
                 if let Some(ctx) = self.wake.get().cloned() {
