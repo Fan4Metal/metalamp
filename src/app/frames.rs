@@ -191,7 +191,7 @@ fn shots() -> Vec<Shot> {
             .open(|a, _| {
                 a.library_view.go_to_genre(&mut a.settings, "Power Metal");
             })
-            .click(80.0, 330.0, Secondary),
+            .click(80.0, 304.0, Secondary),
         shot("mix").open(|a, _| {
             a.library_view.go_to_genre(&mut a.settings, "Power Metal");
             a.start_mix(crate::library::mix::Source::Genre("Power Metal".into()), None);

@@ -34,6 +34,10 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::table::{self, Column, Sort, Table};
 
 const TOP_BAR: f32 = 36.0;
+/// The search's field, and the least it is left before the switch beside
+/// it goes to icons.
+const SEARCH: f32 = 320.0;
+const LEAST_SEARCH: f32 = 130.0;
 /// The row under the artists naming the view in use.
 const VIEW_ROW: f32 = 26.0;
 const SPLITTER: f32 = 5.0;
@@ -1017,7 +1021,13 @@ pub fn show(
     ui.painter().rect_filled(full, 0.0, palette::panel_bg());
 
     let bar = Rect::from_min_size(full.min, vec2(full.width(), TOP_BAR));
-    top_bar(ui, bar, lv, settings, &mut actions, &mut changed);
+    let width = settings
+        .artists_width
+        .clamp(160.0, (full.width() * 0.5).max(160.0));
+    // The view is of the list in use when the frame began.
+    let list = settings.browse;
+    let column = (!library.tracks.is_empty()).then_some(width);
+    top_bar(ui, bar, column, lv, settings, &mut actions, &mut changed);
 
     let rest = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
     if library.tracks.is_empty() {
@@ -1044,9 +1054,6 @@ pub fn show(
 
     // The artists on the left, the albums over the tracks on the right,
     // with strips between them that move the borders.
-    let width = settings
-        .artists_width
-        .clamp(160.0, (rest.width() * 0.5).max(160.0));
     let left = Rect::from_min_size(rest.min, vec2(width, rest.height()));
     // The view's row under the artists.
     let views = Rect::from_min_max(pos2(left.left(), left.bottom() - VIEW_ROW), left.max);
@@ -1083,11 +1090,6 @@ pub fn show(
     }
 
     let keys_free = keys && !ui.ctx().memory(|m| m.focused().is_some());
-    let tabs = Rect::from_min_size(left.min, vec2(left.width(), genres::TABS));
-    let left = Rect::from_min_max(pos2(left.left(), tabs.bottom()), left.max);
-    // The view is of the tab in use when the frame began.
-    let list = settings.browse;
-    changed |= genres::tabs(ui, tabs, &mut settings.browse);
     let list = match list {
         Browse::Artists => artists_pane,
         Browse::Genres => genres::pane,
@@ -1411,17 +1413,47 @@ fn splitter(ui: &mut Ui, rect: Rect, id: &str, vertical: bool) -> Option<f32> {
     (resp.dragged() && d != 0.0).then_some(d)
 }
 
+/// The bar: the switch of the left column, `column` points wide (none
+/// without a library), the search beside it over the albums, the buttons at
+/// the right end.
 fn top_bar(
     ui: &mut Ui,
     bar: Rect,
+    column: Option<f32>,
     lv: &mut LibraryView,
     settings: &mut Settings,
     actions: &mut Vec<LibraryAction>,
     changed: &mut bool,
 ) {
+    let inner = bar.shrink2(vec2(10.0, 4.0));
+    let mut buttons = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("bar_buttons")
+            .max_rect(inner)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    bar_buttons(&mut buttons, settings, actions, changed);
+    // What the buttons leave is the switch's and the search's.
+    let mut inner = inner.with_max_x(buttons.min_rect().left() - 10.0);
+    if let Some(width) = column {
+        let place = bar.shrink2(vec2(6.0, 5.0));
+        // As wide as the column, and the search begins where the albums do.
+        let whole = place.with_max_x(bar.left() + width);
+        let search = whole.right() + SPLITTER + 10.0;
+        // The lens, and the cross that clears the field.
+        let room = inner.right() - search - 2.0 * 28.0;
+        let whole = if room < LEAST_SEARCH {
+            place.with_max_x(place.left() + genres::SWITCH_ICONS)
+        } else {
+            whole
+        };
+        *changed |= genres::switch(ui, whole, &mut settings.browse);
+        inner.min.x = whole.right() + SPLITTER + 10.0;
+    }
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(bar.shrink2(vec2(10.0, 4.0)))
+            .id_salt("bar_search")
+            .max_rect(inner)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let ui = &mut child;
@@ -1436,7 +1468,7 @@ fn top_bar(
     );
     let edit = egui::TextEdit::singleline(&mut lv.query)
         .hint_text(with_key(tr!("Search", "Поиск"), Cmd::Search))
-        .desired_width(320.0)
+        .desired_width((ui.available_width() - 28.0).clamp(40.0, SEARCH))
         .id(ui.id().with("library_search"));
     let resp = ui.add(edit);
     if std::mem::take(&mut lv.focus_search) {
@@ -1461,199 +1493,200 @@ fn top_bar(
     {
         lv.query.clear();
     }
+}
 
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if crate::ui::icon_button(
-            ui,
-            Icon::Settings,
-            false,
-            &with_key(tr!("Settings", "Настройки"), Cmd::Settings),
-        )
-        .clicked()
-        {
-            actions.push(LibraryAction::Settings);
+/// The bar's buttons, from its right end.
+fn bar_buttons(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<LibraryAction>, changed: &mut bool) {
+    if crate::ui::icon_button(
+        ui,
+        Icon::Settings,
+        false,
+        &with_key(tr!("Settings", "Настройки"), Cmd::Settings),
+    )
+    .clicked()
+    {
+        actions.push(LibraryAction::Settings);
+    }
+    if crate::ui::icon_button(
+        ui,
+        Icon::Chart,
+        false,
+        &with_key(
+            tr!("Library statistics", "Статистика библиотеки"),
+            Cmd::Statistics,
+        ),
+    )
+    .clicked()
+    {
+        actions.push(LibraryAction::Statistics);
+    }
+    ui.add_space(8.0);
+    let folders = crate::ui::icon_button(
+        ui,
+        Icon::Library,
+        false,
+        tr!("The library's folders", "Папки библиотеки"),
+    );
+    egui::Popup::menu(&folders).show(|ui| {
+        ui.set_min_width(260.0);
+        for (i, folder) in settings.library_folders.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if crate::ui::icon_button(
+                    ui,
+                    Icon::Close,
+                    false,
+                    tr!("Remove from the library", "Убрать из библиотеки"),
+                )
+                .clicked()
+                {
+                    actions.push(LibraryAction::RemoveFolder(i));
+                    ui.close();
+                }
+                ui.label(folder.display().to_string());
+            });
         }
-        if crate::ui::icon_button(
-            ui,
-            Icon::Chart,
-            false,
-            &with_key(
-                tr!("Library statistics", "Статистика библиотеки"),
-                Cmd::Statistics,
-            ),
-        )
-        .clicked()
-        {
-            actions.push(LibraryAction::Statistics);
+        if !settings.library_folders.is_empty() {
+            ui.separator();
         }
-        ui.add_space(8.0);
-        let folders = crate::ui::icon_button(
-            ui,
-            Icon::Library,
-            false,
-            tr!("The library's folders", "Папки библиотеки"),
-        );
-        egui::Popup::menu(&folders).show(|ui| {
-            ui.set_min_width(260.0);
-            for (i, folder) in settings.library_folders.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if crate::ui::icon_button(
-                        ui,
-                        Icon::Close,
-                        false,
-                        tr!("Remove from the library", "Убрать из библиотеки"),
-                    )
-                    .clicked()
-                    {
-                        actions.push(LibraryAction::RemoveFolder(i));
-                        ui.close();
-                    }
-                    ui.label(folder.display().to_string());
-                });
-            }
-            if !settings.library_folders.is_empty() {
-                ui.separator();
-            }
-            if ui
-                .add(crate::ui::menu_item(
-                    tr!("Add a folder…", "Добавить папку…"),
-                    Cmd::AddFolder,
+        if ui
+            .add(crate::ui::menu_item(
+                tr!("Add a folder…", "Добавить папку…"),
+                Cmd::AddFolder,
+            ))
+            .clicked()
+        {
+            actions.push(LibraryAction::AddFolder);
+            ui.close();
+        }
+        if !settings.library_folders.is_empty()
+            && ui
+                .button(tr!("Read all the tags again", "Перечитать все теги"))
+                .on_hover_text(tr!(
+                    "Every file, also those whose size and time did not change (a tagger that keeps the files' time)",
+                    "Все файлы, и те, у которых не изменились размер и время (теггер, сохраняющий время файлов)"
                 ))
                 .clicked()
-            {
-                actions.push(LibraryAction::AddFolder);
-                ui.close();
-            }
-            if !settings.library_folders.is_empty()
-                && ui
-                    .button(tr!("Read all the tags again", "Перечитать все теги"))
-                    .on_hover_text(tr!(
-                        "Every file, also those whose size and time did not change (a tagger that keeps the files' time)",
-                        "Все файлы, и те, у которых не изменились размер и время (теггер, сохраняющий время файлов)"
-                    ))
+        {
+            actions.push(LibraryAction::ReadAll);
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .button(tr!("Prepare an album from a folder…", "Подготовить альбом из папки…"))
+            .on_hover_text(tr!(
+                "Tags, cover, file and folder names of a folder's album, as the preparation's profile says (a download, before it goes into the library)",
+                "Теги, обложка, имена файлов и папки альбома в папке — по профилю подготовки (например, скачанный альбом, ещё не перенесённый в библиотеку)"
+            ))
+            .clicked()
+        {
+            actions.push(LibraryAction::PrepareFolder);
+            ui.close();
+        }
+    });
+    if crate::ui::icon_button(
+        ui,
+        Icon::Refresh,
+        false,
+        &with_key(
+            tr!("Read the folders again", "Перечитать папки"),
+            Cmd::Rescan,
+        ),
+    )
+    .clicked()
+    {
+        actions.push(LibraryAction::Rescan);
+    }
+    if crate::ui::icon_button(
+        ui,
+        Icon::Contents,
+        settings.playlist_visible,
+        &with_key(tr!("The playlist", "Плейлист"), Cmd::Playlist),
+    )
+    .clicked()
+    {
+        settings.playlist_visible = !settings.playlist_visible;
+        *changed = true;
+    }
+    ui.add_space(8.0);
+    // One button for the albums' view: its icon the view shown, a click
+    // the other one; the right button: both, and the covers' size.
+    let table = settings.album_view == AlbumView::Table;
+    let (icon, tip) = if table {
+        (
+            Icon::List,
+            tr!(
+                "Albums as a table. A click: as covers; the right button: the covers' size",
+                "Альбомы таблицей. Щелчок: обложками; правая кнопка: размер обложек"
+            ),
+        )
+    } else {
+        (
+            Icon::Gallery,
+            tr!(
+                "Albums as covers. A click: as a table; the right button: their size",
+                "Альбомы обложками. Щелчок: таблицей; правая кнопка: их размер"
+            ),
+        )
+    };
+    let view = crate::ui::icon_button(ui, icon, false, tip);
+    if view.clicked() {
+        settings.album_view = if table {
+            AlbumView::Grid
+        } else {
+            AlbumView::Table
+        };
+        *changed = true;
+    }
+    // An id of its own: the default one is the tooltip's, and with the
+    // tooltip shown the right button's click closed the menu it opened.
+    egui::Popup::context_menu(&view)
+        .id(view.id.with("covers_menu"))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(220.0);
+            for (shown, label) in [
+                (AlbumView::Grid, tr!("Albums as covers", "Альбомы обложками")),
+                (AlbumView::Table, tr!("Albums as a table", "Альбомы таблицей")),
+            ] {
+                if ui
+                    .selectable_label(settings.album_view == shown, label)
                     .clicked()
-            {
-                actions.push(LibraryAction::ReadAll);
-                ui.close();
+                {
+                    settings.album_view = shown;
+                    *changed = true;
+                    ui.close();
+                }
             }
             ui.separator();
-            if ui
-                .button(tr!("Prepare an album from a folder…", "Подготовить альбом из папки…"))
-                .on_hover_text(tr!(
-                    "Tags, cover, file and folder names of a folder's album, as the preparation's profile says (a download, before it goes into the library)",
-                    "Теги, обложка, имена файлов и папки альбома в папке — по профилю подготовки (например, скачанный альбом, ещё не перенесённый в библиотеку)"
-                ))
-                .clicked()
-            {
-                actions.push(LibraryAction::PrepareFolder);
-                ui.close();
+            for (name, size) in COVER_PRESETS {
+                let on = (settings.cover_size - size).abs() < 0.5;
+                if ui
+                    .selectable_label(on, format!("{} · {size:.0}", tr!(name.0, name.1)))
+                    .clicked()
+                {
+                    settings.cover_size = size;
+                    settings.album_view = AlbumView::Grid;
+                    *changed = true;
+                    ui.close();
+                }
             }
-        });
-        if crate::ui::icon_button(
-            ui,
-            Icon::Refresh,
-            false,
-            &with_key(
-                tr!("Read the folders again", "Перечитать папки"),
-                Cmd::Rescan,
-            ),
-        )
-        .clicked()
-        {
-            actions.push(LibraryAction::Rescan);
-        }
-        if crate::ui::icon_button(
-            ui,
-            Icon::Contents,
-            settings.playlist_visible,
-            &with_key(tr!("The playlist", "Плейлист"), Cmd::Playlist),
-        )
-        .clicked()
-        {
-            settings.playlist_visible = !settings.playlist_visible;
-            *changed = true;
-        }
-        ui.add_space(8.0);
-        // One button for the albums' view: its icon the view shown, a click
-        // the other one; the right button: both, and the covers' size.
-        let table = settings.album_view == AlbumView::Table;
-        let (icon, tip) = if table {
-            (
-                Icon::List,
-                tr!(
-                    "Albums as a table. A click: as covers; the right button: the covers' size",
-                    "Альбомы таблицей. Щелчок: обложками; правая кнопка: размер обложек"
-                ),
-            )
-        } else {
-            (
-                Icon::Gallery,
-                tr!(
-                    "Albums as covers. A click: as a table; the right button: their size",
-                    "Альбомы обложками. Щелчок: таблицей; правая кнопка: их размер"
-                ),
-            )
-        };
-        let view = crate::ui::icon_button(ui, icon, false, tip);
-        if view.clicked() {
-            settings.album_view = if table {
-                AlbumView::Grid
-            } else {
-                AlbumView::Table
-            };
-            *changed = true;
-        }
-        // An id of its own: the default one is the tooltip's, and with the
-        // tooltip shown the right button's click closed the menu it opened.
-        egui::Popup::context_menu(&view)
-            .id(view.id.with("covers_menu"))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_min_width(220.0);
-                for (shown, label) in [
-                    (AlbumView::Grid, tr!("Albums as covers", "Альбомы обложками")),
-                    (AlbumView::Table, tr!("Albums as a table", "Альбомы таблицей")),
-                ] {
-                    if ui
-                        .selectable_label(settings.album_view == shown, label)
-                        .clicked()
-                    {
-                        settings.album_view = shown;
-                        *changed = true;
-                        ui.close();
-                    }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(tr!("Size", "Размер"));
+                ui.spacing_mut().slider_width = 130.0;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut settings.cover_size, MIN_COVER..=MAX_COVER)
+                            .step_by(8.0)
+                            .fixed_decimals(0),
+                    )
+                    .changed()
+                {
+                    settings.album_view = AlbumView::Grid;
+                    *changed = true;
                 }
-                ui.separator();
-                for (name, size) in COVER_PRESETS {
-                    let on = (settings.cover_size - size).abs() < 0.5;
-                    if ui
-                        .selectable_label(on, format!("{} · {size:.0}", tr!(name.0, name.1)))
-                        .clicked()
-                    {
-                        settings.cover_size = size;
-                        settings.album_view = AlbumView::Grid;
-                        *changed = true;
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(tr!("Size", "Размер"));
-                    ui.spacing_mut().slider_width = 130.0;
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut settings.cover_size, MIN_COVER..=MAX_COVER)
-                                .step_by(8.0)
-                                .fixed_decimals(0),
-                        )
-                        .changed()
-                    {
-                        settings.album_view = AlbumView::Grid;
-                        *changed = true;
-                    }
-                });
             });
-    });
+        });
 }
 
 /// A pane's table in `rect`, the widths and sort kept under `name`.

@@ -1,4 +1,4 @@
-//! The library's left column as genres: the two tabs over it (artists or
+//! The library's left column as genres: the switch over it (artists or
 //! genres, `settings.browse`) and the genres' pane, the families
 //! (`library::genres::Family`) with their albums and tracks, each
 //! unfolding to its genres. A family or a genre chosen narrows the albums
@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use egui::{Align2, FontId, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{FontId, Key, Rect, Sense, Ui, pos2, vec2};
 
 use crate::format::natural_cmp;
 use crate::library::genres::{Family, Genres};
@@ -23,8 +23,8 @@ use crate::ui::library::{
 };
 use crate::ui::table::{self, Column, Sort, Table, Twig};
 
-/// The height of the tabs.
-pub const TABS: f32 = 26.0;
+/// The switch's width when it shows icons.
+pub const SWITCH_ICONS: f32 = 64.0;
 /// The mix's button under the genres.
 const MIX_ROW: f32 = 38.0;
 
@@ -303,38 +303,34 @@ fn mix_button(ui: &mut Ui, button: Rect, source: &Source) -> bool {
     clicked
 }
 
-/// The two tabs over the left column; true when the choice changed.
-pub fn tabs(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
+/// The switch over the column, at the search's level: what it lists,
+/// artists or genres. By icons where there is no room for the names. Whether
+/// it was changed.
+pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, 0.0, palette::header_bg());
-    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, palette::line()));
-    let middle = rect.center().x.round();
-    let (left, right) = rect.split_left_right_at_x(middle);
+    painter.rect_filled(rect, 5.0, palette::list_bg());
+    let (left, right) = rect.split_left_right_at_x(rect.center().x.round());
     let mut changed = false;
-    for (place, which, label) in [
-        (left, Browse::Artists, tr!("Artists", "Исполнители")),
-        (right, Browse::Genres, tr!("Genres", "Жанры")),
+    for (place, which, icon, label) in [
+        (left, Browse::Artists, Icon::Mic, tr!("Artists", "Исполнители")),
+        (right, Browse::Genres, Icon::Note, tr!("Genres", "Жанры")),
     ] {
         let resp = ui.interact(place, ui.id().with(("browse", which as u8)), Sense::click());
         let on = *browse == which;
-        if resp.hovered() && !on {
-            painter.rect_filled(place.with_max_y(place.bottom() - 1.0), 0.0, palette::hover());
-        }
-        let colour = if on {
-            palette::text_bright()
+        let (ground, colour) = if on {
+            (ui.visuals().selection.bg_fill, palette::accent())
+        } else if resp.hovered() {
+            (palette::hover(), palette::text())
         } else {
-            palette::text_weak()
+            (palette::list_bg(), palette::text_weak())
         };
-        painter.text(
-            place.center(),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(font::TEXT),
-            colour,
-        );
-        if on {
-            let line = place.with_min_y(place.bottom() - 2.0);
-            painter.rect_filled(line, 0.0, palette::accent());
+        painter.rect_filled(place, 5.0, ground);
+        if rect.width() <= SWITCH_ICONS {
+            icons::paint(&painter, icon, place.center(), icons::SIZE, colour, ground);
+        } else {
+            let font = FontId::proportional(font::TEXT);
+            let name = crate::ui::elided(&painter, label.to_owned(), font, colour, place.width() - 8.0);
+            painter.galley(place.center() - name.size() / 2.0, name, colour);
         }
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, label)
@@ -342,6 +338,9 @@ pub fn tabs(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
         if resp.clicked() && !on {
             *browse = which;
             changed = true;
+        }
+        if rect.width() <= SWITCH_ICONS {
+            resp.on_hover_text(label);
         }
     }
     changed
