@@ -1166,8 +1166,12 @@ fn edit_vorbis<R>(
     // lofty gives the vendor string, which every such tag has, as the
     // encoder's field when there is none: it is no field of the tag,
     // cannot be removed, and the preparation listed it as removed again
-    // and again. It is taken aside while `f` looks.
+    // and again. It is taken aside while `f` looks. The other way round,
+    // an ENCODER comment would be merged back as the vendor string and be
+    // lost: it is put back by its own name.
     let vendor_only = tag.get("ENCODER").is_none();
+    let encoder = std::cell::RefCell::new(Vec::new());
+    let encoder = &encoder;
     let read = vorbis_numbers_read(&tag);
     let kind = Kind {
         tag: TagType::VorbisComments,
@@ -1176,21 +1180,22 @@ fn edit_vorbis<R>(
     edit(
         tag,
         move |t| {
-            let vendor: Vec<TagItem> = if vendor_only {
-                t.take(ItemKey::EncoderSoftware).collect()
-            } else {
-                Vec::new()
-            };
-            let out = f(t, kind, Vec::new());
-            for item in vendor {
-                t.push_unchecked(item);
+            if vendor_only {
+                t.remove_key(ItemKey::EncoderSoftware);
             }
+            let out = f(t, kind, Vec::new());
+            *encoder.borrow_mut() = t.take(ItemKey::EncoderSoftware).collect();
             out
         },
         changes.is_some(),
         path,
         WriteOptions::default(),
         |t| {
+            for item in encoder.take() {
+                if let ItemValue::Text(text) = item.into_value() {
+                    t.push("ENCODER".to_owned(), text);
+                }
+            }
             if let Some(changes) = changes {
                 keep_vorbis_numbers(t, changes, &read);
             }
@@ -2048,6 +2053,33 @@ mod tests {
             )
             .unwrap();
         out
+    }
+
+    /// A FLAC's ENCODER comment and its vendor string both outlive an edit
+    /// of another field (lofty merges the first into the second).
+    #[test]
+    fn flac_keeps_its_encoder() {
+        let dir = std::env::temp_dir().join(format!("metalamp_flac_encoder_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("encoder.flac");
+        std::fs::write(&file, flac_with_cover()).unwrap();
+        let comments = || {
+            let mut f = std::fs::File::open(&file).unwrap();
+            let flac = lofty::flac::FlacFile::read_from(&mut f, ParseOptions::new()).unwrap();
+            flac.vorbis_comments().cloned().unwrap_or_default()
+        };
+        let mut tag = comments();
+        tag.set_vendor("reference libFLAC".into());
+        tag.push("ENCODER".into(), "Ripper 1.0".into());
+        tag.save_to_path(&file, WriteOptions::default()).unwrap();
+        let mut changes = Changes::default();
+        changes.main[Key::Genre as usize] = Some("Doom Metal".into());
+        write(&file, &changes, WriteTags::default()).unwrap();
+        let tag = comments();
+        assert_eq!(tag.vendor(), "reference libFLAC");
+        assert_eq!(tag.get_all("ENCODER").collect::<Vec<_>>(), ["Ripper 1.0"]);
+        assert_eq!(tag.get("GENRE"), Some("Doom Metal"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A FLAC's cover replaced and removed: its PICTURE blocks, the
