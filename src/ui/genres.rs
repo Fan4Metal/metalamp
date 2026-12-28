@@ -227,11 +227,45 @@ fn source_of(view: &View) -> Source {
     }
 }
 
-/// The row under the genres: a click plays a mix of what is chosen.
-fn mix_row(ui: &mut Ui, rect: Rect, source: &Source) -> bool {
+/// The menu's and the pencil's words.
+pub fn order_label() -> &'static str {
+    tr!("Genres in order…", "Порядок в жанрах…")
+}
+
+enum Foot {
+    Mix,
+    Order,
+}
+
+/// The row under the genres: a mix of what is chosen, and the pencil that
+/// opens the window of the genres' order.
+fn foot_row(ui: &mut Ui, rect: Rect, source: &Source) -> Option<Foot> {
+    ui.painter().rect_filled(rect, 0.0, palette::list_bg());
+    let all = rect.shrink2(vec2(8.0, 5.0));
+    let pencil = all.with_min_x(all.right() - all.height());
+    let mix = all.with_max_x(pencil.left() - 6.0);
+    let resp = ui.interact(pencil, ui.id().with("genre_order"), Sense::click());
+    let ground = if resp.hovered() {
+        palette::hover()
+    } else {
+        palette::header_bg()
+    };
+    ui.painter().rect_filled(pencil, 5.0, ground);
+    let colour = if resp.hovered() {
+        palette::text_bright()
+    } else {
+        palette::text_weak()
+    };
+    icons::paint(ui.painter(), Icon::Edit, pencil.center(), 14.0, colour, ground);
+    if resp.on_hover_text(order_label()).clicked() {
+        return Some(Foot::Order);
+    }
+    mix_button(ui, mix, source).then_some(Foot::Mix)
+}
+
+/// The button that plays a mix of what is chosen.
+fn mix_button(ui: &mut Ui, button: Rect, source: &Source) -> bool {
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, 0.0, palette::list_bg());
-    let button = rect.shrink2(vec2(8.0, 5.0));
     let resp = ui.interact(button, ui.id().with("mix_row"), Sense::click());
     let ground = if resp.hovered() {
         palette::hover()
@@ -352,8 +386,10 @@ pub fn pane(
     let source = source_of(view);
     let foot = rect.with_min_y(rect.bottom() - MIX_ROW);
     let rect = rect.with_max_y(foot.top());
-    if mix_row(ui, foot, &source) {
-        actions.push(LibraryAction::Mix(source.clone()));
+    match foot_row(ui, foot, &source) {
+        Some(Foot::Mix) => actions.push(LibraryAction::Mix(source.clone())),
+        Some(Foot::Order) => actions.push(LibraryAction::GenreOrder(None)),
+        None => {}
     }
     let columns = [
         Column::left(tr!("Genre", "Жанр")),
@@ -446,6 +482,13 @@ pub fn pane(
         Some(MenuChoice::Play) => lv.play_shown = true,
         Some(MenuChoice::Enqueue) => actions.push(LibraryAction::Enqueue(view.tracks.clone())),
         Some(MenuChoice::PlayNext) => actions.push(LibraryAction::PlayNext(view.tracks.clone())),
+        Some(MenuChoice::GenreOrder) => {
+            let genre = match &source {
+                Source::Genre(name) => Some(name.clone()),
+                _ => None,
+            };
+            actions.push(LibraryAction::GenreOrder(genre));
+        }
         Some(MenuChoice::Mix) => actions.push(LibraryAction::Mix(source)),
         Some(MenuChoice::PutIn(family)) => {
             if let Some((key, _)) = menu_genre {

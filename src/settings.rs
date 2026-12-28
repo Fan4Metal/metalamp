@@ -84,6 +84,9 @@ pub struct Settings {
     /// The genres the user put in another family than their words say,
     /// lower-case (`library::genres::Family`).
     pub genre_families: crate::library::genres::Own,
+    /// The genres `library::genre_order` replaced, for the albums to come
+    /// (`library::prepare`).
+    pub genre_replacements: crate::library::genre_order::Replacements,
     /// The side of a cover in the grid, in points (`library::MIN_COVER`
     /// to `MAX_COVER`).
     pub cover_size: f32,
@@ -1035,6 +1038,7 @@ impl Default for Settings {
             album_view: AlbumView::Grid,
             browse: Browse::Artists,
             genre_families: Default::default(),
+            genre_replacements: Default::default(),
             cover_size: 152.0,
             cover_priority: CoverPriority::default(),
             artists_width: 260.0,

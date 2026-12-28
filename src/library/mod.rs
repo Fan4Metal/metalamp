@@ -17,6 +17,7 @@ pub mod diary;
 pub mod edit;
 pub mod favorites;
 pub mod filter;
+pub mod genre_order;
 pub mod genres;
 pub mod history;
 pub mod id3v1;

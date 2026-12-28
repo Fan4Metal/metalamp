@@ -197,6 +197,11 @@ fn shots() -> Vec<Shot> {
             a.start_mix(crate::library::mix::Source::Genre("Power Metal".into()), None);
             a.player.stop();
         }),
+        shot("order").open(|a, _| a.genre_order.open(None)),
+        shot("order_all").sized(900.0, 560.0).open(|a, _| a.genre_order.open(Some("Amorphis"))),
+        shot("order_pick")
+            .open(|a, _| a.genre_order.open(None))
+            .click(760.0, 236.0, Primary),
         shot("main_small").sized(900.0, 560.0),
         shot("main_classic").with(|s| s.bar_layout = BarLayout::Classic),
         shot("main_wide").with(|s| s.playlist_visible = false),

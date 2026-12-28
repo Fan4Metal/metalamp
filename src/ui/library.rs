@@ -92,6 +92,9 @@ pub enum LibraryAction {
     Prepare(AlbumId),
     /// Choose a folder and prepare its album.
     PrepareFolder,
+    /// Put the tags' genres in order, on the genre named if any
+    /// (`ui::genre_order`).
+    GenreOrder(Option<String>),
     /// Play a mix, which goes on by itself.
     Mix(crate::library::mix::Source),
     /// Play a mix of a track's genre, from the track itself (true) or not.
@@ -2797,6 +2800,8 @@ pub(super) enum MenuChoice {
     /// album's genre.
     Mix,
     MixLike,
+    /// The genres' order (the genres' pane).
+    GenreOrder,
     /// The families' submenu of a genre in this one (in `extras`), and the
     /// one chosen in it.
     Family(Family),
@@ -2897,6 +2902,8 @@ pub(super) fn context_menu(
             }
             // A genre's tracks lie in no folder of its own.
             if id == "genres" {
+                ui.separator();
+                item(ui, MenuChoice::GenreOrder, genres::order_label());
                 return;
             }
             ui.separator();

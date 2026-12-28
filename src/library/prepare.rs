@@ -725,6 +725,9 @@ pub struct Known {
     /// Lower-case artist (as albums are filed) to the genre most of its
     /// tracks have, the album prepared left out.
     pub artists: HashMap<String, String>,
+    /// The genres the user replaced in the whole library, lower-case
+    /// (`Settings::genre_replacements`).
+    pub replacements: super::genre_order::Replacements,
 }
 
 /// What `library` knows, the files at `paths` (the album prepared) left
@@ -750,7 +753,11 @@ pub fn known(library: &super::Library, paths: &[PathBuf]) -> Known {
             .into_iter()
             .map(str::to_owned),
     );
-    Known { genres, artists }
+    Known {
+        genres,
+        artists,
+        replacements: Default::default(),
+    }
 }
 
 /// What becomes of the album's genre this time, apart from the preset.
@@ -821,11 +828,18 @@ impl ThisAlbum {
 
 /// A genre field as the preset wants it: split at `genre_split`, each
 /// spelt as the library spells it, each once, the first `genre_count`
-/// joined with `genre_join`.
+/// joined with `genre_join`; one the user replaced in the whole library
+/// (the field, or one of its genres) as replaced.
 pub fn genres_of(text: &str, profile: &Profile, known: &Known) -> String {
+    fn replaced<'a>(g: &'a str, profile: &Profile, known: &'a Known) -> &'a str {
+        let kept = profile.genre_spelling.then(|| known.replacements.get(&g.trim().to_lowercase()));
+        kept.flatten().map_or(g, String::as_str)
+    }
+    let text = replaced(text, profile, known);
     let split: Vec<char> = profile.genre_split.chars().filter(|c| !c.is_whitespace()).collect();
     let mut out: Vec<String> = Vec::new();
     for g in text.split(|c| split.contains(&c)).map(str::trim).filter(|g| !g.is_empty()) {
+        let g = replaced(g, profile, known);
         let lower = g.to_lowercase();
         let g = if profile.genre_spelling {
             known
@@ -3012,6 +3026,32 @@ mod tests {
         assert_eq!(g("synthwave/Retrowave; SYNTHWAVE", &all), "Synthwave; Retrowave");
         let names = &first_presets()[1].profile;
         assert_eq!(g("Dark Synth, Shredwave", names), "Dark Synth, Shredwave");
+    }
+
+    /// What was replaced in the whole library is replaced in a new album,
+    /// unless the preset leaves the genres' spelling alone.
+    #[test]
+    fn genres_replaced() {
+        let known = Known {
+            genres: vec!["Synthwave".into()],
+            replacements: [("dark synth, shredwave", "Darksynth"), ("retrowave", "synthwave")]
+                .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                .into(),
+            ..Default::default()
+        };
+        let profile = Profile::default();
+        assert_eq!(genres_of("Dark Synth, Shredwave", &profile, &known), "Darksynth");
+        assert_eq!(genres_of("Retrowave; Metal", &profile, &known), "Synthwave");
+        let all = Profile {
+            genre_count: 0,
+            ..Profile::default()
+        };
+        assert_eq!(genres_of("Synthwave/Retrowave", &all, &known), "Synthwave");
+        let alone = Profile {
+            genre_spelling: false,
+            ..Profile::default()
+        };
+        assert_eq!(genres_of("Retrowave", &alone, &known), "Retrowave");
     }
 
     /// The artist's other albums give the genre; one's own wins over it,

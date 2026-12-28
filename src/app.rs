@@ -133,6 +133,7 @@ pub struct App {
     view_editor: crate::ui::view_editor::ViewEditor,
     /// The album's preparation window.
     prepare: crate::ui::prepare::PrepareWindow,
+    genre_order: crate::ui::genre_order::GenreOrder,
     /// The file dialog open, on a thread of its own (`win/dialog.rs`).
     dialogs: crate::win::dialog::Dialogs,
     /// The plays and ratings, and the clock of the track heard.
@@ -334,6 +335,7 @@ impl App {
             info_request: None,
             view_editor: crate::ui::view_editor::ViewEditor::default(),
             prepare: crate::ui::prepare::PrepareWindow::default(),
+            genre_order: Default::default(),
             dialogs: crate::win::dialog::Dialogs::default(),
             stats: crate::library::stats::Stats::load(),
             favorites: crate::library::favorites::Favorites::load(),
@@ -542,6 +544,7 @@ impl App {
                 track,
                 to_album,
             } => self.go_to(album, track, to_album),
+            LibraryAction::GenreOrder(genre) => self.genre_order.open(genre.as_deref()),
             LibraryAction::Mix(source) => self.start_mix(source, None),
             LibraryAction::MixLike(track, from_it) => self.start_mix_like(track, from_it),
             LibraryAction::GoToGenre(name) => {
@@ -1589,7 +1592,8 @@ impl App {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let known = crate::library::prepare::known(&self.library, &files);
+        let mut known = crate::library::prepare::known(&self.library, &files);
+        known.replacements = self.settings.genre_replacements.clone();
         let side = self.prepare_side();
         self.prepare.open(ctx, files, title, known, side);
     }
@@ -1602,7 +1606,8 @@ impl App {
         };
         let paths = self.paths_of(&a.tracks);
         let title = format!("{} — {}", a.artist, a.title);
-        let known = crate::library::prepare::known(&self.library, &paths);
+        let mut known = crate::library::prepare::known(&self.library, &paths);
+        known.replacements = self.settings.genre_replacements.clone();
         let side = self.prepare_side();
         self.prepare.open(ctx, paths, title, known, side);
     }
@@ -1656,6 +1661,27 @@ impl App {
             self.outside.read_again(ctx);
             self.playlist_view.loose.forget();
             self.lyrics.again();
+        }
+    }
+
+    /// The genres' window: the files it wrote are read again.
+    fn show_genre_order(&mut self, ctx: &egui::Context) {
+        let how = crate::library::edit::WriteTags {
+            id3v2: self.settings.id3v2_version,
+            id3v1: self.settings.id3v1,
+            ape: self.settings.ape,
+        };
+        let player = &self.player;
+        let shown = self
+            .genre_order
+            .show(ctx, &self.library, &mut self.settings, how, || player.releaser());
+        if shown.changed {
+            self.settings.save_in_background();
+        }
+        if shown.written {
+            self.rescan();
+            self.outside.read_again(ctx);
+            self.playlist_view.loose.forget();
         }
     }
 
@@ -2036,6 +2062,7 @@ impl App {
     /// and the plays, ratings, loudness and playlist entries follow the
     /// files renamed, written at once (the playlist by `save_now`).
     fn finish_preparing(&mut self) {
+        self.genre_order.finish();
         if let Some(outcome) = self.prepare.finish()
             && !outcome.moved.is_empty()
         {
@@ -2715,7 +2742,7 @@ impl eframe::App for App {
         self.updates.poll();
         // Not while tags are edited or written: the install quits at once,
         // and what was typed would be lost (it waits till they are done).
-        if !self.file_info.busy() && self.updates.take_install_request() {
+        if !self.file_info.busy() && !self.genre_order.busy() && self.updates.take_install_request() {
             self.install_update();
         }
         self.follow_id3v1_code_page(ctx);
@@ -2851,6 +2878,7 @@ impl eframe::App for App {
             || self.settings_dialog.open
             || self.view_editor.open
             || self.prepare.open
+            || self.genre_order.open
             || self.live_zoom;
         // Outside the modals only the search fields keep the focus: a
         // button that Tab focused took every key of the player until a
@@ -3355,6 +3383,7 @@ impl eframe::App for App {
             self.place_changed = Some(Instant::now());
         }
         self.show_prepare(&ctx);
+        self.show_genre_order(&ctx);
         if let Some(rule) = self.view_editor.browse.take() {
             let make = || {
                 rfd::FileDialog::new().set_title(tr!("Folder of the view", "Папка представления"))
