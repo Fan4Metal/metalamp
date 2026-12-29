@@ -1,6 +1,6 @@
 //! No visualization: the app icon and the name in the middle of the
 //! display, "AMP" in the accent, over a faint glow of it. Now and then,
-//! rarely, something happens to them, one of four by turns: a searchlight
+//! rarely, something happens to them, one of four at random: a searchlight
 //! in the dark (`spotlight`), a discharge (`discharge`), they melt
 //! (`quicksilver`), or a gleam of light that sweeps across the bolt and the name, slanted
 //! as a reflection on metal and broken into colours as by a prism: azure
@@ -42,7 +42,6 @@ enum Effect {
 }
 
 impl Effect {
-    /// In the order they come.
     const ALL: [Effect; 4] = [Effect::Gleam, Effect::Spotlight, Effect::Discharge, Effect::Quicksilver];
 
     fn lasts(self) -> f64 {
@@ -54,9 +53,11 @@ impl Effect {
         }
     }
 
-    /// The one after it.
-    fn next(self) -> Effect {
-        Effect::ALL[(self as usize + 1) % Effect::ALL.len()]
+    /// The one after it: any of the others, at random.
+    fn next(self, rng: &mut Rng) -> Effect {
+        let others = Effect::ALL.len() - 1;
+        let on = 1 + rng.next() as usize % others;
+        Effect::ALL[(self as usize + on) % Effect::ALL.len()]
     }
 }
 
@@ -197,7 +198,7 @@ impl Logo {
             Some(at) if now >= at => {
                 if now - at <= LATE_S {
                     self.shine = Some(now);
-                    self.effect = self.effect.next();
+                    self.effect = self.effect.next(&mut self.rng);
                     self.stage = None;
                     self.seed = self.rng.between(0.0, 1000.0);
                     return Some(0.0);
@@ -652,25 +653,39 @@ mod tests {
         let at = logo.next.unwrap();
         assert_eq!(logo.step(at - 0.1), None);
         assert_eq!(logo.step(at + 0.02), Some(0.0));
-        let mid = logo.step(at + 0.02 + SHINE_S / 2.0).unwrap();
+        let lasts = logo.effect.lasts();
+        let mid = logo.step(at + 0.02 + lasts / 2.0).unwrap();
         assert!((mid - 0.5).abs() < 1e-3, "{mid}");
         // Over: the next one minutes away.
-        let over = at + 0.03 + SHINE_S;
+        let over = at + 0.03 + lasts;
         assert_eq!(logo.step(over), None);
         let between = logo.next.unwrap() - over;
         assert!((f64::from(BETWEEN_S.0)..=f64::from(BETWEEN_S.1)).contains(&between), "{between}");
-        // One after another.
-        assert_eq!(logo.effect, Effect::Gleam);
+        // Another one then, for as long as it lasts.
+        let first = logo.effect;
         let at = logo.next.unwrap();
         assert_eq!(logo.step(at), Some(0.0));
-        assert_eq!(logo.effect, Effect::Spotlight);
-        assert!(logo.step(at + spotlight::LASTS_S - 0.01).is_some());
-        assert_eq!(logo.step(at + spotlight::LASTS_S + 0.01), None);
-        assert_eq!(logo.effect.next(), Effect::Discharge);
+        assert_ne!(logo.effect, first);
+        let lasts = logo.effect.lasts();
+        assert!(logo.step(at + lasts - 0.01).is_some());
+        assert_eq!(logo.step(at + lasts + 0.01), None);
         // Due while not painted, found long after: put off, not shown.
         let late = logo.next.unwrap() + 30.0;
         assert_eq!(logo.step(late), None);
         assert!(logo.next.unwrap() >= late + f64::from(BETWEEN_S.0));
+    }
+
+    #[test]
+    fn any_other_effect_comes_after_one() {
+        let mut rng = Rng::of(1);
+        for effect in Effect::ALL {
+            let after: Vec<Effect> = (0..300).map(|_| effect.next(&mut rng)).collect();
+            for other in Effect::ALL {
+                let times = after.iter().filter(|&&e| e == other).count();
+                let expected = if other == effect { 0..=0 } else { 60..=140 };
+                assert!(expected.contains(&times), "{effect:?} {other:?}: {times}");
+            }
+        }
     }
 
     #[test]

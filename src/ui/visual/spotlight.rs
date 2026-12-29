@@ -1,5 +1,4 @@
-//! The logo in a searchlight, the logo's second effect (`logo`, by turns
-//! with its gleam): the lights go down, a beam from above the display
+//! The logo in a searchlight, one of its effects (`logo`): the lights go down, a beam from above the display
 //! wanders in from the left, passes over the bolt and the name and leaves,
 //! and the lights come up again. The shapes are of polished metal in it:
 //! rounded in relief (`relief`), each pixel lit by the lamp where it stands now, so the shine
