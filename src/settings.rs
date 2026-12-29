@@ -1026,6 +1026,16 @@ impl Browse {
             Browse::Playlists => "playlists",
         }
     }
+
+    /// Where the sort of `table` (the albums or the tracks) is kept while
+    /// this is listed: each list has its own, the artists' under the
+    /// table's name, as before there were others.
+    pub fn sort_key(self, table: &str) -> String {
+        match self {
+            Browse::Artists => table.to_owned(),
+            _ => format!("{table}_{}", self.key()),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -1468,6 +1478,14 @@ impl Settings {
 mod tests {
     /// The panel under the playlist: shown as the older switches had the
     /// cover or the lyrics shown, then showing either as there are lyrics.
+    #[test]
+    fn each_list_sorts_its_albums_and_tracks() {
+        // The artists' as saved by the versions without other lists.
+        assert_eq!(Browse::Artists.sort_key("albums"), "albums");
+        assert_eq!(Browse::Years.sort_key("albums"), "albums_years");
+        assert_eq!(Browse::Playlists.sort_key("tracks"), "tracks_playlists");
+    }
+
     #[test]
     fn the_panel_under_the_playlist_reads_the_older_switches() {
         let read = |json: &str| {

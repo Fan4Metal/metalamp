@@ -601,8 +601,8 @@ impl LibraryView {
             shelf: lists.map_or(0, |s| s.revision),
             sorts: [
                 settings.sorts.get("artists").copied(),
-                settings.sorts.get("albums").copied(),
-                settings.sorts.get(tracks_sort(self.pick.as_ref())).copied(),
+                settings.sorts.get(&settings.browse.sort_key("albums")).copied(),
+                settings.sorts.get(&settings.browse.sort_key("tracks")).copied(),
                 settings.sorts.get(settings.browse.key()).copied(),
             ],
         };
@@ -1033,15 +1033,6 @@ fn build(
         playlists,
         pick,
         shown,
-    }
-}
-
-/// Where the sort of the tracks' table is kept: a playlist's tracks have
-/// one of their own, for they come in its order until sorted.
-fn tracks_sort(pick: Option<&Pick>) -> &'static str {
-    match pick {
-        Some(Pick::Playlist(_)) => "playlist_tracks",
-        _ => "tracks",
     }
 }
 
@@ -1993,7 +1984,8 @@ fn albums_table(
     let Some(view) = &lv.view else { return };
     let columns = album_columns();
     let mut w = widths(settings, "albums", &ALBUM_WIDTHS);
-    let mut sort = settings.sorts.get("albums").copied();
+    let sort_key = view.browse.sort_key("albums");
+    let mut sort = settings.sorts.get(&sort_key).copied();
     let mut arranged = arrangement(settings, "albums");
     let rows = view.albums.len() + 1;
     let current = view.album_row.map_or(0, |r| r + 1);
@@ -2056,7 +2048,7 @@ fn albums_table(
         lv.choose_album(library, id);
     }
     if resp.sorted {
-        store_sort(settings, "albums", sort);
+        store_sort(settings, &sort_key, sort);
         *changed = true;
     }
     if resp.resized {
@@ -2391,9 +2383,10 @@ fn albums_grid(
     let Some(view) = &lv.view else { return };
     let ctx = ui.ctx().clone();
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), table::HEADER_HEIGHT));
-    let mut sort = settings.sorts.get("albums").copied();
+    let sort_key = view.browse.sort_key("albums");
+    let mut sort = settings.sorts.get(&sort_key).copied();
     if covers_header(ui, header, &mut sort, view.albums.len()) {
-        store_sort(settings, "albums", sort);
+        store_sort(settings, &sort_key, sort);
         *changed = true;
     }
 
@@ -2703,8 +2696,8 @@ fn tracks_pane(
             44.0, 240.0, 60.0, 200.0, 50.0, 160.0, 100.0, 80.0, 70.0, 60.0, 90.0, 90.0,
         ],
     );
-    let sort_key = tracks_sort(view.pick.as_ref());
-    let mut sort = settings.sorts.get(sort_key).copied();
+    let sort_key = view.browse.sort_key("tracks");
+    let mut sort = settings.sorts.get(&sort_key).copied();
     let mut arranged = arrangement(settings, "tracks");
     let rows = view.tracks.len();
     let mut ui = pane_ui(ui, rect, "tracks");
@@ -2874,7 +2867,7 @@ fn tracks_pane(
         });
     }
     if resp.sorted {
-        store_sort(settings, sort_key, sort);
+        store_sort(settings, &sort_key, sort);
         *changed = true;
     }
     if resp.resized {
