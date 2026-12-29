@@ -123,6 +123,8 @@ pub struct App {
     /// The library and the list the mix had nothing more for.
     mix_dry: Option<(u64, u64)>,
     playlist_view: crate::ui::playlist::PlaylistView,
+    /// The playlists there are, saved and of the library's folders.
+    shelf: crate::player::playlists::Shelf,
     /// The playlist's revision and current entry last saved.
     saved_playlist: (u64, Option<usize>),
     /// The file info window (I, Alt+3), and a file to open it for at the
@@ -331,6 +333,7 @@ impl App {
             last_received,
             mix_dry: None,
             playlist_view: crate::ui::playlist::PlaylistView::default(),
+            shelf: crate::player::playlists::Shelf::default(),
             saved_playlist,
             info_request: None,
             view_editor: crate::ui::view_editor::ViewEditor::default(),
@@ -531,6 +534,32 @@ impl App {
             LibraryAction::Enqueue(tracks) => {
                 let paths = self.paths_of(&tracks);
                 self.player.enqueue(paths);
+            }
+            LibraryAction::Playlist(path, what) => {
+                use crate::ui::playlist::PlaylistAction;
+                use crate::ui::playlists::Do;
+                let action = match what {
+                    Do::Open => PlaylistAction::OpenFile(path),
+                    Do::Delete => PlaylistAction::Delete(path),
+                    Do::Hide => PlaylistAction::Hide(path),
+                    Do::PlayNext => {
+                        let paths = self.playlist_entries(path);
+                        return self.player.play_next(paths);
+                    }
+                    Do::Enqueue => {
+                        let paths = self.playlist_entries(path);
+                        return self.player.enqueue(paths);
+                    }
+                };
+                self.playlist_actions(vec![action], ctx);
+            }
+            LibraryAction::SavePlaylist(name) => {
+                let action = crate::ui::playlist::PlaylistAction::SaveAs(name);
+                self.playlist_actions(vec![action], ctx);
+            }
+            LibraryAction::ShowHiddenPlaylists => {
+                let action = crate::ui::playlist::PlaylistAction::ShowHidden;
+                self.playlist_actions(vec![action], ctx);
             }
             LibraryAction::Settings => self.settings_dialog.toggle(),
             LibraryAction::Statistics => self.statistics.toggle(),
@@ -1233,6 +1262,15 @@ impl App {
         self.place_changed = Some(Instant::now());
     }
 
+    /// What plays of the playlist at `path`, as when one is opened from
+    /// Explorer.
+    fn playlist_entries(&self, path: PathBuf) -> Vec<PathBuf> {
+        expand_playlists(vec![path])
+            .into_iter()
+            .map(|p| self.library.path_as_known(p))
+            .collect()
+    }
+
     /// What the playlist's clicks, keys and menus ask for.
     fn playlist_actions(
         &mut self,
@@ -1263,14 +1301,10 @@ impl App {
                     if let Err(e) = crate::player::playlists::save(&name, &self.playlist_m3u8()) {
                         log::warn!("cannot save the playlist {name}: {e}");
                     }
-                    self.playlist_view.list_playlists_again();
+                    self.shelf.again();
                 }
                 crate::ui::playlist::PlaylistAction::OpenFile(path) => {
-                    // Only what plays, as a playlist opened from Explorer.
-                    let paths: Vec<PathBuf> = expand_playlists(vec![path])
-                        .into_iter()
-                        .map(|p| self.library.path_as_known(p))
-                        .collect();
+                    let paths = self.playlist_entries(path);
                     if !paths.is_empty() {
                         self.player.play_paths(paths, 0);
                     }
@@ -1286,16 +1320,16 @@ impl App {
                     if let Err(e) = gone {
                         log::warn!("cannot delete playlist {}: {e}", path.display());
                     }
-                    self.playlist_view.list_playlists_again();
+                    self.shelf.again();
                 }
                 crate::ui::playlist::PlaylistAction::Hide(path) => {
                     self.settings.hidden_playlists.push(path);
-                    self.playlist_view.list_playlists_again();
+                    self.shelf.again();
                     self.place_changed = Some(Instant::now());
                 }
                 crate::ui::playlist::PlaylistAction::ShowHidden => {
                     self.settings.hidden_playlists.clear();
-                    self.playlist_view.list_playlists_again();
+                    self.shelf.again();
                     self.place_changed = Some(Instant::now());
                 }
                 crate::ui::playlist::PlaylistAction::Export => self.export_playlist(ctx),
@@ -3033,6 +3067,7 @@ impl eframe::App for App {
                     &self.library,
                     !modal,
                     Self::under_playlist(&mut self.settings, &self.lyrics, cover.as_ref()),
+                    &mut self.shelf,
                     &hidden,
                 )
             });
@@ -3056,6 +3091,7 @@ impl eframe::App for App {
                         &self.library,
                         !modal,
                         Self::under_playlist(&mut self.settings, &self.lyrics, cover.as_ref()),
+                        &mut self.shelf,
                         &hidden,
                     )
                 });
@@ -3147,6 +3183,7 @@ impl eframe::App for App {
                 if !self.settings.library_folders.is_empty() {
                     let scanning = self.scanning();
                     let playing = self.playing_track();
+                    self.library_view.can_save = !self.player.queue.is_empty();
                     let (actions, changed) = crate::ui::library::show(
                         ui,
                         &mut self.library_view,
@@ -3154,6 +3191,7 @@ impl eframe::App for App {
                         &mut self.settings,
                         &self.stats,
                         &self.favorites,
+                        &mut self.shelf,
                         scanning,
                         playing,
                         !self.playlist_view.focused && !modal,

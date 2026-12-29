@@ -3,7 +3,11 @@
 //! deletes one). Written as `playlist.m3u8` is (`Queue::m3u8`), read with
 //! `queue::m3u_paths`, so they open in other players too.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::library::Library;
 
 const FOLDER: &str = "playlists";
 const EXTENSION: &str = "m3u8";
@@ -111,8 +115,95 @@ pub fn tracks_in(path: &Path) -> Option<Vec<PathBuf>> {
 }
 
 /// When the file at `path` was last written.
-pub fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// A playlist of the shelf: its name, its file, and whether it is saved
+/// here (else one of the library's folders, which is not deleted here).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub name: String,
+    pub path: PathBuf,
+    pub own: bool,
+}
+
+/// The playlists there are: the saved ones, then those in the library's
+/// folders (but the `hidden`), with their entries. Shared by the library's
+/// column and the playlist's menu.
+#[derive(Default)]
+pub struct Shelf {
+    pub listed: Vec<Listed>,
+    /// Each file's entries, with the time of the file they were read in
+    /// (read again only when the file changed).
+    entries: HashMap<PathBuf, (Option<SystemTime>, Vec<PathBuf>)>,
+    at: Option<Instant>,
+    /// Another one whenever a playlist or its entries are others.
+    pub revision: u64,
+}
+
+impl Shelf {
+    /// How long the list is kept before the folder is read again (it
+    /// changes when one is saved or deleted here, or by hand).
+    const KEPT: Duration = Duration::from_secs(1);
+
+    /// Lists the playlists, unless it was done a moment ago.
+    pub fn refresh(&mut self, library: &Library, hidden: &[PathBuf]) {
+        if self.at.is_some_and(|at| at.elapsed() < Self::KEPT) {
+            return;
+        }
+        self.at = Some(Instant::now());
+        self.set(list(), &library.playlists, hidden);
+    }
+
+    /// Listed again in the next frame.
+    pub fn again(&mut self) {
+        self.at = None;
+    }
+
+    fn set(&mut self, own: Vec<(String, PathBuf)>, found: &[PathBuf], hidden: &[PathBuf]) {
+        let own = own.into_iter().map(|(name, path)| Listed { name, path, own: true });
+        let found = found.iter().filter(|p| !hidden.contains(p)).map(|path| Listed {
+            name: path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.clone(),
+            own: false,
+        });
+        let listed: Vec<Listed> = own.chain(found).collect();
+        let mut changed = listed != self.listed;
+        self.listed = listed;
+        let mut old = std::mem::take(&mut self.entries);
+        for l in &self.listed {
+            let time = modified(&l.path);
+            let kept = old.remove(&l.path).filter(|(at, _)| *at == time);
+            let entries = kept.unwrap_or_else(|| {
+                changed = true;
+                (time, tracks_in(&l.path).unwrap_or_default())
+            });
+            self.entries.insert(l.path.clone(), entries);
+        }
+        self.revision += u64::from(changed);
+    }
+
+    /// The entries of the playlist at `path`.
+    pub fn entries(&self, path: &Path) -> &[PathBuf] {
+        self.entries.get(path).map_or(&[], |(_, e)| e.as_slice())
+    }
+
+    /// The shelf with these alone (tests).
+    #[cfg(test)]
+    pub fn of(lists: &[(&str, &[&str])]) -> Shelf {
+        let mut shelf = Shelf::default();
+        for (name, entries) in lists {
+            let path = PathBuf::from(format!("{name}.m3u8"));
+            shelf.listed.push(Listed { name: (*name).into(), path: path.clone(), own: true });
+            let entries = entries.iter().map(PathBuf::from).collect();
+            shelf.entries.insert(path, (None, entries));
+        }
+        shelf
+    }
 }
 
 #[cfg(test)]
@@ -129,6 +220,44 @@ mod tests {
             assert_eq!(path, &dir.join(format!("{name}.m3u8")));
             assert_eq!(tracks_in(path).unwrap(), vec![sample.clone(); count]);
         }
+    }
+
+    /// Listed anew only what changed, and told by the revision; those taken
+    /// out are not listed.
+    #[test]
+    fn the_shelf_follows_its_files() {
+        let dir = std::env::temp_dir().join(format!("metalamp_shelf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["a.mp3", "b.mp3"] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        let (own, found) = (dir.join("own.m3u8"), dir.join("found.m3u"));
+        std::fs::write(&own, "a.mp3\nb.mp3\n").unwrap();
+        std::fs::write(&found, "a.mp3\n").unwrap();
+        let mut shelf = Shelf::default();
+        let set = |shelf: &mut Shelf, hidden: &[PathBuf]| {
+            shelf.set(list_in(&dir), std::slice::from_ref(&found), hidden);
+            shelf.revision
+        };
+        let first = set(&mut shelf, &[]);
+        let names: Vec<(&str, bool)> =
+            shelf.listed.iter().map(|l| (l.name.as_str(), l.own)).collect();
+        assert_eq!(names, [("own", true), ("found", false)]);
+        assert_eq!(shelf.entries(&own), [dir.join("a.mp3"), dir.join("b.mp3")]);
+        assert_eq!(set(&mut shelf, &[]), first);
+        // Written again, a minute later.
+        std::fs::write(&own, "b.mp3\n").unwrap();
+        let file = std::fs::File::options().write(true).open(&own).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
+        drop(file);
+        let second = set(&mut shelf, &[]);
+        assert_ne!(second, first);
+        assert_eq!(shelf.entries(&own), [dir.join("b.mp3")]);
+        assert_ne!(set(&mut shelf, std::slice::from_ref(&found)), second);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(shelf.listed.len(), 1);
+        assert!(shelf.entries(&found).is_empty());
     }
 
     /// A sheet listed is its tracks; an entry neither audio nor a sheet is

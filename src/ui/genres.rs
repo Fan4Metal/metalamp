@@ -1,5 +1,5 @@
 //! The library's left column as groups: the switch over it (artists,
-//! genres or years, `settings.browse`) and the pane of the genres and of
+//! genres, years or playlists, `settings.browse`) and the pane of the genres and of
 //! the years, a tree of two levels: the families
 //! (`library::genres::Family`) unfold to their genres, the decades
 //! (`ui::years`) to their years. A group or one of its rows chosen narrows
@@ -8,6 +8,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use egui::{Color32, FontId, Key, Rect, Sense, Ui, pos2, vec2};
 
@@ -26,7 +27,7 @@ use crate::ui::library::{
 use crate::ui::table::{self, Column, Sort, Table, Twig};
 
 /// The switch's width when it shows icons.
-pub const SWITCH_ICONS: f32 = 82.0;
+pub const SWITCH_ICONS: f32 = 112.0;
 /// Between the switch's names, or its icons.
 const SWITCH_GAP: f32 = 16.0;
 /// Between an icon of the switch and its name.
@@ -34,8 +35,9 @@ const SWITCH_ICON_GAP: f32 = 6.0;
 /// The mix's button under the genres.
 const MIX_ROW: f32 = 38.0;
 
-/// What is chosen: a whole family or decade, or one genre (lower-case name)
-/// or year. The years are the albums' (`Album::year`), 0 for those without.
+/// What is chosen: a whole family or decade, one genre (lower-case name) or
+/// year, or a playlist. The years are the albums' (`Album::year`), 0 for
+/// those without.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Pick {
     Family(Family),
@@ -43,11 +45,13 @@ pub enum Pick {
     /// By its first year.
     Decade(u16),
     Year(u16),
+    /// By its file (`ui::playlists`).
+    Playlist(PathBuf),
 }
 
 impl Pick {
     /// Whether `track` is of it; `genres`: the library's, while they are
-    /// what is listed.
+    /// what is listed. Never of a playlist, whose tracks the view knows.
     pub fn holds(&self, library: &Library, genres: Option<&Genres>, track: TrackId) -> bool {
         let genre = |is: &dyn Fn(&crate::library::genres::Genre) -> bool| {
             genres.is_some_and(|all| all.of_track(track).iter().any(|&g| is(&all.list[usize::from(g)])))
@@ -57,6 +61,7 @@ impl Pick {
             Pick::Genre(key) => genre(&|g| g.key == *key),
             Pick::Decade(d) => library.year_of(track) / 10 * 10 == *d,
             Pick::Year(y) => library.year_of(track) == *y,
+            Pick::Playlist(_) => false,
         }
     }
 }
@@ -235,7 +240,7 @@ fn source_of(view: &View) -> Source {
         Some(Pick::Decade(d)) => Source::Decade(*d),
         Some(Pick::Year(y)) => Source::Year(*y),
         None if view.in_favorites => Source::Favorites,
-        None => Source::All,
+        None | Some(Pick::Playlist(_)) => Source::All,
     }
 }
 
@@ -332,6 +337,7 @@ pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
         (Browse::Artists, Icon::Mic, tr!("Artists", "Исполнители")),
         (Browse::Genres, Icon::Note, tr!("Genres", "Жанры")),
         (Browse::Years, Icon::Calendar, tr!("Years", "Годы")),
+        (Browse::Playlists, Icon::Playlists, tr!("Playlists", "Плейлисты")),
     ]
     .map(|(which, icon, label)| {
         let font = FontId::proportional(font::LIST);
@@ -639,10 +645,10 @@ mod tests {
     /// past them.
     #[test]
     fn the_switch_goes_by_its_words() {
-        for width in [SWITCH_ICONS, 154.0, 400.0] {
+        for width in [SWITCH_ICONS, 154.0, 220.0, 480.0] {
             let rect = Rect::from_min_size(pos2(6.0, 5.0), vec2(width, 26.0));
             let mut renderer = crate::ui::raster::Renderer::new(1.0);
-            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 36.0));
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 36.0));
             let mut click = |x: f32| {
                 let pos = pos2(x, rect.center().y);
                 let mut browse = Browse::Artists;
@@ -677,8 +683,8 @@ mod tests {
             }
             // Past the names it stays as it was.
             met.dedup();
-            let past = if width == 400.0 { &[Browse::Artists][..] } else { &[] };
-            let all = [Browse::Artists, Browse::Genres, Browse::Years];
+            let past = if width == 480.0 { &[Browse::Artists][..] } else { &[] };
+            let all = [Browse::Artists, Browse::Genres, Browse::Years, Browse::Playlists];
             assert!(met.starts_with(&all), "{width}: {met:?}");
             assert!(met.ends_with(past), "{width}: {met:?}");
         }

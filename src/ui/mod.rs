@@ -17,6 +17,7 @@ pub mod lyrics;
 pub mod mini;
 pub mod player_bar;
 pub mod playlist;
+pub mod playlists;
 pub mod prepare;
 pub mod raster;
 pub mod scheme_window;

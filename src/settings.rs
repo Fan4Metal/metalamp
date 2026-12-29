@@ -1005,7 +1005,7 @@ pub enum AlbumView {
 }
 
 /// What the library's left column lists: the artists, the genres by their
-/// families or the years by their decades.
+/// families, the years by their decades or the playlists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Browse {
@@ -1013,6 +1013,7 @@ pub enum Browse {
     Artists,
     Genres,
     Years,
+    Playlists,
 }
 
 impl Browse {
@@ -1022,6 +1023,7 @@ impl Browse {
             Browse::Artists => "artists",
             Browse::Genres => "genres",
             Browse::Years => "years",
+            Browse::Playlists => "playlists",
         }
     }
 }

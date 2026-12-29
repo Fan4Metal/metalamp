@@ -20,6 +20,7 @@ use crate::keymap::{Cmd, with_key};
 use crate::library::Library;
 use crate::library::outside::Loose;
 use crate::player::Player;
+use crate::player::playlists::Shelf;
 use crate::settings::UnderShows;
 use crate::ui::icons::{self, Icon};
 use crate::ui::table::{self, ROW_HEIGHT};
@@ -40,9 +41,6 @@ const SAVED_MARGIN: f32 = 4.0;
 const MENU_ROWS: f32 = 12.0;
 /// The playlists' menu's width.
 const MENU_WIDTH: f32 = 320.0;
-/// How long the saved playlists' names are kept before the folder is read
-/// again (they change when saved or deleted here, or by hand).
-const SAVED_FOR: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct PlaylistView {
@@ -79,25 +77,10 @@ pub struct PlaylistView {
     pub format: String,
     pub numbers: bool,
     pub lengths: bool,
-    /// The playlists of the section and when they were listed: the saved
-    /// ones, then those in the library's folders; each file's number of
-    /// tracks, with the time of the file it was counted in (read again only
-    /// when the file changed).
-    saved: Vec<Listed>,
-    counts: std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, usize)>,
-    saved_at: Option<std::time::Instant>,
     /// The panel under the list set to `UnderShows::Auto` shows the
     /// lyrics: the track has some (while they are looked for, what it
     /// showed stays, so a track's start does not blink).
     auto_lyrics: bool,
-}
-
-/// A playlist of the section: its name, its file, and whether it is saved
-/// here (else one of the library's folders, which is not deleted here).
-struct Listed {
-    name: String,
-    path: std::path::PathBuf,
-    own: bool,
 }
 
 /// The rows' text and what the search leaves, built again only when the
@@ -156,12 +139,6 @@ impl Rows {
 }
 
 impl PlaylistView {
-    /// The section's playlists listed again in the next frame (one saved,
-    /// deleted, taken out or put back).
-    pub fn list_playlists_again(&mut self) {
-        self.saved_at = None;
-    }
-
     /// The playlist is not shown: the keys go back to the library, and a
     /// drag under way is given up.
     pub fn hidden(&mut self) {
@@ -363,6 +340,7 @@ pub fn show(
     library: &Library,
     keys: bool,
     under: Under,
+    shelf: &mut Shelf,
     hidden: &[std::path::PathBuf],
 ) -> Vec<PlaylistAction> {
     let Under {
@@ -374,42 +352,7 @@ pub fn show(
         online,
     } = under;
     let mut actions = Vec::new();
-    if pv.saved_at.is_none_or(|at| at.elapsed() >= SAVED_FOR) {
-        let own = crate::player::playlists::list().into_iter().map(|(name, path)| {
-            Listed {
-                name,
-                path,
-                own: true,
-            }
-        });
-        let found = library
-            .playlists
-            .iter()
-            .filter(|p| !hidden.contains(p))
-            .map(|path| Listed {
-                name: path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                path: path.clone(),
-                own: false,
-            });
-        pv.saved = own.chain(found).collect();
-        pv.saved_at = Some(std::time::Instant::now());
-        let mut counts = std::mem::take(&mut pv.counts);
-        counts.retain(|path, _| pv.saved.iter().any(|l| &l.path == path));
-        for listed in &pv.saved {
-            let modified = crate::player::playlists::modified(&listed.path);
-            if counts
-                .get(&listed.path)
-                .is_none_or(|(at, _)| *at != modified)
-            {
-                let n = crate::player::playlists::tracks_in(&listed.path).map_or(0, |p| p.len());
-                counts.insert(listed.path.clone(), (modified, n));
-            }
-        }
-        pv.counts = counts;
-    }
+    shelf.refresh(library, hidden);
     if pv.revision != player.queue.revision {
         // The list changed elsewhere: indices no longer mean the same rows,
         // unless only more of the mix came after them.
@@ -483,6 +426,7 @@ pub fn show(
     playlists_menu(
         &mut bar,
         pv,
+        shelf,
         !player.queue.is_empty(),
         hidden.len(),
         &mut actions,
@@ -1221,12 +1165,36 @@ fn remove_selected(pv: &mut PlaylistView, player: &mut Player) {
     }
 }
 
+/// The field for a name and the button that saves the playlist under it
+/// (`any`: it has something to save); the name when it is to be.
+pub(super) fn save_form(ui: &mut Ui, name: &mut String, any: bool) -> Option<String> {
+    ui.label(
+        egui::RichText::new(tr!("Save the list as", "Сохранить список как"))
+            .small()
+            .color(palette::text_weak()),
+    );
+    ui.horizontal(|ui| {
+        let field = ui.add(
+            egui::TextEdit::singleline(name)
+                .char_limit(crate::player::playlists::MAX_NAME)
+                .hint_text(tr!("Name", "Название"))
+                .desired_width(200.0),
+        );
+        let enter = super::take_leaving_key(ui, &field);
+        let ok = any && !name.trim().is_empty();
+        let save = ui.add_enabled(ok, egui::Button::new(tr!("Save", "Сохранить")));
+        (save.clicked() || (enter && ok)).then(|| std::mem::take(name).trim().to_owned())
+    })
+    .inner
+}
+
 /// The playlists' button and its menu: the list saved under a name typed
 /// in, the saved playlists (a click opens one, the cross deletes it), the
 /// list saved to a file of one's choice.
 fn playlists_menu(
     ui: &mut Ui,
     pv: &mut PlaylistView,
+    shelf: &Shelf,
     any: bool,
     hidden: usize,
     actions: &mut Vec<PlaylistAction>,
@@ -1249,39 +1217,18 @@ fn playlists_menu(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(MENU_WIDTH);
-            ui.label(
-                egui::RichText::new(tr!("Save the list as", "Сохранить список как"))
-                    .small()
-                    .color(palette::text_weak()),
-            );
-            ui.horizontal(|ui| {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut pv.save_name)
-                        .char_limit(crate::player::playlists::MAX_NAME)
-                        .hint_text(tr!("Name", "Название"))
-                        .desired_width(200.0),
-                );
-                let enter = super::take_leaving_key(ui, &field);
-                let name = pv.save_name.trim().to_owned();
-                let ok = any && !name.is_empty();
-                if ui
-                    .add_enabled(ok, egui::Button::new(tr!("Save", "Сохранить")))
-                    .clicked()
-                    || (enter && ok)
-                {
-                    actions.push(PlaylistAction::SaveAs(name));
-                    pv.save_name.clear();
-                    ui.close();
-                }
-            });
-            if !pv.saved.is_empty() {
+            if let Some(name) = save_form(ui, &mut pv.save_name, any) {
+                actions.push(PlaylistAction::SaveAs(name));
+                ui.close();
+            }
+            if !shelf.listed.is_empty() {
                 ui.separator();
                 ui.label(
                     egui::RichText::new(tr!("Playlists", "Плейлисты"))
                         .small()
                         .color(palette::text_weak()),
                 );
-                if playlist_rows(ui, pv, actions) {
+                if playlist_rows(ui, shelf, actions) {
                     ui.close();
                 }
             }
@@ -1318,9 +1265,9 @@ fn playlists_menu(
 /// list and plays it (`Open`, `OpenFile`; whether one was), the cross
 /// deletes a saved one (`Delete`) or takes one of the library's out of the
 /// list (`Hide`, the file staying).
-fn playlist_rows(ui: &mut Ui, pv: &PlaylistView, actions: &mut Vec<PlaylistAction>) -> bool {
+fn playlist_rows(ui: &mut Ui, shelf: &Shelf, actions: &mut Vec<PlaylistAction>) -> bool {
     let mut opened = false;
-    let height = (pv.saved.len() as f32 * ROW_HEIGHT).min(MENU_ROWS * ROW_HEIGHT);
+    let height = (shelf.listed.len() as f32 * ROW_HEIGHT).min(MENU_ROWS * ROW_HEIGHT);
     // As wide as the menu's other rows: a popup offers all the window.
     let width = MENU_WIDTH;
     let (frame, _) =
@@ -1333,14 +1280,14 @@ fn playlist_rows(ui: &mut Ui, pv: &PlaylistView, actions: &mut Vec<PlaylistActio
     );
     // Rows of `ROW_HEIGHT` with no gap, as the height counts them.
     child.spacing_mut().item_spacing.y = 0.0;
-    let number_w = format!("{}.", pv.saved.len()).len() as f32 * 7.5 + 8.0;
+    let number_w = format!("{}.", shelf.listed.len()).len() as f32 * 7.5 + 8.0;
     egui::ScrollArea::vertical()
         .id_salt("saved_playlists_scroll")
         .auto_shrink([false, false])
         .max_height(height)
-        .show_rows(&mut child, ROW_HEIGHT, pv.saved.len(), |ui, range| {
+        .show_rows(&mut child, ROW_HEIGHT, shelf.listed.len(), |ui, range| {
             for i in range {
-                let listed = &pv.saved[i];
+                let listed = &shelf.listed[i];
                 let name = &listed.name;
                 let (r, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
@@ -1372,7 +1319,7 @@ fn playlist_rows(ui: &mut Ui, pv: &PlaylistView, actions: &mut Vec<PlaylistActio
                     palette::text_weak(),
                 );
                 // The number of its tracks, right of the name.
-                let tracks = pv.counts.get(&listed.path).map_or(0, |(_, n)| *n);
+                let tracks = shelf.entries(&listed.path).len();
                 let count = painter.layout_no_wrap(
                     tracks.to_string(),
                     FontId::proportional(font::NOTE),

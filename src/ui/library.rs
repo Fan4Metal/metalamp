@@ -14,6 +14,7 @@
 
 use crate::ui::font;
 use crate::ui::genres::{self, Pick};
+use crate::ui::playlists;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use crate::library::favorites::Favorites;
 use crate::library::filter::{Filter, ViewIcon};
 use crate::library::genres::{Family, Genres, Own};
 use crate::library::stats::Stats;
+use crate::player::playlists::Shelf;
 use crate::library::{AlbumId, ArtistId, Library, TrackId, unknown_artist};
 use crate::palette;
 use crate::settings::{AlbumView, Browse, Settings};
@@ -104,6 +106,12 @@ pub enum LibraryAction {
     Mix(crate::library::mix::Source),
     /// Play a mix of a track's genre, from the track itself (true) or not.
     MixLike(TrackId, bool),
+    /// Something done with a playlist, whole, by its file.
+    Playlist(PathBuf, crate::ui::playlists::Do),
+    /// Save the playlist under a name.
+    SavePlaylist(String),
+    /// Put back the playlists of the library's folders taken out.
+    ShowHiddenPlaylists,
     /// Show a genre, as the tags spell it, in the genres' column.
     GoToGenre(String),
     /// "Go to album" (`to_album`) or "Go to artist": `album`'s, from
@@ -158,6 +166,8 @@ pub struct View {
     /// The genres by their families, or the years by their decades, when
     /// the left column lists them.
     pub groups: Vec<genres::Group>,
+    /// The playlists, when it lists them.
+    pub playlists: Vec<playlists::Row>,
     /// The one chosen among them.
     pub pick: Option<Pick>,
     /// Each track: left by the view's filter, the search and what is
@@ -208,7 +218,10 @@ struct ViewKey {
     pick: Option<Pick>,
     /// The user's families, while the genres are listed.
     own: Own,
-    /// The artists', albums', tracks' and the groups' tables'.
+    /// `Shelf::revision`, while the playlists are listed.
+    shelf: u64,
+    /// The artists', albums', tracks' and the groups' (or playlists')
+    /// tables'.
     sorts: [Option<Sort>; 4],
 }
 
@@ -224,6 +237,10 @@ pub struct LibraryView {
     pick: Option<Pick>,
     /// The families and decades unfolded in the left column.
     pub(super) open_groups: HashSet<Pick>,
+    /// The name typed to save the playlist under, in the playlists' column.
+    pub(super) save_name: String,
+    /// The playlist has something to save (set by the app).
+    pub can_save: bool,
     /// The library's genres and what they were read from (its generation,
     /// the user's families).
     genres: Option<(u64, Own, Genres)>,
@@ -339,6 +356,8 @@ impl LibraryView {
             in_favorites: false,
             pick: None,
             open_groups: HashSet::new(),
+            save_name: String::new(),
+            can_save: false,
             genres: None,
             view: None,
             key: None,
@@ -537,6 +556,7 @@ impl LibraryView {
         settings: &Settings,
         stats: &Stats,
         favorites: &Favorites,
+        shelf: &Shelf,
     ) {
         let listed = settings.browse == Browse::Genres;
         if listed {
@@ -554,7 +574,12 @@ impl LibraryView {
         match settings.browse {
             Browse::Artists => self.pick = None,
             Browse::Genres | Browse::Years => self.artist = None,
+            Browse::Playlists => {
+                self.artist = None;
+                self.in_favorites = false;
+            }
         }
+        let lists = (settings.browse == Browse::Playlists).then_some(shelf);
         let key = ViewKey {
             library: library.generation,
             filter: settings.current_view().cloned(),
@@ -571,10 +596,11 @@ impl LibraryView {
             } else {
                 Own::default()
             },
+            shelf: lists.map_or(0, |s| s.revision),
             sorts: [
                 settings.sorts.get("artists").copied(),
                 settings.sorts.get("albums").copied(),
-                settings.sorts.get("tracks").copied(),
+                settings.sorts.get(tracks_sort(self.pick.as_ref())).copied(),
                 settings.sorts.get(settings.browse.key()).copied(),
             ],
         };
@@ -590,11 +616,12 @@ impl LibraryView {
                 && k.artist == key.artist
                 && k.pick == key.pick
                 && k.own == key.own
+                && k.shelf == key.shelf
                 && k.album == key.album
         });
         let starred: Vec<&str> = favorites.keys().collect();
         let of = self.genres.as_ref().filter(|_| listed).map(|(.., g)| g);
-        let view = build(library, stats, &starred, of, &key);
+        let view = build(library, stats, &starred, of, lists, &key);
         // A choice the search or a new scan took away is dropped (the
         // last star taken away: "All").
         if view.artist_row.is_none() {
@@ -739,12 +766,13 @@ fn unix_now() -> u64 {
 /// Builds the view: the tracks the view's filter and the search leave,
 /// the artists and albums that have any of them, each sorted; `starred`:
 /// the favourite albums' keys, newest first; `genres`: the library's, when
-/// the left column lists them.
+/// the left column lists them; `shelf`: the playlists, likewise.
 fn build(
     library: &Library,
     stats: &Stats,
     starred: &[&str],
     genres: Option<&Genres>,
+    shelf: Option<&Shelf>,
     key: &ViewKey,
 ) -> View {
     let start = Instant::now();
@@ -831,16 +859,33 @@ fn build(
         (Browse::Years, _) => crate::ui::years::decades(library, &shown, key.sorts[3]),
         _ => Vec::new(),
     };
+    let playlists = shelf.map_or_else(Vec::new, |s| {
+        let all = filter.is_none() && words.is_empty();
+        playlists::rows(library, s, &shown, all, key.sorts[3])
+    });
+    // The playlist chosen: its tracks, in its order.
+    let listed: Option<Vec<TrackId>> = match (&key.pick, shelf) {
+        (Some(Pick::Playlist(path)), Some(s)) if playlists.iter().any(|p| p.path == *path) => {
+            Some(playlists::tracks(library, s, path))
+        }
+        _ => None,
+    };
     let pick = key
         .pick
         .clone()
-        .filter(|p| !in_favorites && genres::has(&groups, p));
+        .filter(|p| listed.is_some() || (!in_favorites && genres::has(&groups, p)));
     let (shown, in_album) = match &pick {
         Some(pick) => {
+            let of_list: Option<HashSet<TrackId>> =
+                listed.as_ref().map(|l| l.iter().copied().collect());
+            let holds = |t: TrackId| match &of_list {
+                Some(l) => l.contains(&t),
+                None => pick.holds(library, genres, t),
+            };
             let shown: Vec<bool> = shown
                 .iter()
                 .enumerate()
-                .map(|(t, &s)| s && pick.holds(library, genres, t as TrackId))
+                .map(|(t, &s)| s && holds(t as TrackId))
                 .collect();
             let in_album = library
                 .albums
@@ -919,14 +964,20 @@ fn build(
         Some(row) => vec![albums[row]],
         None => albums.clone(),
     };
-    for a in from {
-        tracks.extend(
-            library.albums[a as usize]
-                .tracks
-                .iter()
-                .copied()
-                .filter(|&t| shown[t as usize]),
-        );
+    if let Some(listed) = listed {
+        // As the playlist has them, one listed twice too.
+        let of = |t: TrackId| album_row.is_none() || library.album_of[t as usize] == from[0];
+        tracks.extend(listed.into_iter().filter(|&t| shown[t as usize] && of(t)));
+    } else {
+        for a in from {
+            tracks.extend(
+                library.albums[a as usize]
+                    .tracks
+                    .iter()
+                    .copied()
+                    .filter(|&t| shown[t as usize]),
+            );
+        }
     }
     if let Some(sort) = key.sorts[2] {
         tracks.sort_by(|&x, &y| {
@@ -977,8 +1028,18 @@ fn build(
         in_favorites,
         browse: key.browse,
         groups,
+        playlists,
         pick,
         shown,
+    }
+}
+
+/// Where the sort of the tracks' table is kept: a playlist's tracks have
+/// one of their own, for they come in its order until sorted.
+fn tracks_sort(pick: Option<&Pick>) -> &'static str {
+    match pick {
+        Some(Pick::Playlist(_)) => "playlist_tracks",
+        _ => "tracks",
     }
 }
 
@@ -1009,13 +1070,17 @@ pub fn show(
     settings: &mut Settings,
     stats: &Stats,
     favorites: &Favorites,
+    shelf: &mut Shelf,
     scanning: bool,
     playing: Option<TrackId>,
     keys: bool,
 ) -> (Vec<LibraryAction>, bool) {
     let mut actions = Vec::new();
     let mut changed = false;
-    lv.refresh(library, settings, stats, favorites);
+    if settings.browse == Browse::Playlists {
+        shelf.refresh(library, &settings.hidden_playlists);
+    }
+    lv.refresh(library, settings, stats, favorites, shelf);
     lv.finish_going(settings);
     if std::mem::take(&mut lv.play_shown)
         && let Some(view) = &lv.view
@@ -1102,6 +1167,7 @@ pub fn show(
     let list = match list {
         Browse::Artists => artists_pane,
         Browse::Genres | Browse::Years => genres::pane,
+        Browse::Playlists => playlists::pane,
     };
     list(
         ui,
@@ -2635,7 +2701,8 @@ fn tracks_pane(
             44.0, 240.0, 60.0, 200.0, 50.0, 160.0, 100.0, 80.0, 70.0, 60.0, 90.0, 90.0,
         ],
     );
-    let mut sort = settings.sorts.get("tracks").copied();
+    let sort_key = tracks_sort(view.pick.as_ref());
+    let mut sort = settings.sorts.get(sort_key).copied();
     let mut arranged = arrangement(settings, "tracks");
     let rows = view.tracks.len();
     let mut ui = pane_ui(ui, rect, "tracks");
@@ -2805,7 +2872,7 @@ fn tracks_pane(
         });
     }
     if resp.sorted {
-        store_sort(settings, "tracks", sort);
+        store_sort(settings, sort_key, sort);
         *changed = true;
     }
     if resp.resized {
@@ -3145,6 +3212,7 @@ mod tests {
             browse: Browse::Artists,
             pick: None,
             own: Own::default(),
+            shelf: 0,
             sorts: [None; 4],
         }
     }
@@ -3168,7 +3236,7 @@ mod tests {
             &lib,
             &Stats::default(),
             &[],
-            None,
+            None, None,
             &key("", Some(&target.artist), target.album.as_deref()),
         );
         assert!(v.artist_row.is_some() && v.album_row.is_some());
@@ -3242,11 +3310,11 @@ mod tests {
     #[test]
     fn all_then_artist_then_album() {
         let lib = lib();
-        let v = build(&lib, &Stats::default(), &[], None, &key("", None, None));
+        let v = build(&lib, &Stats::default(), &[], None, None, &key("", None, None));
         assert_eq!(v.artists.len(), 2);
         assert_eq!(v.albums.len(), 3);
         assert_eq!(v.tracks.len(), 4);
-        let v = build(&lib, &Stats::default(), &[], None, &key("", Some("ария"), None));
+        let v = build(&lib, &Stats::default(), &[], None, None, &key("", Some("ария"), None));
         assert_eq!(v.artist_row, Some(1));
         // By year: Герой асфальта (1987) before Химера (2001).
         assert_eq!(lib.albums[v.albums[0] as usize].title, "Герой асфальта");
@@ -3256,7 +3324,7 @@ mod tests {
             &lib,
             &Stats::default(),
             &[],
-            None,
+            None, None,
             &key("", Some("ария"), Some(&album)),
         );
         assert_eq!(v.tracks.len(), 2);
@@ -3275,7 +3343,7 @@ mod tests {
         let mut k = key("", None, None);
         k.browse = Browse::Genres;
         k.pick = Some(Pick::Family(Family::Metal));
-        let v = build(&lib, &Stats::default(), &[], Some(&of), &k);
+        let v = build(&lib, &Stats::default(), &[], Some(&of), None, &k);
         assert_eq!(v.pick, k.pick);
         assert_eq!((v.albums.len(), v.tracks.len()), (2, 2));
         assert_eq!((v.groups.len(), v.all_albums), (3, 3));
@@ -3284,7 +3352,7 @@ mod tests {
         assert_eq!(v.album_tracks(&lib, *mixed.unwrap()).len(), 1);
         // One the search leaves out is given up.
         k.query = "gold".into();
-        let v = build(&lib, &Stats::default(), &[], Some(&of), &k);
+        let v = build(&lib, &Stats::default(), &[], Some(&of), None, &k);
         assert_eq!((v.pick, v.groups.len(), v.tracks.len()), (None, 1, 1));
     }
 
@@ -3294,29 +3362,58 @@ mod tests {
         let mut k = key("", None, None);
         k.browse = Browse::Years;
         k.pick = Some(Pick::Decade(1980));
-        let v = build(&lib, &Stats::default(), &[], None, &k);
+        let v = build(&lib, &Stats::default(), &[], None, None, &k);
         assert_eq!(v.pick, k.pick);
         assert_eq!((v.albums.len(), v.tracks.len()), (1, 1));
         assert_eq!((v.groups.len(), v.all_albums), (3, 3));
         // A genre left from the genres' list is given up.
         k.pick = Some(Pick::Genre("pop".into()));
-        let v = build(&lib, &Stats::default(), &[], None, &k);
+        let v = build(&lib, &Stats::default(), &[], None, None, &k);
         assert_eq!((v.pick, v.tracks.len()), (None, 4));
+    }
+
+    #[test]
+    fn a_playlists_tracks_come_in_its_order() {
+        let lib = lib();
+        let path = |t: usize| lib.tracks[t].path.to_str().unwrap();
+        // The last track, the first, the last again, and a file elsewhere.
+        let last = lib.tracks.len() - 1;
+        let mixed = [path(last), path(0), path(last), "elsewhere.mp3"];
+        let shelf = Shelf::of(&[("mixed", &mixed), ("one", &[path(1)]), ("none", &[])]);
+        let mut k = key("", None, None);
+        k.browse = Browse::Playlists;
+        k.pick = Some(Pick::Playlist("mixed.m3u8".into()));
+        let of = |k: &ViewKey| build(&lib, &Stats::default(), &[], None, Some(&shelf), k);
+        let v = of(&k);
+        assert_eq!(v.pick, k.pick);
+        assert_eq!(v.tracks, [last as TrackId, 0, last as TrackId]);
+        let told: Vec<(&str, u32, u32)> =
+            v.playlists.iter().map(|p| (p.name.as_str(), p.tracks, p.outside)).collect();
+        assert_eq!(told, [("mixed", 4, 1), ("one", 1, 0), ("none", 0, 0)]);
+        // An album of it chosen: its tracks of the playlist.
+        k.album = Some(lib.albums[lib.album_of[0] as usize].key.clone());
+        assert!(of(&k).tracks.iter().all(|&t| lib.album_of[t as usize] == lib.album_of[0]));
+        // The search leaves the playlists that have what it finds.
+        k.album = None;
+        k.query = lib.tracks[1].title.to_lowercase();
+        let v = of(&k);
+        assert!(v.playlists.iter().any(|p| p.name == "one" && p.tracks == 1));
+        assert!(v.playlists.iter().all(|p| p.name != "none"));
     }
 
     #[test]
     fn search_narrows_every_pane() {
         let lib = lib();
         // Every word somewhere in the track: the artist and the album.
-        let v = build(&lib, &Stats::default(), &[], None, &key("ария химера", None, None));
+        let v = build(&lib, &Stats::default(), &[], None, None, &key("ария химера", None, None));
         assert_eq!(v.artists.len(), 1);
         assert_eq!(v.artists[0].tracks, 2);
         assert_eq!(v.albums.len(), 1);
         assert_eq!(v.tracks.len(), 2);
-        let v = build(&lib, &Stats::default(), &[], None, &key("1987", None, None));
+        let v = build(&lib, &Stats::default(), &[], None, None, &key("1987", None, None));
         assert_eq!(v.tracks.len(), 1);
         // A choice the search leaves out is no choice.
-        let v = build(&lib, &Stats::default(), &[], None, &key("gold", Some("ария"), None));
+        let v = build(&lib, &Stats::default(), &[], None, None, &key("gold", Some("ария"), None));
         assert_eq!(v.artist_row, None);
         assert_eq!(v.tracks.len(), 1);
     }
@@ -3329,7 +3426,7 @@ mod tests {
             column: 2,
             descending: true,
         });
-        let v = build(&lib, &Stats::default(), &[], None, &k);
+        let v = build(&lib, &Stats::default(), &[], None, None, &k);
         let years: Vec<u16> = v
             .albums
             .iter()
@@ -3354,7 +3451,7 @@ mod tests {
         let starred = [gold.as_str(), "gone\u{1}gone", hero.as_str()];
         let mut k = key("", None, None);
         k.in_favorites = true;
-        let v = build(&lib, &Stats::default(), &starred, None, &k);
+        let v = build(&lib, &Stats::default(), &starred, None, None, &k);
         assert!(v.in_favorites);
         assert_eq!(v.artists_offset(), 2);
         let titles: Vec<&str> = v
@@ -3367,14 +3464,14 @@ mod tests {
         // The search narrows them; one that leaves none hides the row and
         // gives up the choice.
         k.query = "ария".into();
-        let v = build(&lib, &Stats::default(), &starred, None, &k);
+        let v = build(&lib, &Stats::default(), &starred, None, None, &k);
         assert_eq!(v.albums.len(), 1);
         k.query = "химера".into();
-        let v = build(&lib, &Stats::default(), &starred, None, &k);
+        let v = build(&lib, &Stats::default(), &starred, None, None, &k);
         assert!(!v.in_favorites && v.favorites.is_empty());
         assert_eq!((v.artists_offset(), v.albums.len()), (1, 1));
         // Nothing starred: no row.
-        let v = build(&lib, &Stats::default(), &[], None, &key("", None, None));
+        let v = build(&lib, &Stats::default(), &[], None, None, &key("", None, None));
         assert_eq!(v.artists_offset(), 1);
         // Sorted by the star: the favourites first, newest first, then the
         // rest; the other way, the reverse.
@@ -3384,7 +3481,7 @@ mod tests {
             descending: false,
         });
         let titles = |k: &ViewKey| -> Vec<String> {
-            build(&lib, &Stats::default(), &starred, None, k)
+            build(&lib, &Stats::default(), &starred, None, None, k)
                 .albums
                 .iter()
                 .map(|&a| lib.albums[a as usize].title.clone())

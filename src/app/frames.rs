@@ -192,6 +192,20 @@ fn shots() -> Vec<Shot> {
         shot("years_open")
             .with(|s| s.browse = crate::settings::Browse::Years)
             .click(12.0, 290.0, Primary),
+        shot("lists").with(|s| s.browse = crate::settings::Browse::Playlists),
+        shot("lists_wide").with(|s| {
+            s.browse = crate::settings::Browse::Playlists;
+            s.artists_width = 390.0;
+        }),
+        shot("lists_chosen")
+            .with(|s| s.browse = crate::settings::Browse::Playlists)
+            .click(80.0, 257.0, Primary),
+        shot("lists_menu")
+            .with(|s| s.browse = crate::settings::Browse::Playlists)
+            .click(80.0, 237.0, Secondary),
+        shot("lists_save")
+            .with(|s| s.browse = crate::settings::Browse::Playlists)
+            .click(80.0, 731.0, Primary),
         shot("genres_metal").open(|a, _| {
             a.library_view.go_to_genre(&mut a.settings, "Power Metal");
         }),
