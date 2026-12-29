@@ -1558,8 +1558,8 @@ pub enum Theme {
     Plum,
     /// Deep green greys (metalmpv's).
     Forest,
-    /// A fir's green at night, the title row lit berry red, the text as
-    /// snow: New Year's.
+    /// The night of the New Year's visualization: its deep blue sky, the
+    /// title row lit as snow under the moon.
     NewYear,
     /// Warm dark browns (metalmpv's).
     Espresso,
@@ -1638,8 +1638,8 @@ impl Theme {
             Theme::Plum => 0xc084fc,
             // Emerald mint on the green greys.
             Theme::Forest => 0x34d399,
-            // Holly berries on the fir's green.
-            Theme::NewYear => 0xf2495c,
+            // The great fir's star on the blue night.
+            Theme::NewYear => 0xff5274,
             // Caramel on the browns.
             Theme::Espresso => 0xd99a5b,
             // A rose pink on the rose greys.
@@ -2198,24 +2198,24 @@ impl Palette {
             },
             Theme::NewYear => Palette {
                 dark: true,
-                title_top: hex(0x741b30),
-                title_bg: hex(0x0c1d1e),
-                bar_bg: hex(0x0c1d1e),
-                panel_bg: hex(0x112627),
-                list_bg: hex(0x081516),
-                list_stripe: hex(0x0c1a1b),
-                header_bg: hex(0x163031),
-                card_bg: hex(0x1a3536),
-                line: hex(0x224243),
-                text: hex(0xe0ecee),
-                text_weak: hex(0x8fa8aa),
+                title_top: hex(0x5f62bc),
+                title_bg: hex(0x151a3a),
+                bar_bg: hex(0x151a3a),
+                panel_bg: hex(0x1a2045),
+                list_bg: hex(0x0d1028),
+                list_stripe: hex(0x111631),
+                header_bg: hex(0x222a57),
+                card_bg: hex(0x262f62),
+                line: hex(0x303b76),
+                text: hex(0xe2e9ff),
+                text_weak: hex(0x98a6d6),
                 text_bright: hex(0xffffff),
-                hover: hex(0x142b2c),
-                pressed: hex(0x244647),
-                track: hex(0x2b5051),
-                scroll_handle: hex(0x3a6263),
-                scroll_handle_hover: hex(0x4f7b7c),
-                scroll_handle_drag: hex(0x699596),
+                hover: hex(0x1d2550),
+                pressed: hex(0x36427f),
+                track: hex(0x3d4a8c),
+                scroll_handle: hex(0x5060a6),
+                scroll_handle_hover: hex(0x687abf),
+                scroll_handle_drag: hex(0x8293d4),
                 close_hover: hex(0xc42b1c),
                 error: hex(0xffa27a),
                 ..Palette::BLANK

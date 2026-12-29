@@ -6,7 +6,9 @@
 use egui::{Align2, FontId, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 
 use super::player_bar::{self, NowPlaying};
-use super::visual::Visualizer;
+use super::visual::{FETCH, Visualizer};
+use crate::audio::analysis::music::music;
+use crate::audio::vis::Heard;
 use crate::palette::{self, Look, Theme};
 use crate::player::Status;
 use crate::player::queue::Repeat;
@@ -16,7 +18,8 @@ const SIZE: Vec2 = vec2(900.0, 430.0);
 const STATUS: f32 = 24.0;
 
 /// `METALAMP_FRAMES_DIR=<folder> cargo test theme_frames -- --ignored`: a
-/// PNG for each theme, `00_black.png`…, in the list's order.
+/// PNG for each theme, `00_black.png`…, in the list's order
+/// (`METALAMP_VISUAL=<name>`: that visualization in the display).
 #[test]
 #[ignore = "writes picture files"]
 fn theme_frames() {
@@ -29,13 +32,17 @@ fn theme_frames() {
         palette::set(look);
         let mut renderer = super::raster::Renderer::new(1.0);
         let mut visual = Visualizer::new();
+        let shown = std::env::var("METALAMP_VISUAL").map_or(Visual::Off, |name| {
+            serde_json::from_str(&format!("\"{name}\"")).expect("METALAMP_VISUAL=<the settings' name>")
+        });
+        play(&mut visual, shown);
         let rect = Rect::from_min_size(Pos2::ZERO, SIZE);
         let mut last = None;
         // The style and the fonts are there from the second frame.
         for _ in 0..3 {
             last = Some(renderer.frame_ui(rect, palette::panel_bg(), |ui| {
                 palette::apply(ui.ctx());
-                piece(ui, rect, look, &mut visual);
+                piece(ui, rect, look, shown, &mut visual);
             }));
         }
         let name = format!("{i:02}_{theme:?}.png").to_lowercase();
@@ -44,7 +51,21 @@ fn theme_frames() {
     }
 }
 
-fn piece(ui: &mut egui::Ui, rect: Rect, look: Look, visual: &mut Visualizer) {
+/// A second of made-up music for the visualization `shown`, by the clock.
+fn play(visual: &mut Visualizer, shown: Visual) {
+    if shown == Visual::Off {
+        return;
+    }
+    for frame in 1..=50 {
+        let end = FETCH + 48_000 + 960 * frame;
+        let sound: Vec<f32> = (end - FETCH..end).map(music).collect();
+        let heard = Heard { rate: 48_000, end: end as u64 };
+        visual.feed(shown, Some((&sound, heard)), None, Some(vec2(350.0, 88.0)));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn piece(ui: &mut egui::Ui, rect: Rect, look: Look, shown: Visual, visual: &mut Visualizer) {
     let p = palette::current();
     let painter = ui.painter().clone();
     let text = |at: Pos2, text: &str, size: f32, colour| {
@@ -62,7 +83,7 @@ fn piece(ui: &mut egui::Ui, rect: Rect, look: Look, visual: &mut Visualizer) {
     );
     let now = NowPlaying {
         layout: BarLayout::Full,
-        visual: Visual::Off,
+        visual: shown,
         status: Status::Playing,
         title: "Into My Life",
         artist: "Fallen Sanctuary — Terranova",
