@@ -1025,14 +1025,17 @@ fn rainbow(place: f32) -> Color32 {
     rgb(to(r), to(g), to(b))
 }
 
-/// The colour at `place` (0 to 1) of a gradient through `colours`.
+/// The colour at `place` (0 to 1) of a gradient through `colours`, each
+/// held a while about its own place: two far apart on the wheel have a grey
+/// between them, which is kept narrow.
 fn across(colours: [Color32; 3], place: f32) -> Color32 {
-    let place = place.clamp(0.0, 1.0);
-    if place <= 0.5 {
-        mix(colours[0], colours[1], place * 2.0)
+    let place = place.clamp(0.0, 1.0) * 2.0;
+    let (a, b, t) = if place <= 1.0 {
+        (colours[0], colours[1], place)
     } else {
-        mix(colours[1], colours[2], place * 2.0 - 1.0)
-    }
+        (colours[1], colours[2], place - 1.0)
+    };
+    mix(a, b, smooth((t - 0.5) * 1.6 + 0.5))
 }
 
 /// The colour at `t` (0 to 1) of a gradient of `stops`.
@@ -1128,221 +1131,270 @@ fn lightened(c: Color32, bound: f32) -> Color32 {
     mix(c, Color32::WHITE, b)
 }
 
-/// Three colours that stand for a cover of `pixels`, from the darkest to
-/// the lightest, each as the cover has it (the user's model, palette
-/// pickers such as gradients.app: a dark cover with a gold title and
-/// silver mist is a dark grey, the gold and the silver). In Oklab: about
-/// 4096 pixels fall into `CLUSTERS` clusters (k-means, `kmeans`); of those
-/// covering at least `LEAST_SHARE` of the picture, the most colourful is
-/// taken first (by chroma and the square root of its share: the gold of a
-/// title over a grey picture is the cover's colour, small as it is; none
-/// with a colour to it, the largest), then the ground (the largest), then
-/// the one standing furthest from those taken, its distance weighed by the
-/// fourth root of its share, so a large patch counts a little more and a
-/// speck does not count at all (`LEAST_SHARE`). Each colour is its
-/// cluster's mean (the clusters are tight: no mud). Fewer than three apart
-/// (`LEAST_APART`): two give a third between them (round the hue wheel
-/// when both have a colour to them, not through grey), one its deeper and
-/// lighter shades. None for a picture without pixels (transparent).
+/// Three colours that stand for a cover of `pixels`: its dominant colour,
+/// then two accents, which may be small (a title, a lamp, an eye). Greys are
+/// left out while the cover has a colour: a cover's ground is mostly near
+/// black, and the display is dark already; lightened to be read there, it
+/// was the grey the user saw in place of the cover's colours.
 ///
-/// The way before this one took the hue wheel's peaks and made them vivid:
-/// the user found it gave three golds for a cover the user saw as dark
-/// grey, gold and light (and the one before it, means of RGB buckets mixed
-/// with white, grey on most covers).
+/// In Oklch, each pixel by its chroma as the display would show it
+/// (`shown_chroma`), near black ones counting less (`seen`):
+/// - the dominant colour is the hue whose neighbourhood (`HUE_NEAR`) holds
+///   the most colour: its area first, its chroma less (`Hues::dominant`);
+/// - an accent is another hue, at least `HUE_APART` from those taken, by
+///   its vividness first and its area little (`AREA_POWER`), from
+///   `LEAST_ACCENT` of the picture up;
+/// - each is the mean of the most vivid quarter of its hue (`Family`), not
+///   of all of it: the mean of a gold with its shadows is a mud.
+///
+/// An accent missing is a lighter shade of the dominant colour. A cover with
+/// hardly any colour (`LEAST_COLOUR`) has its light grey, cast and all, as
+/// the dominant one, and what colour there is as the accents. None for a
+/// picture without pixels (transparent).
+///
+/// The ways before: means of RGB buckets mixed with white (grey on most
+/// covers); the hue wheel's peaks made vivid whatever they were (three
+/// golds for a dark grey cover with a gold title); k-means clusters, the
+/// ground and the light among the three (two greys of three).
 pub fn cover_colours(pixels: &[Color32]) -> Option<[Color32; 3]> {
-    const SAMPLES: usize = 4096;
-    const LEAST_SHARE: f32 = 0.02;
-    const LEAST_APART: f32 = 0.06;
-    const SHADE_L: f32 = 0.12;
-    const COLOURFUL: f32 = 0.04;
-    const HUE_NEAR: f32 = 20.0;
-    let step = (pixels.len() / SAMPLES).max(1);
-    let lab: Vec<[f32; 3]> = pixels
+    const SAMPLES: usize = 8192;
+    // An odd step: an even one reads the same columns of every row.
+    let step = (pixels.len() / SAMPLES) | 1;
+    let points: Vec<Oklch> = pixels
         .iter()
         .step_by(step)
         .filter(|p| p.a() >= 128)
-        .map(|&p| Oklch::of(p).lab())
+        .map(|&p| Oklch::of(p))
         .collect();
-    if lab.is_empty() {
+    if points.is_empty() {
         return None;
     }
-    let clusters = kmeans(&lab);
-    let total = lab.len() as f32;
-    let candidates: Vec<([f32; 3], f32)> = clusters
-        .into_iter()
-        .map(|(centre, n)| (centre, n as f32 / total))
-        .filter(|&(_, share)| share >= LEAST_SHARE)
-        .collect();
-    // First the cover's colour: the most colourful of the clusters with a
-    // colour to them (`COLOURFUL`), by chroma and the square root of the
-    // share of its hue (the colourful clusters within `HUE_NEAR` of it, as
-    // Material Color Utilities' `Score` counts a hue's proportion: a gold
-    // split into a darker and a lighter cluster counts as one); a picture
-    // without one, its largest cluster.
-    let chroma = |c: [f32; 3]| c[1].hypot(c[2]);
-    let hue = |c: [f32; 3]| c[2].atan2(c[1]).to_degrees();
-    let hue_share = |c: [f32; 3]| {
-        candidates
-            .iter()
-            .filter(|&&(o, _)| chroma(o) >= COLOURFUL)
-            .filter(|&&(o, _)| {
-                let d = (hue(o) - hue(c)).rem_euclid(360.0);
-                d.min(360.0 - d) <= HUE_NEAR
-            })
-            .map(|&(_, share)| share)
-            .sum::<f32>()
-    };
-    let colourful = candidates
-        .iter()
-        .filter(|&&(c, _)| chroma(c) >= COLOURFUL)
-        .map(|&(c, share)| (c, share, chroma(c) * hue_share(c).sqrt()))
-        .max_by(|a, b| a.2.total_cmp(&b.2))
-        .map(|(c, share, _)| (c, share));
-    let largest = candidates.iter().max_by(|a, b| a.1.total_cmp(&b.1));
-    let mut taken: Vec<[f32; 3]> = Vec::with_capacity(3);
-    if let Some((first, _)) = colourful.or(largest.copied()) {
-        taken.push(first);
+    let hues = Hues::of(&points);
+    let mut taken: Vec<Oklch> = Vec::with_capacity(3);
+    let dominant = hues.dominant();
+    if hues.coloured < LEAST_COLOUR || dominant.is_none() {
+        taken.push(light_grey(&points));
+    } else if let Some(d) = dominant {
+        taken.push(d.colour);
     }
-    // Then the ground: the largest cluster, unless it is that colour.
-    if let Some(&(ground, _)) = largest
-        && taken.iter().all(|&t| oklab_distance(ground, t) >= LEAST_APART)
-    {
-        taken.push(ground);
-    }
-    // The rest: the furthest from those taken, a larger patch counting a
-    // little more (the fourth root of its share: by its square root, a
-    // large patch of middle grey won over the light of a dark cover).
-    while taken.len() < 3 {
-        let best = candidates
+    let grey = taken[0].c < GREY;
+    let mut accents: Vec<Oklch> = Vec::with_capacity(2);
+    while accents.len() < 2 {
+        let others: Vec<f32> = taken
             .iter()
-            .map(|&(c, share)| {
-                let apart = taken
-                    .iter()
-                    .map(|&t| lab_distance(c, t))
-                    .fold(f32::MAX, f32::min);
-                (c, apart, apart * share.sqrt().sqrt())
-            })
-            .filter(|&(_, apart, _)| apart >= LEAST_APART)
-            .max_by(|a, b| a.2.total_cmp(&b.2));
-        match best {
-            Some((c, _, _)) => taken.push(c),
+            .filter(|_| !grey)
+            .chain(&accents)
+            .map(|c| c.h)
+            .collect();
+        match hues.accent(&others) {
+            Some(a) => accents.push(a.colour),
             None => break,
         }
     }
-    let mut colours: Vec<Oklch> = taken.into_iter().map(Oklch::from_lab).collect();
-    colours.sort_by(|a, b| a.l.total_cmp(&b.l));
-    let three = match colours[..] {
-        [] => return None,
-        [a] => [
-            Oklch {
-                l: a.l - SHADE_L,
-                ..a
-            },
-            a,
-            Oklch {
-                l: a.l + SHADE_L,
-                ..a
-            },
-        ],
-        [a, b] if a.c > 0.04 && b.c > 0.04 => [a, a.towards(b, 0.5), b],
-        [a, b] => {
-            let (x, y) = (a.lab(), b.lab());
-            [a, Oklch::from_lab(std::array::from_fn(|i| (x[i] + y[i]) / 2.0)), b]
-        }
-        [a, b, c, ..] => [a, b, c],
+    let base = taken[0];
+    let lighter = |by: f32| {
+        let l = (base.l.max(SHOWN_L) + by).min(0.95);
+        // As light falls on things: a red goes to orange, a blue to cyan,
+        // rather than to pink and lilac.
+        let h = match base.h {
+            h if !(100.0..330.0).contains(&h) => h + by * 120.0,
+            h if h > 215.0 => h - by * 120.0,
+            h => h,
+        };
+        Oklch { l, c: shown_chroma(base) * (1.0 - by), h }
     };
-    Some(three.map(Oklch::rgb))
-}
-
-/// How many clusters a cover's pixels fall into (as many as palette
-/// pickers show).
-const CLUSTERS: usize = 10;
-/// How much more a difference of colour (Oklab's a and b) counts than one
-/// of lightness: chromas are small numbers (a vivid red 0.25) beside a
-/// lightness of 0 to 1.
-const HUE_WEIGHT: f32 = 2.0;
-
-/// The distance of two Oklab colours as they are.
-fn oklab_distance(x: [f32; 3], y: [f32; 3]) -> f32 {
-    (0..3).map(|i| (x[i] - y[i]).powi(2)).sum::<f32>().sqrt()
-}
-
-/// The distance of two Oklab colours, a and b weighed by `HUE_WEIGHT`
-/// (for the clusters: a gold apart from the greys about it).
-fn lab_distance(x: [f32; 3], y: [f32; 3]) -> f32 {
-    let d = |i: usize, w: f32| (x[i] - y[i]) * w;
-    (d(0, 1.0).powi(2) + d(1, HUE_WEIGHT).powi(2) + d(2, HUE_WEIGHT).powi(2)).sqrt()
-}
-
-/// `CLUSTERS` clusters of `points` (Oklab) by k-means, each its mean and
-/// how many points it holds: started as k-means++ with a fixed seed (the
-/// same cover, the same colours), at most 16 rounds.
-fn kmeans(points: &[[f32; 3]]) -> Vec<([f32; 3], usize)> {
-    let k = CLUSTERS.min(points.len());
-    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-    let mut random = move || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed >> 11) as f32 / (1u64 << 53) as f32
+    let three = match accents[..] {
+        [] => [base, lighter(0.1), lighter(0.2)],
+        [a] => [base, lighter(0.12), a],
+        // The nearer hue in the middle: a smoother way across.
+        [a, b, ..] if grey || hue_apart(a.h, base.h) <= hue_apart(b.h, base.h) => [base, a, b],
+        [a, b, ..] => [base, b, a],
     };
-    let mut centres: Vec<[f32; 3]> = vec![points[points.len() / 2]];
-    let mut nearest: Vec<f32> = points.iter().map(|&p| lab_distance(p, centres[0]).powi(2)).collect();
-    while centres.len() < k {
-        let sum: f32 = nearest.iter().sum();
-        if sum <= 0.0 {
-            break;
+    Some(three.map(|c| named(c).rgb()))
+}
+
+/// Oklab's lightness of a grey at the darkest the display shows a cover's
+/// colour (`READABLE`).
+const SHOWN_L: f32 = 0.543;
+/// Under this chroma, as shown, a colour is a grey.
+const GREY: f32 = 0.014;
+/// The bins of the hue wheel.
+const HUE_BINS: usize = 72;
+/// How far from its middle a hue's neighbourhood goes, in degrees.
+const HUE_NEAR: f32 = 18.0;
+/// How far apart two colours taken are, in degrees.
+const HUE_APART: f32 = 32.0;
+/// The least share of the picture an accent takes: under it, a JPEG's
+/// specks.
+const LEAST_ACCENT: f32 = 0.003;
+/// The least share of coloured pixels for the dominant colour to be one of
+/// them, not grey.
+const LEAST_COLOUR: f32 = 0.05;
+/// How little an accent's area counts beside its vividness.
+const AREA_POWER: f32 = 0.3;
+
+/// The chroma `p` has once light enough for the display: lightened as by
+/// more light falling on it, Oklab's three scaled alike.
+fn shown_chroma(p: Oklch) -> f32 {
+    p.c * (SHOWN_L / p.l.max(0.05)).max(1.0)
+}
+
+/// `c` with a pale colour made plainer: a large pale sky is called blue, a
+/// small patch of its very colour looks grey. Greys and vivid colours stay.
+fn named(c: Oklch) -> Oklch {
+    const PLAIN: f32 = 0.11;
+    if c.c < GREY || c.c >= PLAIN {
+        return c;
+    }
+    let t = ((c.c - GREY) / 0.012).min(1.0);
+    let plain = PLAIN * (c.c / PLAIN).sqrt();
+    Oklch { c: c.c + (plain - c.c) * t, ..c }
+}
+
+/// How much a pixel counts as coloured, by its chroma as shown. The darker
+/// it is, the more chroma it takes: a pale sky is seen as blue, a dark grey
+/// with as much of it is not (counted whole, the large ground of a gold
+/// title took the first place, a grey again).
+fn tinted(p: Oklch) -> f32 {
+    let dark = (1.0 - p.l / SHOWN_L).max(0.0);
+    smooth((shown_chroma(p) - GREY - 0.026 * dark) / (0.012 + 0.05 * dark))
+}
+
+/// 0 to 1 with soft ends, held out of them.
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How much of a pixel's colour is seen: none of a near black one's (what
+/// a JPEG makes of it is noise), all from a dark one up.
+fn seen(p: Oklch) -> f32 {
+    smooth((p.l - 0.12) / 0.23)
+}
+
+/// A hue of a cover: its colour (the mean of its most vivid quarter) and
+/// its share of the picture.
+struct Family {
+    colour: Oklch,
+    share: f32,
+    vivid: f32,
+}
+
+/// A cover's coloured pixels by hue.
+struct Hues {
+    /// Each bin's pixels: the colour, its chroma as shown, how much it is
+    /// seen.
+    bins: Vec<Vec<(Oklch, f32, f32)>>,
+    /// All the pixels, the grey ones too.
+    total: f32,
+    /// The share of the coloured ones.
+    coloured: f32,
+}
+
+impl Hues {
+    fn of(points: &[Oklch]) -> Hues {
+        let mut bins = vec![Vec::new(); HUE_BINS];
+        let mut coloured = 0.0;
+        for &p in points {
+            let chroma = shown_chroma(p);
+            let seen = seen(p) * tinted(p);
+            if seen <= 0.0 {
+                continue;
+            }
+            let bin = (p.h / 360.0 * HUE_BINS as f32) as usize % HUE_BINS;
+            bins[bin].push((p, chroma, seen));
+            coloured += seen;
         }
-        let mut pick = random() * sum;
-        let mut chosen = points.len() - 1;
-        for (i, &d) in nearest.iter().enumerate() {
-            pick -= d;
-            if pick <= 0.0 {
-                chosen = i;
+        let total = points.len() as f32;
+        Hues { bins, total, coloured: coloured / total }
+    }
+
+    /// The middle of a bin, in degrees.
+    fn middle(bin: usize) -> f32 {
+        (bin as f32 + 0.5) * 360.0 / HUE_BINS as f32
+    }
+
+    /// The pixels about `hue`, none nearer to one of `others` than half
+    /// the least way between two.
+    fn about(&self, hue: f32, others: &[f32]) -> impl Iterator<Item = &(Oklch, f32, f32)> {
+        self.bins
+            .iter()
+            .enumerate()
+            .filter(move |&(i, _)| {
+                let h = Self::middle(i);
+                hue_apart(h, hue) <= HUE_NEAR
+                    && others.iter().all(|&o| hue_apart(h, o) >= HUE_APART * 0.7)
+            })
+            .flat_map(|(_, b)| b)
+    }
+
+    fn family(&self, hue: f32, others: &[f32]) -> Option<Family> {
+        let mut all: Vec<&(Oklch, f32, f32)> = self.about(hue, others).collect();
+        if all.is_empty() {
+            return None;
+        }
+        let area: f32 = all.iter().map(|p| p.2).sum();
+        all.sort_by(|a, b| (b.1 * b.2).total_cmp(&(a.1 * a.2)));
+        let (mut sum, mut weight, mut vivid) = ([0.0f32; 3], 0.0f32, 0.0f32);
+        for (p, chroma, seen) in all {
+            for (s, v) in sum.iter_mut().zip(p.lab()) {
+                *s += v * seen;
+            }
+            vivid += chroma * seen;
+            weight += seen;
+            if weight >= area * 0.25 {
                 break;
             }
         }
-        let centre = points[chosen];
-        centres.push(centre);
-        for (d, &p) in nearest.iter_mut().zip(points) {
-            *d = d.min(lab_distance(p, centre).powi(2));
+        Some(Family {
+            colour: Oklch::from_lab(sum.map(|s| s / weight)),
+            share: area / self.total,
+            vivid: vivid / weight,
+        })
+    }
+
+    /// The hue taking the most of the picture, its area weighed by the square
+    /// root of its chroma: by the chroma itself, an olive dragon won over
+    /// the pale blue sky all round it.
+    fn dominant(&self) -> Option<Family> {
+        let mass = |hue: f32| self.about(hue, &[]).map(|p| p.1.sqrt() * p.2).sum::<f32>();
+        let (hue, most) = (0..HUE_BINS)
+            .map(|i| (Self::middle(i), mass(Self::middle(i))))
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        if most <= 0.0 { None } else { self.family(hue, &[]) }
+    }
+
+    /// The most vivid hue apart from `others`.
+    fn accent(&self, others: &[f32]) -> Option<Family> {
+        const LEAST_VIVID: f32 = 0.06;
+        let score = |f: &Family| {
+            let apart = others.iter().map(|&o| hue_apart(f.colour.h, o)).fold(90.0, f32::min);
+            f.vivid * f.share.powf(AREA_POWER) * (0.5 + apart / 180.0)
+        };
+        (0..HUE_BINS)
+            .filter_map(|i| self.family(Self::middle(i), others))
+            .filter(|f| f.share >= LEAST_ACCENT && f.vivid >= LEAST_VIVID)
+            .filter(|f| others.iter().all(|&o| hue_apart(f.colour.h, o) >= HUE_APART))
+            .max_by(|a, b| score(a).total_cmp(&score(b)))
+    }
+}
+
+/// The light grey of a cover without colour: the mean of its lightest
+/// fifth, with the cast it has.
+fn light_grey(points: &[Oklch]) -> Oklch {
+    let mut by_light = points.to_vec();
+    by_light.sort_by(|a, b| b.l.total_cmp(&a.l));
+    let lightest = &by_light[..by_light.len().div_ceil(5)];
+    let mut sum = [0.0f32; 3];
+    for p in lightest {
+        for (s, v) in sum.iter_mut().zip(p.lab()) {
+            *s += v;
         }
     }
-    let mut owner = vec![0usize; points.len()];
-    let mut counts = vec![0usize; centres.len()];
-    for round in 0..16 {
-        let mut moved = false;
-        for (o, &p) in owner.iter_mut().zip(points) {
-            let best = (0..centres.len())
-                .min_by(|&a, &b| lab_distance(p, centres[a]).total_cmp(&lab_distance(p, centres[b])))
-                .unwrap_or(0);
-            if *o != best || round == 0 {
-                moved |= *o != best;
-                *o = best;
-            }
-        }
-        let mut sums = vec![[0.0f32; 3]; centres.len()];
-        counts = vec![0; centres.len()];
-        for (&o, p) in owner.iter().zip(points) {
-            for i in 0..3 {
-                sums[o][i] += p[i];
-            }
-            counts[o] += 1;
-        }
-        for ((centre, sum), &n) in centres.iter_mut().zip(&sums).zip(&counts) {
-            if n > 0 {
-                *centre = sum.map(|s| s / n as f32);
-            }
-        }
-        if !moved && round > 0 {
-            break;
-        }
-    }
-    centres.into_iter().zip(counts).filter(|&(_, n)| n > 0).collect()
+    Oklch::from_lab(sum.map(|s| s / lightest.len() as f32))
 }
 
 /// How far apart two hues are round the wheel, 0 to 180 degrees.
-#[cfg(test)]
 fn hue_apart(a: f32, b: f32) -> f32 {
     let d = (a - b).rem_euclid(360.0);
     d.min(360.0 - d)
@@ -1439,25 +1491,13 @@ impl Oklch {
         let [r, g, b] = c.linear();
         rgb(gamma(r), gamma(g), gamma(b))
     }
-
-    /// `t` of the way to `other`, round the shorter way of the wheel.
-    fn towards(self, other: Oklch, t: f32) -> Oklch {
-        let mut d = (other.h - self.h).rem_euclid(360.0);
-        if d > 180.0 {
-            d -= 360.0;
-        }
-        Oklch {
-            l: self.l + (other.l - self.l) * t,
-            c: self.c + (other.c - self.c) * t,
-            h: (self.h + d * t).rem_euclid(360.0),
-        }
-    }
 }
 
 /// `c` brought to a luminance that reads on the display's dark ground, its
-/// lightness alone changed in Oklab (the hue and the chroma kept as far as
-/// the gamut allows): mixed with white, a dark cover colour had come out a
-/// pastel grey.
+/// hue kept. A dark one is lightened as by more light falling on it, its
+/// chroma growing with its lightness (Oklab's three scaled alike): with the
+/// chroma kept as it was, a dark brown came out a grey, and mixed with
+/// white, a pastel one. A light one is darkened with its chroma kept.
 fn vivid_readable(c: Color32) -> Color32 {
     let (lo, hi) = READABLE;
     let lum = luminance(c);
@@ -1466,20 +1506,21 @@ fn vivid_readable(c: Color32) -> Color32 {
     }
     let bound = if lum < lo { lo } else { hi };
     let base = Oklch::of(c);
+    let at = |l: f32| Oklch {
+        l,
+        c: if lum < lo { base.c * l / base.l.max(0.05) } else { base.c },
+        ..base
+    };
     let (mut a, mut b) = (0.0f32, 1.0f32);
     for _ in 0..16 {
         let l = (a + b) / 2.0;
-        if luminance(Oklch { l, ..base }.rgb()) < bound {
+        if luminance(at(l).rgb()) < bound {
             a = l;
         } else {
             b = l;
         }
     }
-    Oklch {
-        l: if lum < lo { b } else { a },
-        ..base
-    }
-    .rgb()
+    at(if lum < lo { b } else { a }).rgb()
 }
 
 /// How far apart two colours look: RGB weighed by the red's mean
@@ -2938,8 +2979,8 @@ mod tests {
         let (columns, rows) = (4u32, (files.len() as u32).div_ceil(4));
         let (w, h) = (columns * cell, rows * (SIDE + GAP));
         let mut sheet = image::RgbImage::from_pixel(w, h, image::Rgb([0x16, 0x17, 0x1a]));
-        let mut fill = |x0: u32, y0: u32, ww: u32, c: Color32| {
-            for y in y0..y0 + SIDE {
+        let mut fill = |x0: u32, y0: u32, ww: u32, hh: u32, c: Color32| {
+            for y in y0..y0 + hh {
                 for x in x0..x0 + ww {
                     sheet.put_pixel(x, y, image::Rgb([c.r(), c.g(), c.b()]));
                 }
@@ -2957,8 +2998,14 @@ mod tests {
             covers.push((x, y, small));
             let found = cover_colours(&pixels);
             let shown = found.map(|c| c.map(vivid_readable));
-            for (k, c) in shown.unwrap_or([hex(0x333333); 3]).into_iter().enumerate() {
-                fill(x + SIDE + GAP + k as u32 * SWATCH, y, SWATCH, c);
+            let shown = shown.unwrap_or([hex(0x333333); 3]);
+            for (k, c) in shown.into_iter().enumerate() {
+                fill(x + SIDE + GAP + k as u32 * SWATCH, y, SWATCH, SIDE / 2, c);
+            }
+            // Under them, as they go across the display.
+            for i in 0..3 * SWATCH {
+                let c = across(shown, i as f32 / (3 * SWATCH - 1) as f32);
+                fill(x + SIDE + GAP + i, y + SIDE / 2, 1, SIDE / 2, c);
             }
         }
         for (x, y, small) in covers {
@@ -2968,59 +3015,78 @@ mod tests {
         }
         sheet.save(&out).unwrap();
     }
-    /// A cover's colours, from the darkest to the lightest, as the cover
-    /// has them: its colour, small as it is, with its ground and the one
-    /// standing apart from both (a dark grey picture with a gold title and
-    /// light mist: the dark grey, the gold, the light); one colour its
-    /// shades; two a third between them round the wheel; a grey cover
-    /// greys; a transparent one none.
+    /// A cover's colours: the dominant one, then two accents however small,
+    /// and no grey while there is a colour; one colour with its lighter
+    /// shades; a grey cover greys; a transparent one none.
     #[test]
     fn colours_of_a_cover() {
-        let lightest_last = |c: [Color32; 3]| {
-            let l = c.map(|c| Oklch::of(c).l);
-            assert!(l[0] <= l[1] + 1e-3 && l[1] <= l[2] + 1e-3, "{c:?}");
+        let picture = |parts: &[(u32, usize)]| -> Vec<Color32> {
+            parts.iter().flat_map(|&(c, n)| vec![hex(c); n * 10]).collect()
         };
-        let mut dark_gold_light = vec![hex(0x212229); 60 * 100];
-        dark_gold_light.extend(vec![hex(0x0f1015); 10 * 100]);
-        dark_gold_light.extend(vec![hex(0x6d7282); 9 * 100]);
-        dark_gold_light.extend(vec![hex(0xc5c6cf); 16 * 100]);
-        dark_gold_light.extend(vec![hex(0xa3875b); 5 * 100]);
-        let found = cover_colours(&dark_gold_light).unwrap();
-        lightest_last(found);
-        let near = |a: Color32, b: u32| distance(a, hex(b)) < 30.0;
-        assert!(near(found[0], 0x212229), "{found:?}");
-        assert!(near(found[1], 0xa3875b), "the gold: {found:?}");
-        assert!(near(found[2], 0xc5c6cf), "{found:?}");
-        // Two colours on a dark ground: the ground and both.
-        let mut pixels = vec![hex(0x202020); 60 * 100];
-        pixels.extend(vec![hex(0xd02020); 25 * 100]);
-        pixels.extend(vec![hex(0x2050e0); 15 * 100]);
-        let found = cover_colours(&pixels).unwrap();
-        lightest_last(found);
-        assert!(near(found[0], 0x202020), "{found:?}");
-        assert!(found.iter().any(|&c| near(c, 0xd02020)), "{found:?}");
-        assert!(found.iter().any(|&c| near(c, 0x2050e0)), "{found:?}");
-        // One colour: its deeper and lighter shades about it, as it is.
-        let one = cover_colours(&vec![hex(0x8a6a4a); 1000]).unwrap();
-        lightest_last(one);
-        assert!(near(one[1], 0x8a6a4a), "{one:?}");
-        // Two: between them round the wheel, not grey.
-        let mut two = vec![hex(0xd02020); 500];
-        two.extend(vec![hex(0x2050e0); 500]);
-        let [_, m, _] = cover_colours(&two).unwrap();
-        assert!(Oklch::of(m).c > 0.1, "{m:?}");
-        assert!(m.r() > m.g() && m.b() > m.g(), "a purple between: {m:?}");
-        // Greys stay greys; black and white a grey between them.
-        let grey = cover_colours(&vec![hex(0x808080); 1000]).unwrap();
-        assert!(grey.iter().all(|&c| Oklch::of(c).c < 0.01), "{grey:?}");
-        let mut white_and_black = vec![hex(0xf8f8f8); 500];
-        white_and_black.extend(vec![hex(0x080808); 500]);
-        let found = cover_colours(&white_and_black).unwrap();
-        assert!(near(found[0], 0x080808) && near(found[2], 0xf8f8f8), "{found:?}");
+        let hue_near = |a: Color32, b: u32| {
+            let (a, b) = (Oklch::of(a), Oklch::of(hex(b)));
+            a.c > 0.05 && hue_apart(a.h, b.h) < 15.0
+        };
+        let has = |found: [Color32; 3], c: u32| found.iter().any(|&f| hue_near(f, c));
+        // The user's own case: a pale blue sky, an olive dragon in it more
+        // vivid than the sky, a small red title (the colours of that cover).
+        // Blue first, then the two.
+        let dragon = picture(&[
+            (0xa2a7be, 160),
+            (0x9192a5, 130),
+            (0xaeb2c3, 120),
+            (0xc2c5c8, 50),
+            (0x0e130a, 130),
+            (0x2e2d1d, 100),
+            (0x504b34, 90),
+            (0x666356, 50),
+            (0x7d7430, 95),
+            (0x886f5a, 60),
+            (0xc83020, 15),
+        ]);
+        let found = cover_colours(&dragon).unwrap();
+        assert!(hue_near(found[0], 0xa2a7be), "{found:?}");
+        assert!(has(found, 0x7d7430) && has(found, 0xc83020), "{found:?}");
+        // A dark grey picture with a gold title and light mist: the gold and
+        // its shades, no grey.
+        let gold = picture(&[(0x212229, 600), (0x0f1015, 100), (0xc5c6cf, 200), (0xa3875b, 100)]);
+        let found = cover_colours(&gold).unwrap();
+        assert!(hue_near(found[0], 0xa3875b), "{found:?}");
+        assert!(found.iter().all(|&c| Oklch::of(c).c > 0.05), "{found:?}");
+        // Two colours on a dark ground: both, the larger one first.
+        let two = picture(&[(0x202020, 600), (0xd02020, 250), (0x2050e0, 150)]);
+        let found = cover_colours(&two).unwrap();
+        assert!(hue_near(found[0], 0xd02020) && has(found, 0x2050e0), "{found:?}");
+        // One colour: itself, then lighter.
+        let one = cover_colours(&picture(&[(0x8a4a2a, 100)])).unwrap();
+        assert!(distance(one[0], hex(0x8a4a2a)) < 30.0, "{one:?}");
+        let l = one.map(|c| Oklch::of(c).l);
+        assert!(l[0] < l[1] && l[1] < l[2], "{one:?}");
+        // Specks under `LEAST_ACCENT` are no accent.
+        let specks = picture(&[(0x2050e0, 999), (0xd02020, 1)]);
+        assert!(!has(cover_colours(&specks).unwrap(), 0xd02020));
+        // Greys stay greys; a small colour on them is the accent.
+        for grey in [&[(0x808080, 100)][..], &[(0xf8f8f8, 50), (0x080808, 50)]] {
+            let found = cover_colours(&picture(grey)).unwrap();
+            assert!(found.iter().all(|&c| Oklch::of(c).c < 0.01), "{found:?}");
+        }
+        let lamp = cover_colours(&picture(&[(0x808080, 980), (0xd02020, 20)])).unwrap();
+        assert!(Oklch::of(lamp[0]).c < 0.01 && has(lamp, 0xd02020), "{lamp:?}");
         // The same picture, the same colours.
-        assert_eq!(cover_colours(&pixels), cover_colours(&pixels));
+        assert_eq!(cover_colours(&dragon), cover_colours(&dragon));
         assert_eq!(cover_colours(&vec![Color32::TRANSPARENT; 100]), None);
         assert_eq!(cover_colours(&[]), None);
+    }
+
+    /// A dark colour lightened for the display keeps its saturation: a dark
+    /// brown is a brown there, not a grey.
+    #[test]
+    fn a_dark_cover_colour_stays_a_colour() {
+        let brown = hex(0x2e1c10);
+        let shown = Oklch::of(vivid_readable(brown));
+        let was = Oklch::of(brown);
+        assert!(shown.c > was.c * 1.5, "{was:?} {shown:?}");
+        assert!(hue_apart(shown.h, was.h) < 5.0, "{was:?} {shown:?}");
     }
 
     /// Oklch there and back gives the colour; one out of the gamut is
