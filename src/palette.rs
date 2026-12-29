@@ -1603,6 +1603,14 @@ pub enum Theme {
     /// the snow, the title row lit by the garlands.
     #[serde(alias = "newyear")]
     Winter,
+    /// A spring sky: blue, the title row lit pink by blossom.
+    Spring,
+    /// A summer meadow: green, the title row the sky's blue.
+    Summer,
+    /// Autumn leaves: orange all through.
+    Autumn,
+    /// A cherry in blossom: pink, with the green of young leaves.
+    Sakura,
     /// Warm dark browns (metalmpv's).
     Espresso,
     /// Dark greys with a touch of rose.
@@ -1627,7 +1635,7 @@ pub enum Theme {
 impl Theme {
     /// From the darkest to the lightest, as the list shows them (a test
     /// holds the order).
-    pub const ALL: [Theme; 14] = [
+    pub const ALL: [Theme; 18] = [
         Theme::Black,
         Theme::Midnight,
         Theme::Dusk,
@@ -1636,8 +1644,12 @@ impl Theme {
         Theme::Espresso,
         Theme::Rose,
         Theme::Winter,
+        Theme::Sakura,
+        Theme::Autumn,
         Theme::Dark,
+        Theme::Spring,
         Theme::Steel,
+        Theme::Summer,
         Theme::Dimmed,
         Theme::Sepia,
         Theme::Lavender,
@@ -1651,6 +1663,10 @@ impl Theme {
             Theme::Plum => tr!("Plum", "Сливовая"),
             Theme::Forest => tr!("Forest green", "Тёмно-зелёная"),
             Theme::Winter => tr!("Winter", "Зимняя"),
+            Theme::Spring => tr!("Spring", "Весенняя"),
+            Theme::Summer => tr!("Summer", "Летняя"),
+            Theme::Autumn => tr!("Autumn", "Осенняя"),
+            Theme::Sakura => tr!("Sakura", "Сакура"),
             Theme::Espresso => tr!("Espresso", "Кофейная"),
             Theme::Rose => tr!("Rose", "Розовая"),
             Theme::Dark => tr!("Dark", "Тёмная"),
@@ -1682,6 +1698,14 @@ impl Theme {
             Theme::Forest => 0x34d399,
             // A garland's pink lamps on the violet night.
             Theme::Winter => 0xff70bc,
+            // Blossom on the blue sky.
+            Theme::Spring => 0xff9ccb,
+            // Young grass on the green.
+            Theme::Summer => 0x9be05c,
+            // Orange leaves on the orange browns.
+            Theme::Autumn => 0xff8a2b,
+            // Young leaves on the pink.
+            Theme::Sakura => 0x8fdc8a,
             // Caramel on the browns.
             Theme::Espresso => 0xd99a5b,
             // A rose pink on the rose greys.
@@ -2260,6 +2284,102 @@ impl Palette {
                 scroll_handle_drag: hex(0x968cd8),
                 close_hover: hex(0xc42b1c),
                 error: hex(0xffa27a),
+                ..Palette::BLANK
+            },
+            Theme::Spring => Palette {
+                dark: true,
+                title_top: hex(0xb8608e),
+                title_bg: hex(0x042232),
+                bar_bg: hex(0x042232),
+                panel_bg: hex(0x072a3c),
+                list_bg: hex(0x031722),
+                list_stripe: hex(0x041d2a),
+                header_bg: hex(0x09364c),
+                card_bg: hex(0x0b3c54),
+                line: hex(0x144a65),
+                text: hex(0xddedf7),
+                text_weak: hex(0x8baec4),
+                text_bright: hex(0xffffff),
+                hover: hex(0x082f42),
+                pressed: hex(0x17506d),
+                track: hex(0x1d5a79),
+                scroll_handle: hex(0x316f91),
+                scroll_handle_hover: hex(0x4d87a7),
+                scroll_handle_drag: hex(0x6d9fbd),
+                close_hover: hex(0xc42b1c),
+                error: hex(0xffb27a),
+                ..Palette::BLANK
+            },
+            Theme::Summer => Palette {
+                dark: true,
+                title_top: hex(0x2a7fa6),
+                title_bg: hex(0x122510),
+                bar_bg: hex(0x122510),
+                panel_bg: hex(0x172d15),
+                list_bg: hex(0x0b1909),
+                list_stripe: hex(0x0f1f0d),
+                header_bg: hex(0x1e391c),
+                card_bg: hex(0x22401f),
+                line: hex(0x2d4e29),
+                text: hex(0xe3eee1),
+                text_weak: hex(0x97b194),
+                text_bright: hex(0xffffff),
+                hover: hex(0x1a3218),
+                pressed: hex(0x31552e),
+                track: hex(0x385e34),
+                scroll_handle: hex(0x4c7447),
+                scroll_handle_hover: hex(0x648b5f),
+                scroll_handle_drag: hex(0x80a37c),
+                close_hover: hex(0xc42b1c),
+                error: hex(0xffb27a),
+                ..Palette::BLANK
+            },
+            Theme::Autumn => Palette {
+                dark: true,
+                title_top: hex(0xb8541a),
+                title_bg: hex(0x31180b),
+                bar_bg: hex(0x31180b),
+                panel_bg: hex(0x3a1e0f),
+                list_bg: hex(0x210f06),
+                list_stripe: hex(0x291409),
+                header_bg: hex(0x4a2714),
+                card_bg: hex(0x522c17),
+                line: hex(0x633820),
+                text: hex(0xf7e6de),
+                text_weak: hex(0xc4a08e),
+                text_bright: hex(0xffffff),
+                hover: hex(0x412211),
+                pressed: hex(0x6b3d24),
+                track: hex(0x77452a),
+                scroll_handle: hex(0x8f593c),
+                scroll_handle_hover: hex(0xa67155),
+                scroll_handle_drag: hex(0xbc8b73),
+                close_hover: hex(0xc42b1c),
+                error: hex(0xff9fb4),
+                ..Palette::BLANK
+            },
+            Theme::Sakura => Palette {
+                dark: true,
+                title_top: hex(0xb04f80),
+                title_bg: hex(0x2e1720),
+                bar_bg: hex(0x2e1720),
+                panel_bg: hex(0x371d27),
+                list_bg: hex(0x1f0f15),
+                list_stripe: hex(0x26131b),
+                header_bg: hex(0x462633),
+                card_bg: hex(0x4d2b39),
+                line: hex(0x5e3746),
+                text: hex(0xf5e6eb),
+                text_weak: hex(0xbf9eaa),
+                text_bright: hex(0xffffff),
+                hover: hex(0x3d212c),
+                pressed: hex(0x653c4c),
+                track: hex(0x704355),
+                scroll_handle: hex(0x88576a),
+                scroll_handle_hover: hex(0x9f6f81),
+                scroll_handle_drag: hex(0xb68a9a),
+                close_hover: hex(0xc42b1c),
+                error: hex(0xffb27a),
                 ..Palette::BLANK
             },
             Theme::Espresso => Palette {
