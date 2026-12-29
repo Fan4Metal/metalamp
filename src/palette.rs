@@ -652,6 +652,15 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xdcffe9, 0xd9fffa, 0xe8e0ff, 0xffdcf0],
             by_level: false,
         },
+        // A garland's lamps: berry red, pink, violet, blue, ice, mint.
+        Visual::NewYear => Scheme {
+            rows: &[
+                (0.0, &[0x5a0a1a, 0x560c3a, 0x2c145e, 0x0e2262, 0x083c58, 0x0a4a3a]),
+                (1.0, &[0xff3348, 0xff5cb8, 0x9d6bff, 0x4a8cff, 0x52e0ff, 0x4dffb0]),
+            ],
+            peak: &[0xfff0e2, 0xffe2f2, 0xece2ff, 0xdfeaff, 0xe2faff, 0xe2fff2],
+            by_level: false,
+        },
         // Silk: rose in the middle (the bass), violet, blue at the sides.
         Visual::Cloth => Scheme {
             rows: &[

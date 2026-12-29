@@ -28,6 +28,7 @@ pub mod hyperspace;
 pub mod lightning;
 pub mod logo;
 pub mod marble;
+pub mod new_year;
 pub mod piano;
 pub mod quicksilver;
 pub mod relief;
