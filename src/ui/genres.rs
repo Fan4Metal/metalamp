@@ -27,6 +27,8 @@ use crate::ui::table::{self, Column, Sort, Table, Twig};
 pub const SWITCH_ICONS: f32 = 52.0;
 /// Between the switch's names, or its icons.
 const SWITCH_GAP: f32 = 16.0;
+/// Between an icon of the switch and its name.
+const SWITCH_ICON_GAP: f32 = 6.0;
 /// The mix's button under the genres.
 const MIX_ROW: f32 = 38.0;
 
@@ -306,25 +308,36 @@ fn mix_button(ui: &mut Ui, button: Rect, source: &Source) -> bool {
 }
 
 /// The switch over the column, at the search's level: what it lists,
-/// artists or genres. Words from where the list's text begins, a line in
-/// the accent under the chosen one, as the tabs of the album's preparing;
-/// by icons where there is no room for the names. Whether it was changed.
+/// artists or genres. Icons with words from where the list's text begins,
+/// the chosen one's icon and a line under it in the accent, as the tabs of
+/// the album's preparing; the words alone in a column too narrow for both,
+/// the icons alone where the search has no room. Whether it was changed.
 pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
     let painter = ui.painter().clone();
     let by_icons = rect.width() <= SWITCH_ICONS;
-    let mut changed = false;
-    let mut x = rect.left();
-    for (which, icon, label) in [
+    // The colour is known once the pointer is: laid out without it.
+    let items = [
         (Browse::Artists, Icon::Mic, tr!("Artists", "Исполнители")),
         (Browse::Genres, Icon::Note, tr!("Genres", "Жанры")),
-    ] {
-        // The colour is known once the pointer is: laid out without it.
-        let name = (!by_icons).then(|| {
-            let font = FontId::proportional(font::LIST);
-            let room = rect.right() - x;
-            crate::ui::elided(&painter, label.to_owned(), font, Color32::PLACEHOLDER, room)
-        });
-        let width = name.as_ref().map_or(icons::SIZE, |n| n.size().x);
+    ]
+    .map(|(which, icon, label)| {
+        let font = FontId::proportional(font::LIST);
+        let name = painter.layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+        (which, icon, label, name)
+    });
+    let beside = icons::SIZE + SWITCH_ICON_GAP;
+    let words: f32 = items.iter().map(|(.., name)| name.size().x).sum();
+    let with_icons = by_icons || words + 2.0 * beside + SWITCH_GAP <= rect.width();
+    let mut changed = false;
+    let mut x = rect.left();
+    for (which, icon, label, name) in items {
+        let width = if by_icons {
+            icons::SIZE
+        } else if with_icons {
+            beside + name.size().x
+        } else {
+            name.size().x
+        };
         let mark = Rect::from_x_y_ranges(x..=x + width, rect.y_range());
         x = mark.right() + SWITCH_GAP;
         // Half the gap on either side is the word's too, not the window's edge.
@@ -342,14 +355,14 @@ pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
         } else {
             palette::text_weak()
         };
-        match name {
-            Some(name) => {
-                let at = pos2(mark.left(), mark.center().y - name.size().y / 2.0);
-                painter.galley(at, name, colour);
-            }
-            None => {
-                icons::paint(&painter, icon, mark.center(), icons::SIZE, colour, palette::panel_bg());
-            }
+        if with_icons {
+            let at = pos2(mark.left() + icons::SIZE / 2.0, mark.center().y);
+            let colour = if on { palette::accent() } else { colour };
+            icons::paint(&painter, icon, at, icons::SIZE, colour, palette::panel_bg());
+        }
+        if !by_icons {
+            let at = pos2(mark.right() - name.size().x, mark.center().y - name.size().y / 2.0);
+            painter.galley(at, name, colour);
         }
         if on {
             painter.hline(
