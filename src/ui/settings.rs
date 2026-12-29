@@ -1282,8 +1282,8 @@ fn look_page(ui: &mut Ui, settings: &mut Settings) {
             ui,
             tr!("Theme", "Тема"),
             Some(tr!(
-                "The grounds and the text, from the darkest to the lightest.",
-                "Фон и текст, от самой тёмной до самой светлой."
+                "The grounds and the text, from the darkest to the lightest, the seasons apart.",
+                "Фон и текст, от самой тёмной до самой светлой, времена года отдельно."
             )),
             CONTROL,
             |ui| {
@@ -1291,7 +1291,13 @@ fn look_page(ui: &mut Ui, settings: &mut Settings) {
                     .selected_text(settings.theme.label())
                     .width(CONTROL - 10.0)
                     .show_level(ui, |ui| {
+                        // The seasons, a group of their own, between lines.
+                        let mut season = false;
                         for t in Theme::ALL {
+                            if Theme::SEASONS.contains(&t) != season {
+                                season = !season;
+                                ui.separator();
+                            }
                             ui.selectable_value(&mut settings.theme, t, t.label());
                         }
                     });

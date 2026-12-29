@@ -1633,8 +1633,9 @@ pub enum Theme {
 }
 
 impl Theme {
-    /// From the darkest to the lightest, as the list shows them (a test
-    /// holds the order).
+    /// As the list shows them: from the darkest to the lightest (a test
+    /// holds the order), but the seasons (`SEASONS`) in a group of their
+    /// own between the dark ones and the light.
     pub const ALL: [Theme; 18] = [
         Theme::Black,
         Theme::Midnight,
@@ -1643,18 +1644,21 @@ impl Theme {
         Theme::Forest,
         Theme::Espresso,
         Theme::Rose,
-        Theme::Winter,
         Theme::Sakura,
-        Theme::Autumn,
         Theme::Dark,
-        Theme::Spring,
         Theme::Steel,
-        Theme::Summer,
         Theme::Dimmed,
+        Theme::Winter,
+        Theme::Spring,
+        Theme::Summer,
+        Theme::Autumn,
         Theme::Sepia,
         Theme::Lavender,
         Theme::Light,
     ];
+
+    /// The seasons, as the year goes.
+    pub const SEASONS: [Theme; 4] = [Theme::Winter, Theme::Spring, Theme::Summer, Theme::Autumn];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -3306,7 +3310,8 @@ mod tests {
             assert_eq!(p.dark, t.is_dark(), "{t:?}");
             0.6 * luminance(p.list_bg) + 0.25 * luminance(p.panel_bg) + 0.15 * luminance(p.bar_bg)
         };
-        for pair in Theme::ALL.windows(2) {
+        let others: Vec<Theme> = Theme::ALL.into_iter().filter(|t| !Theme::SEASONS.contains(t)).collect();
+        for pair in others.windows(2) {
             assert!(
                 light(pair[0]) < light(pair[1]),
                 "{:?} before {:?}",
@@ -3315,6 +3320,13 @@ mod tests {
             );
         }
         assert_eq!(Theme::default(), Theme::Dark);
+        // Dark as they say they are too (`light` checks it).
+        assert!(Theme::SEASONS.into_iter().all(|t| light(t) < 0.1));
+        // The seasons together, after the dark ones and before the light.
+        let first = Theme::ALL.iter().position(|&t| t == Theme::SEASONS[0]).unwrap();
+        assert_eq!(Theme::ALL[first..first + 4], Theme::SEASONS);
+        assert!(Theme::ALL[..first].iter().all(|t| t.is_dark()));
+        assert!(Theme::ALL[first + 4..].iter().all(|t| !t.is_dark()));
     }
 
     #[test]
