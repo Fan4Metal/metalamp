@@ -31,6 +31,7 @@ pub mod title;
 pub mod track_spectrum;
 pub mod view_editor;
 pub mod visual;
+pub mod years;
 
 use egui::{Response, TextureHandle, TextureOptions, Ui};
 use icons::Icon;

@@ -138,6 +138,8 @@ pub enum Icon {
     Heart,
     /// A clock face: recent.
     Clock,
+    /// A calendar's sheet on its two rings: the years.
+    Calendar,
     /// A disc with its hole.
     Disc,
     /// A microphone on its stand.
@@ -228,6 +230,7 @@ impl Icon {
         Icon::Bolt,
         Icon::Heart,
         Icon::Clock,
+        Icon::Calendar,
         Icon::Disc,
         Icon::Mic,
         Icon::Headphones,
@@ -822,6 +825,14 @@ pub fn paint(painter: &Painter, icon: Icon, c: Pos2, size: f32, color: Color32, 
                 vec![p(0.0, -3.8), p(0.0, 0.0), p(2.8, 1.8)],
                 pen(1.4),
             );
+        }
+        Icon::Calendar => {
+            painter.rect_stroke(rect(-6.0, -4.8, 12.0, 11.0), 1.5 * k, line, StrokeKind::Middle);
+            painter.line_segment([p(-6.0, -1.4), p(6.0, -1.4)], line);
+            for x in [-3.0, 3.0] {
+                round_line(painter, vec![p(x, -6.8), p(x, -3.6)], pen(1.4));
+            }
+            painter.rect_filled(rect(0.8, 1.4, 2.8, 2.6), 0.5 * k, color);
         }
         Icon::Disc => {
             painter.circle_stroke(c, 6.2 * k, line);

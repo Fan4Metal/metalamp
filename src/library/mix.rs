@@ -1,5 +1,5 @@
 //! A mix: a playlist the program picks from a part of the library (a
-//! family of genres, a genre, the favourite albums, all of it) and goes on
+//! family of genres, a genre, a decade, a year, the favourite albums, all of it) and goes on
 //! adding to while it plays (`Source`, `pick`; `player::Queue::mix` keeps
 //! which one the list is, `App::follow_mix` tops it up).
 //!
@@ -28,6 +28,9 @@ pub enum Source {
     Family(Family),
     /// A genre: its name as shown.
     Genre(String),
+    /// The albums of ten years, by the first, and of one; 0: of none known.
+    Decade(u16),
+    Year(u16),
 }
 
 impl Source {
@@ -38,6 +41,8 @@ impl Source {
             Source::Favorites => tr!("favourites", "избранное").to_owned(),
             Source::Family(f) => f.name().to_owned(),
             Source::Genre(g) => g.clone(),
+            Source::Decade(d) => crate::ui::years::decade_name(*d),
+            Source::Year(y) => crate::ui::years::year_name(*y),
         }
     }
 
@@ -57,6 +62,8 @@ impl Source {
                     .iter()
                     .any(|&g| genres.list[usize::from(g)].key == key)
             }
+            Source::Decade(d) => library.year_of(t) / 10 * 10 == *d,
+            Source::Year(y) => library.year_of(t) == *y,
         }
     }
 }

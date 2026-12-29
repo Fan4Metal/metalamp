@@ -4,7 +4,8 @@
 //! narrows the albums, an album the tracks; the search narrows all three
 //! as it is typed (every word must be in the track's artist, album, title,
 //! genre or year). The left column lists the genres by their families
-//! instead when its tabs say so (`Browse`, `ui/genres.rs`).
+//! or the years by their decades instead when its switch says so (`Browse`,
+//! `ui/genres.rs`, `ui/years.rs`).
 //!
 //! What is shown is a [`View`], built only when the library, the view's
 //! filter (`library::filter`, chosen in the row under the artists), the
@@ -13,7 +14,7 @@
 
 use crate::ui::font;
 use crate::ui::genres::{self, Pick};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -152,12 +153,15 @@ pub struct View {
     pub(super) favorite_tracks: u32,
     /// The "Favourites" row is chosen (`artist_row` is none then).
     pub in_favorites: bool,
-    /// The genres by their families, when the left column lists them.
-    pub families: Vec<genres::FamilyRow>,
-    /// The family or genre chosen among them.
-    pub genre: Option<Pick>,
-    /// Each track: left by the view's filter, the search and the genre
-    /// chosen.
+    /// What the left column listed as the view was built.
+    pub browse: Browse,
+    /// The genres by their families, or the years by their decades, when
+    /// the left column lists them.
+    pub groups: Vec<genres::Group>,
+    /// The one chosen among them.
+    pub pick: Option<Pick>,
+    /// Each track: left by the view's filter, the search and what is
+    /// chosen among the groups.
     shown: Vec<bool>,
 }
 
@@ -199,12 +203,12 @@ struct ViewKey {
     in_favorites: bool,
     artist: Option<String>,
     album: Option<String>,
-    /// The genres listed, not the artists; the one chosen.
+    /// What the left column lists; the genre or year chosen in it.
     browse: Browse,
-    genre: Option<Pick>,
+    pick: Option<Pick>,
     /// The user's families, while the genres are listed.
     own: Own,
-    /// The artists', albums', tracks' and genres' tables'.
+    /// The artists', albums', tracks' and the groups' tables'.
     sorts: [Option<Sort>; 4],
 }
 
@@ -216,10 +220,10 @@ pub struct LibraryView {
     album: Option<String>,
     /// The "Favourites" row chosen (no artist then).
     in_favorites: bool,
-    /// The family or genre chosen (no artist then).
-    genre: Option<Pick>,
-    /// The families unfolded in the genres' column.
-    pub(super) open_families: BTreeSet<Family>,
+    /// The genre, year or group of them chosen (no artist then).
+    pick: Option<Pick>,
+    /// The families and decades unfolded in the left column.
+    pub(super) open_groups: HashSet<Pick>,
     /// The library's genres and what they were read from (its generation,
     /// the user's families).
     genres: Option<(u64, Own, Genres)>,
@@ -333,8 +337,8 @@ impl LibraryView {
             artist: None,
             album: None,
             in_favorites: false,
-            genre: None,
-            open_families: BTreeSet::new(),
+            pick: None,
+            open_groups: HashSet::new(),
             genres: None,
             view: None,
             key: None,
@@ -389,7 +393,7 @@ impl LibraryView {
             settings.view.clear();
         }
         settings.browse = Browse::Artists;
-        self.genre = None;
+        self.pick = None;
         self.artist = Some(target.artist);
         self.album = target.album;
         self.in_favorites = false;
@@ -415,10 +419,10 @@ impl LibraryView {
         settings.view.clear();
         settings.browse = Browse::Genres;
         if family == Family::Unnamed {
-            self.choose_genre(Pick::Family(family));
+            self.choose_group(Pick::Family(family));
         } else {
-            self.open_families.insert(family);
-            self.choose_genre(Pick::Genre(key));
+            self.open_groups.insert(Pick::Family(family));
+            self.choose_group(Pick::Genre(key));
         }
         self.focus = Pane::Artists;
         self.going = Some(None);
@@ -431,8 +435,8 @@ impl LibraryView {
             return;
         };
         let Some(view) = &self.view else { return };
-        if view.genre.is_some() {
-            self.scroll[0] = Some(genres::current_row(view, &self.open_families));
+        if view.pick.is_some() {
+            self.scroll[0] = Some(genres::current_row(view, &self.open_groups));
         }
         if let Some(r) = view.artist_row {
             self.scroll[0] = Some(r + view.artists_offset());
@@ -545,9 +549,11 @@ impl LibraryView {
                 let of = Genres::of(library, &own);
                 self.genres = Some((library.generation, own, of));
             }
-            self.artist = None;
-        } else {
-            self.genre = None;
+        }
+        // One not of the list (a genre among the years) `build` gives up.
+        match settings.browse {
+            Browse::Artists => self.pick = None,
+            Browse::Genres | Browse::Years => self.artist = None,
         }
         let key = ViewKey {
             library: library.generation,
@@ -559,7 +565,7 @@ impl LibraryView {
             artist: self.artist.clone(),
             album: self.album.clone(),
             browse: settings.browse,
-            genre: self.genre.clone(),
+            pick: self.pick.clone(),
             own: if listed {
                 settings.genre_families.clone()
             } else {
@@ -569,7 +575,7 @@ impl LibraryView {
                 settings.sorts.get("artists").copied(),
                 settings.sorts.get("albums").copied(),
                 settings.sorts.get("tracks").copied(),
-                settings.sorts.get("genres").copied(),
+                settings.sorts.get(settings.browse.key()).copied(),
             ],
         };
         if self.key.as_ref() == Some(&key) {
@@ -582,7 +588,7 @@ impl LibraryView {
                 && k.in_favorites == key.in_favorites
                 && k.favorites == key.favorites
                 && k.artist == key.artist
-                && k.genre == key.genre
+                && k.pick == key.pick
                 && k.own == key.own
                 && k.album == key.album
         });
@@ -594,8 +600,8 @@ impl LibraryView {
         if view.artist_row.is_none() {
             self.artist = None;
         }
-        if view.genre.is_none() {
-            self.genre = None;
+        if view.pick.is_none() {
+            self.pick = None;
         }
         if !view.in_favorites {
             self.in_favorites = false;
@@ -626,23 +632,23 @@ impl LibraryView {
         self.key = Some(ViewKey {
             artist: self.artist.clone(),
             album: self.album.clone(),
-            genre: self.genre.clone(),
+            pick: self.pick.clone(),
             in_favorites: self.in_favorites,
             ..key
         });
     }
 
-    pub(super) fn choose_genre(&mut self, genre: Pick) {
-        self.genre = Some(genre);
+    pub(super) fn choose_group(&mut self, pick: Pick) {
+        self.pick = Some(pick);
         self.artist = None;
         self.album = None;
         self.in_favorites = false;
         self.reset_tracks = true;
     }
 
-    /// The "All" row of either list.
+    /// The "All" row of any list.
     pub(super) fn choose_all(&mut self) {
-        self.genre = None;
+        self.pick = None;
         self.artist = None;
         self.album = None;
         self.in_favorites = false;
@@ -659,7 +665,7 @@ impl LibraryView {
     /// The "Favourites" row: the starred albums, of every artist.
     pub(super) fn choose_favorites(&mut self) {
         self.artist = None;
-        self.genre = None;
+        self.pick = None;
         self.album = None;
         self.in_favorites = true;
         self.reset_tracks = true;
@@ -818,21 +824,23 @@ fn build(
     });
     let all_albums = in_album.iter().filter(|&&n| n > 0).count();
 
-    // The families and genres shown; the one chosen narrows the tracks,
-    // so the albums that have one of them.
-    let families = genres.map_or_else(Vec::new, |g| {
-        genres::families(library, g, &shown, key.sorts[3])
-    });
-    let genre = key
-        .genre
+    // The genres or years shown; the one chosen narrows the tracks, so the
+    // albums that have one of them.
+    let groups = match (key.browse, genres) {
+        (Browse::Genres, Some(g)) => genres::families(library, g, &shown, key.sorts[3]),
+        (Browse::Years, _) => crate::ui::years::decades(library, &shown, key.sorts[3]),
+        _ => Vec::new(),
+    };
+    let pick = key
+        .pick
         .clone()
-        .filter(|p| !in_favorites && genres::has(&families, p));
-    let (shown, in_album) = match (genres, &genre) {
-        (Some(g), Some(pick)) => {
+        .filter(|p| !in_favorites && genres::has(&groups, p));
+    let (shown, in_album) = match &pick {
+        Some(pick) => {
             let shown: Vec<bool> = shown
                 .iter()
                 .enumerate()
-                .map(|(t, &s)| s && pick.holds(g, t as TrackId))
+                .map(|(t, &s)| s && pick.holds(library, genres, t as TrackId))
                 .collect();
             let in_album = library
                 .albums
@@ -841,7 +849,7 @@ fn build(
                 .collect();
             (shown, in_album)
         }
-        _ => (shown, in_album),
+        None => (shown, in_album),
     };
 
     let mut albums: Vec<AlbumId> = match artist_row {
@@ -967,8 +975,9 @@ fn build(
         favorites,
         favorite_tracks,
         in_favorites,
-        families,
-        genre,
+        browse: key.browse,
+        groups,
+        pick,
         shown,
     }
 }
@@ -1092,7 +1101,7 @@ pub fn show(
     let keys_free = keys && !ui.ctx().memory(|m| m.focused().is_some());
     let list = match list {
         Browse::Artists => artists_pane,
-        Browse::Genres => genres::pane,
+        Browse::Genres | Browse::Years => genres::pane,
     };
     list(
         ui,
@@ -2829,7 +2838,7 @@ pub(super) enum MenuChoice {
     /// An album starred, or its star taken away.
     Star,
     Unstar,
-    /// A mix of what is chosen in the genres' pane; one of a track's or an
+    /// A mix of what is chosen among the genres or years; one of a track's or an
     /// album's genre.
     Mix,
     MixLike,
@@ -2933,7 +2942,10 @@ pub(super) fn context_menu(
                     choice.set(Some(MenuChoice::PutIn(family)));
                 }
             }
-            // A genre's tracks lie in no folder of its own.
+            // The tracks of a genre or a year lie in no folder of its own.
+            if id == "years" {
+                return;
+            }
             if id == "genres" {
                 ui.separator();
                 item(ui, MenuChoice::GenreOrder, genres::order_label());
@@ -3131,7 +3143,7 @@ mod tests {
             artist: artist.map(Into::into),
             album: album.map(Into::into),
             browse: Browse::Artists,
-            genre: None,
+            pick: None,
             own: Own::default(),
             sorts: [None; 4],
         }
@@ -3262,18 +3274,34 @@ mod tests {
         let of = Genres::of(&lib, &Own::new());
         let mut k = key("", None, None);
         k.browse = Browse::Genres;
-        k.genre = Some(Pick::Family(Family::Metal));
+        k.pick = Some(Pick::Family(Family::Metal));
         let v = build(&lib, &Stats::default(), &[], Some(&of), &k);
-        assert_eq!(v.genre, k.genre);
+        assert_eq!(v.pick, k.pick);
         assert_eq!((v.albums.len(), v.tracks.len()), (2, 2));
-        assert_eq!((v.families.len(), v.all_albums), (3, 3));
+        assert_eq!((v.groups.len(), v.all_albums), (3, 3));
         // An album's menu plays what is shown of it.
         let mixed = v.albums.iter().find(|&&a| lib.albums[a as usize].tracks.len() == 2);
         assert_eq!(v.album_tracks(&lib, *mixed.unwrap()).len(), 1);
         // One the search leaves out is given up.
         k.query = "gold".into();
         let v = build(&lib, &Stats::default(), &[], Some(&of), &k);
-        assert_eq!((v.genre, v.families.len(), v.tracks.len()), (None, 1, 1));
+        assert_eq!((v.pick, v.groups.len(), v.tracks.len()), (None, 1, 1));
+    }
+
+    #[test]
+    fn a_decade_narrows_the_albums_and_tracks_not_the_decades() {
+        let lib = lib();
+        let mut k = key("", None, None);
+        k.browse = Browse::Years;
+        k.pick = Some(Pick::Decade(1980));
+        let v = build(&lib, &Stats::default(), &[], None, &k);
+        assert_eq!(v.pick, k.pick);
+        assert_eq!((v.albums.len(), v.tracks.len()), (1, 1));
+        assert_eq!((v.groups.len(), v.all_albums), (3, 3));
+        // A genre left from the genres' list is given up.
+        k.pick = Some(Pick::Genre("pop".into()));
+        let v = build(&lib, &Stats::default(), &[], None, &k);
+        assert_eq!((v.pick, v.tracks.len()), (None, 4));
     }
 
     #[test]

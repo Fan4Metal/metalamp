@@ -608,6 +608,14 @@ fn disc_in_name(name: &str) -> Option<u16> {
 }
 
 impl Library {
+    /// The year of the track's album (the earliest of its tracks'), 0 if
+    /// none is known.
+    pub fn year_of(&self, track: TrackId) -> u16 {
+        self.album_of
+            .get(track as usize)
+            .map_or(0, |&a| self.albums[a as usize].year)
+    }
+
     /// The track's number as the tracks' table shows it: "9"; in an album
     /// of several discs with the disc's, on all of them alike ("1-09",
     /// "2-01": without the first disc's they read "9", then "2-01"); a disc

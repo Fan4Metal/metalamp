@@ -184,6 +184,14 @@ fn shots() -> Vec<Shot> {
         shot("main"),
         shot("main_table").with(|s| s.album_view = AlbumView::Table),
         shot("genres").with(|s| s.browse = crate::settings::Browse::Genres),
+        shot("years").with(|s| s.browse = crate::settings::Browse::Years),
+        shot("years_narrow").with(|s| {
+            s.browse = crate::settings::Browse::Years;
+            s.artists_width = 215.0;
+        }),
+        shot("years_open")
+            .with(|s| s.browse = crate::settings::Browse::Years)
+            .click(12.0, 290.0, Primary),
         shot("genres_metal").open(|a, _| {
             a.library_view.go_to_genre(&mut a.settings, "Power Metal");
         }),

@@ -1,11 +1,13 @@
-//! The library's left column as genres: the switch over it (artists or
-//! genres, `settings.browse`) and the genres' pane, the families
-//! (`library::genres::Family`) with their albums and tracks, each
-//! unfolding to its genres. A family or a genre chosen narrows the albums
-//! and the tracks as an artist does; a genre's menu puts it in another
-//! family (kept in the settings, the tags untouched).
+//! The library's left column as groups: the switch over it (artists,
+//! genres or years, `settings.browse`) and the pane of the genres and of
+//! the years, a tree of two levels: the families
+//! (`library::genres::Family`) unfold to their genres, the decades
+//! (`ui::years`) to their years. A group or one of its rows chosen narrows
+//! the albums and the tracks as an artist does; a genre's menu puts it in
+//! another family (kept in the settings, the tags untouched).
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Color32, FontId, Key, Rect, Sense, Ui, pos2, vec2};
 
@@ -24,7 +26,7 @@ use crate::ui::library::{
 use crate::ui::table::{self, Column, Sort, Table, Twig};
 
 /// The switch's width when it shows icons.
-pub const SWITCH_ICONS: f32 = 52.0;
+pub const SWITCH_ICONS: f32 = 82.0;
 /// Between the switch's names, or its icons.
 const SWITCH_GAP: f32 = 16.0;
 /// Between an icon of the switch and its name.
@@ -32,42 +34,62 @@ const SWITCH_ICON_GAP: f32 = 6.0;
 /// The mix's button under the genres.
 const MIX_ROW: f32 = 38.0;
 
-/// What is chosen: a whole family, or one genre (lower-case name).
-#[derive(Clone, Debug, PartialEq)]
+/// What is chosen: a whole family or decade, or one genre (lower-case name)
+/// or year. The years are the albums' (`Album::year`), 0 for those without.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Pick {
     Family(Family),
     Genre(String),
+    /// By its first year.
+    Decade(u16),
+    Year(u16),
 }
 
 impl Pick {
-    /// Whether `track` is of it.
-    pub fn holds(&self, genres: &Genres, track: TrackId) -> bool {
-        genres.of_track(track).iter().any(|&g| {
-            let genre = &genres.list[usize::from(g)];
-            match self {
-                Pick::Family(f) => genre.family == *f,
-                Pick::Genre(key) => genre.key == *key,
-            }
-        })
+    /// Whether `track` is of it; `genres`: the library's, while they are
+    /// what is listed.
+    pub fn holds(&self, library: &Library, genres: Option<&Genres>, track: TrackId) -> bool {
+        let genre = |is: &dyn Fn(&crate::library::genres::Genre) -> bool| {
+            genres.is_some_and(|all| all.of_track(track).iter().any(|&g| is(&all.list[usize::from(g)])))
+        };
+        match self {
+            Pick::Family(f) => genre(&|g| g.family == *f),
+            Pick::Genre(key) => genre(&|g| g.key == *key),
+            Pick::Decade(d) => library.year_of(track) / 10 * 10 == *d,
+            Pick::Year(y) => library.year_of(track) == *y,
+        }
     }
 }
 
-/// A genre: how many albums have a track of it, how many tracks are.
-#[derive(Debug, PartialEq)]
-pub struct GenreRow {
+/// A row of the tree: how many albums have a track of it, how many tracks
+/// are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub pick: Pick,
     pub name: String,
-    pub key: String,
     pub albums: u32,
     pub tracks: u32,
 }
 
-/// A family and its genres (none for the tracks without one).
+impl Row {
+    /// By `sort`, a column of the pane.
+    pub(super) fn by_column(&self, other: &Row, sort: Sort) -> Ordering {
+        let by_name = || natural_cmp(&self.name, &other.name);
+        let o = match sort.column {
+            1 => self.albums.cmp(&other.albums),
+            2 => self.tracks.cmp(&other.tracks),
+            _ => by_name(),
+        };
+        if sort.descending { o.reverse() } else { o }.then_with(by_name)
+    }
+}
+
+/// A family with its genres, or a decade with its years (none for the
+/// tracks without one).
 #[derive(Debug, PartialEq)]
-pub struct FamilyRow {
-    pub family: Family,
-    pub albums: u32,
-    pub tracks: u32,
-    pub genres: Vec<GenreRow>,
+pub struct Group {
+    pub row: Row,
+    pub items: Vec<Row>,
 }
 
 /// Counts tracks and, once each, their albums.
@@ -94,7 +116,7 @@ impl Count {
 /// The families with tracks among those `shown`, and their genres: by
 /// `sort` (a column of the pane), else those of the most albums first; the
 /// genres of no family and the tracks without a genre always last.
-pub fn families(library: &Library, genres: &Genres, shown: &[bool], sort: Option<Sort>) -> Vec<FamilyRow> {
+pub fn families(library: &Library, genres: &Genres, shown: &[bool], sort: Option<Sort>) -> Vec<Group> {
     let mut of_genre = vec![Count::default(); genres.list.len()];
     let mut of_family: HashMap<Family, Count> = HashMap::new();
     for (a, album) in library.albums.iter().enumerate() {
@@ -106,126 +128,112 @@ pub fn families(library: &Library, genres: &Genres, shown: &[bool], sort: Option
             }
         }
     }
-    let order = |a: (&str, u32, u32), b: (&str, u32, u32)| {
-        let by_name = || natural_cmp(a.0, b.0);
-        match sort {
-            Some(s) => {
-                let o = match s.column {
-                    1 => a.1.cmp(&b.1),
-                    2 => a.2.cmp(&b.2),
-                    _ => by_name(),
-                };
-                if s.descending { o.reverse() } else { o }.then_with(by_name)
-            }
-            None => (b.1, b.2).cmp(&(a.1, a.2)).then_with(by_name),
-        }
+    let order = |a: &Row, b: &Row| match sort {
+        Some(s) => a.by_column(b, s),
+        None => (b.albums, b.tracks)
+            .cmp(&(a.albums, a.tracks))
+            .then_with(|| natural_cmp(&a.name, &b.name)),
     };
-    let mut rows: Vec<FamilyRow> = of_family
-        .into_iter()
-        .map(|(family, n)| FamilyRow {
-            family,
-            albums: n.albums,
-            tracks: n.tracks,
-            genres: Vec::new(),
-        })
-        .collect();
-    for (genre, n) in genres.list.iter().zip(&of_genre) {
-        if n.tracks > 0
-            && genre.family != Family::Unnamed
-            && let Some(row) = rows.iter_mut().find(|r| r.family == genre.family)
-        {
-            row.genres.push(GenreRow {
-                name: genre.name.clone(),
-                key: genre.key.clone(),
-                albums: n.albums,
-                tracks: n.tracks,
-            });
-        }
-    }
     let last = |f: Family| match f {
         Family::Unnamed => 2,
         Family::Other => 1,
         _ => 0,
     };
-    rows.sort_by(|a, b| {
-        last(a.family).cmp(&last(b.family)).then_with(|| {
-            order(
-                (a.family.name(), a.albums, a.tracks),
-                (b.family.name(), b.albums, b.tracks),
-            )
+    let mut rows: Vec<(Family, Group)> = of_family
+        .into_iter()
+        .map(|(family, n)| {
+            let row = Row {
+                pick: Pick::Family(family),
+                name: family.name().to_owned(),
+                albums: n.albums,
+                tracks: n.tracks,
+            };
+            (family, Group { row, items: Vec::new() })
         })
-    });
-    for row in &mut rows {
-        row.genres
-            .sort_by(|a, b| order((&a.name, a.albums, a.tracks), (&b.name, b.albums, b.tracks)));
+        .collect();
+    for (genre, n) in genres.list.iter().zip(&of_genre) {
+        if n.tracks > 0
+            && genre.family != Family::Unnamed
+            && let Some((_, group)) = rows.iter_mut().find(|(f, _)| *f == genre.family)
+        {
+            group.items.push(Row {
+                pick: Pick::Genre(genre.key.clone()),
+                name: genre.name.clone(),
+                albums: n.albums,
+                tracks: n.tracks,
+            });
+        }
     }
-    rows
+    rows.sort_by(|(f, a), (g, b)| last(*f).cmp(&last(*g)).then_with(|| order(&a.row, &b.row)));
+    rows.into_iter()
+        .map(|(_, mut group)| {
+            group.items.sort_by(order);
+            group
+        })
+        .collect()
 }
 
-/// Whether `pick` is among `families`.
-pub fn has(families: &[FamilyRow], pick: &Pick) -> bool {
-    families.iter().any(|f| match pick {
-        Pick::Family(family) => f.family == *family,
-        Pick::Genre(key) => f.genres.iter().any(|g| g.key == *key),
-    })
+/// Whether `pick` is among `groups`.
+pub fn has(groups: &[Group], pick: &Pick) -> bool {
+    groups
+        .iter()
+        .any(|g| g.row.pick == *pick || g.items.iter().any(|i| i.pick == *pick))
 }
 
-/// A row of the pane: "All", "Favourites", a family (its place) or a genre
-/// (its family's place and its own).
+/// A row of the pane: "All", "Favourites", a group (its place) or a row of
+/// one (the group's place and its own).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Line {
     All,
     Favorites,
-    Family(usize),
-    Genre(usize, usize),
+    Group(usize),
+    Item(usize, usize),
 }
 
-/// The rows shown while the families `open` are unfolded.
-fn lines(view: &View, open: &BTreeSet<Family>) -> Vec<Line> {
+/// The rows shown while the groups `open` are unfolded.
+fn lines(view: &View, open: &HashSet<Pick>) -> Vec<Line> {
     let mut out = vec![Line::All];
     if view.artists_offset() > 1 {
         out.push(Line::Favorites);
     }
-    for (i, f) in view.families.iter().enumerate() {
-        out.push(Line::Family(i));
-        if open.contains(&f.family) {
-            out.extend((0..f.genres.len()).map(|g| Line::Genre(i, g)));
+    for (i, g) in view.groups.iter().enumerate() {
+        out.push(Line::Group(i));
+        if open.contains(&g.row.pick) {
+            out.extend((0..g.items.len()).map(|n| Line::Item(i, n)));
         }
     }
     out
 }
 
-/// The row chosen: a genre's in a family folded, its family's.
-pub fn current_row(view: &View, open: &BTreeSet<Family>) -> usize {
+/// The row chosen: one in a group folded, its group's.
+pub fn current_row(view: &View, open: &HashSet<Pick>) -> usize {
+    let Some(pick) = &view.pick else {
+        return usize::from(view.in_favorites);
+    };
     let lines = lines(view, open);
-    let of = |f: &dyn Fn(&Line) -> bool| lines.iter().position(f).unwrap_or(0);
-    match &view.genre {
-        Some(Pick::Family(family)) => {
-            of(&|l| matches!(l, Line::Family(i) if view.families[*i].family == *family))
-        }
-        Some(Pick::Genre(key)) => {
-            let genre = of(&|l| matches!(l, Line::Genre(i, g) if view.families[*i].genres[*g].key == *key));
-            if genre > 0 {
-                return genre;
-            }
-            of(&|l| {
-                matches!(l, Line::Family(i) if view.families[*i].genres.iter().any(|g| g.key == *key))
-            })
-        }
-        None if view.in_favorites => 1,
-        None => 0,
-    }
+    let of = |f: &dyn Fn(&Line) -> bool| lines.iter().position(f);
+    of(&|l| match *l {
+        Line::Group(i) => view.groups[i].row.pick == *pick,
+        Line::Item(i, n) => view.groups[i].items[n].pick == *pick,
+        _ => false,
+    })
+    .or_else(|| {
+        of(&|l| matches!(l, Line::Group(i) if view.groups[*i].items.iter().any(|r| r.pick == *pick)))
+    })
+    .unwrap_or(0)
 }
 
 /// What a mix from the pane is of: what is chosen in it.
 fn source_of(view: &View) -> Source {
-    match &view.genre {
+    match &view.pick {
         Some(Pick::Family(family)) => Source::Family(*family),
-        Some(Pick::Genre(key)) => {
-            let mut genres = view.families.iter().flat_map(|f| &f.genres);
-            let name = genres.find(|g| g.key == *key).map(|g| g.name.clone());
+        Some(pick @ Pick::Genre(key)) => {
+            let mut genres = view.groups.iter().flat_map(|g| &g.items);
+            let name = genres.find(|g| g.pick == *pick).map(|g| g.name.clone());
             Source::Genre(name.unwrap_or_else(|| key.clone()))
         }
+        Some(Pick::Decade(d)) => Source::Decade(*d),
+        Some(Pick::Year(y)) => Source::Year(*y),
         None if view.in_favorites => Source::Favorites,
         None => Source::All,
     }
@@ -241,11 +249,14 @@ enum Foot {
     Order,
 }
 
-/// The row under the genres: a mix of what is chosen, and the pencil that
-/// opens the window of the genres' order.
-fn foot_row(ui: &mut Ui, rect: Rect, source: &Source) -> Option<Foot> {
+/// The row under the groups: a mix of what is chosen, and under the genres
+/// the pencil that opens the window of their order.
+fn foot_row(ui: &mut Ui, rect: Rect, source: &Source, genres: bool) -> Option<Foot> {
     ui.painter().rect_filled(rect, 0.0, palette::list_bg());
     let all = rect.shrink2(vec2(8.0, 5.0));
+    if !genres {
+        return mix_button(ui, all, source).then_some(Foot::Mix);
+    }
     let pencil = all.with_min_x(all.right() - all.height());
     let mix = all.with_max_x(pencil.left() - 6.0);
     let resp = ui.interact(pencil, ui.id().with("genre_order"), Sense::click());
@@ -307,11 +318,12 @@ fn mix_button(ui: &mut Ui, button: Rect, source: &Source) -> bool {
     clicked
 }
 
-/// The switch over the column, at the search's level: what it lists,
-/// artists or genres. Icons with words from where the list's text begins,
-/// the chosen one's icon and a line under it in the accent, as the tabs of
-/// the album's preparing; the words alone in a column too narrow for both,
-/// the icons alone where the search has no room. Whether it was changed.
+/// The switch over the column, at the search's level: what it lists. Icons
+/// with words from where the list's text begins, the chosen one's icon and a
+/// line under it in the accent, as the tabs of the album's preparing; in a
+/// narrower column only the chosen one has its word, in one too narrow for
+/// the longest and where the search has no room none has. Whether it was
+/// changed.
 pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
     let painter = ui.painter().clone();
     let by_icons = rect.width() <= SWITCH_ICONS;
@@ -319,25 +331,27 @@ pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
     let items = [
         (Browse::Artists, Icon::Mic, tr!("Artists", "Исполнители")),
         (Browse::Genres, Icon::Note, tr!("Genres", "Жанры")),
+        (Browse::Years, Icon::Calendar, tr!("Years", "Годы")),
     ]
     .map(|(which, icon, label)| {
         let font = FontId::proportional(font::LIST);
         let name = painter.layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
         (which, icon, label, name)
     });
-    let beside = icons::SIZE + SWITCH_ICON_GAP;
-    let words: f32 = items.iter().map(|(.., name)| name.size().x).sum();
-    let with_icons = by_icons || words + 2.0 * beside + SWITCH_GAP <= rect.width();
-    let mut changed = false;
+    let beside = |name: &egui::Galley| SWITCH_ICON_GAP + name.size().x;
+    let bare = items.len() as f32 * (icons::SIZE + SWITCH_GAP) - SWITCH_GAP;
+    let words: f32 = items.iter().map(|(.., name)| beside(name)).sum();
+    let longest = items.iter().map(|(.., name)| beside(name)).fold(0.0, f32::max);
+    // The longest, not the chosen one: the same at every choice.
+    let every_word = !by_icons && bare + words <= rect.width();
+    let chosen_word = !by_icons && bare + longest <= rect.width();
+    // Set after all are drawn: a frame of two chosen otherwise.
+    let mut chosen = None;
     let mut x = rect.left();
     for (which, icon, label, name) in items {
-        let width = if by_icons {
-            icons::SIZE
-        } else if with_icons {
-            beside + name.size().x
-        } else {
-            name.size().x
-        };
+        let on = *browse == which;
+        let named = every_word || (chosen_word && on);
+        let width = icons::SIZE + if named { beside(&name) } else { 0.0 };
         let mark = Rect::from_x_y_ranges(x..=x + width, rect.y_range());
         x = mark.right() + SWITCH_GAP;
         // Half the gap on either side is the word's too, not the window's edge.
@@ -347,7 +361,6 @@ pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
             ui.id().with(("browse", which as u8)),
             Sense::click(),
         );
-        let on = *browse == which;
         let colour = if on {
             palette::text_bright()
         } else if resp.hovered() {
@@ -355,12 +368,10 @@ pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
         } else {
             palette::text_weak()
         };
-        if with_icons {
-            let at = pos2(mark.left() + icons::SIZE / 2.0, mark.center().y);
-            let colour = if on { palette::accent() } else { colour };
-            icons::paint(&painter, icon, at, icons::SIZE, colour, palette::panel_bg());
-        }
-        if !by_icons {
+        let at = pos2(mark.left() + icons::SIZE / 2.0, mark.center().y);
+        let tint = if on { palette::accent() } else { colour };
+        icons::paint(&painter, icon, at, icons::SIZE, tint, palette::panel_bg());
+        if named {
             let at = pos2(mark.right() - name.size().x, mark.center().y - name.size().y / 2.0);
             painter.galley(at, name, colour);
         }
@@ -375,15 +386,17 @@ pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
             egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, label)
         });
         if resp.clicked() && !on {
-            *browse = which;
-            changed = true;
+            chosen = Some(which);
         }
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if by_icons {
+        if !named {
             resp.on_hover_text(label);
         }
     }
-    changed
+    if let Some(which) = chosen {
+        *browse = which;
+    }
+    chosen.is_some()
 }
 
 /// A genre's menu: the families, the one it is in marked; the one chosen.
@@ -409,6 +422,16 @@ fn put_in(settings: &mut Settings, key: &str, family: Family) {
     }
 }
 
+/// The group or its row at `line`.
+fn row_at(view: &View, line: Line) -> Option<&Row> {
+    match line {
+        Line::Group(i) => Some(&view.groups[i].row),
+        Line::Item(i, n) => Some(&view.groups[i].items[n]),
+        _ => None,
+    }
+}
+
+/// The pane of the genres, or of the years: what the view is of.
 #[allow(clippy::too_many_arguments)]
 pub fn pane(
     ui: &mut Ui,
@@ -423,28 +446,31 @@ pub fn pane(
     lv.artists_rect = Some(rect);
     let Some(view) = &lv.view else { return };
     let source = source_of(view);
+    // Its key in the settings, and its ids.
+    let list = view.browse.key();
+    let genres = view.browse == Browse::Genres;
     let foot = rect.with_min_y(rect.bottom() - MIX_ROW);
     let rect = rect.with_max_y(foot.top());
-    match foot_row(ui, foot, &source) {
+    match foot_row(ui, foot, &source, genres) {
         Some(Foot::Mix) => actions.push(LibraryAction::Mix(source.clone())),
         Some(Foot::Order) => actions.push(LibraryAction::GenreOrder(None)),
         None => {}
     }
     let columns = [
-        Column::left(tr!("Genre", "Жанр")),
+        Column::left(if genres { tr!("Genre", "Жанр") } else { tr!("Year", "Год") }),
         Column::right(tr!("Albums", "Альбомы")),
         Column::right(tr!("Tracks", "Треки")),
     ];
-    let mut w = widths(settings, "genres", &[175.0, 62.0, 55.0]);
-    let mut sort = settings.sorts.get("genres").copied();
-    let mut arranged = arrangement(settings, "genres");
-    let shown = lines(view, &lv.open_families);
-    let current = current_row(view, &lv.open_families);
+    let mut w = widths(settings, list, &[175.0, 62.0, 55.0]);
+    let mut sort = settings.sorts.get(list).copied();
+    let mut arranged = arrangement(settings, list);
+    let shown = lines(view, &lv.open_groups);
+    let current = current_row(view, &lv.open_groups);
     let total_tracks: u32 = view.artists.iter().map(|a| a.tracks).sum();
-    let genres: usize = view.families.iter().map(|f| f.genres.len()).sum();
-    let mut ui = pane_ui(ui, rect, "genres");
+    let count: usize = view.groups.iter().map(|g| g.items.len()).sum();
+    let mut ui = pane_ui(ui, rect, list);
     let resp = Table {
-        id: egui::Id::new("genres"),
+        id: egui::Id::new(list),
         columns: &columns,
         widths: &mut w,
         sort: &mut sort,
@@ -454,12 +480,12 @@ pub fn pane(
         drag: false,
         tree: Some(&|row| match shown[row] {
             Line::All | Line::Favorites => Twig::default(),
-            Line::Family(i) => Twig {
+            Line::Group(i) => Twig {
                 depth: 0,
-                open: (!view.families[i].genres.is_empty())
-                    .then(|| lv.open_families.contains(&view.families[i].family)),
+                open: (!view.groups[i].items.is_empty())
+                    .then(|| lv.open_groups.contains(&view.groups[i].row.pick)),
             },
-            Line::Genre(..) => Twig { depth: 1, open: None },
+            Line::Item(..) => Twig { depth: 1, open: None },
         }),
     }
     .show(
@@ -467,17 +493,13 @@ pub fn pane(
         &mut |row, col| {
             let (name, albums, tracks) = match shown[row] {
                 Line::All => {
-                    let name = tr!(
-                        format!("All ({genres} genres)"),
-                        format!(
-                            "Все ({})",
-                            crate::i18n::count(
-                                genres as u64,
-                                ["genre", "genres"],
-                                ["жанр", "жанра", "жанров"]
-                            )
-                        )
-                    );
+                    let words = if genres {
+                        (["genre", "genres"], ["жанр", "жанра", "жанров"])
+                    } else {
+                        (["year", "years"], ["год", "года", "лет"])
+                    };
+                    let count = crate::i18n::count(count as u64, words.0, words.1);
+                    let name = tr!(format!("All ({count})"), format!("Все ({count})"));
                     (name, view.all_albums as u32, total_tracks)
                 }
                 Line::Favorites => (
@@ -485,13 +507,9 @@ pub fn pane(
                     view.favorites.len() as u32,
                     view.favorite_tracks,
                 ),
-                Line::Family(i) => {
-                    let f = &view.families[i];
-                    (f.family.name().to_owned(), f.albums, f.tracks)
-                }
-                Line::Genre(i, g) => {
-                    let g = &view.families[i].genres[g];
-                    (g.name.clone(), g.albums, g.tracks)
+                Line::Group(_) | Line::Item(..) => {
+                    let row = row_at(view, shown[row]).expect("a group's row");
+                    (row.name.clone(), row.albums, row.tracks)
                 }
             };
             match col {
@@ -506,18 +524,21 @@ pub fn pane(
         lv.focus = Pane::Artists;
     }
     let mut toggle = resp.toggled.and_then(|row| match shown[row] {
-        Line::Family(i) => Some(view.families[i].family),
+        Line::Group(i) => Some(view.groups[i].row.pick.clone()),
         _ => None,
     });
     let mut choose = resp.clicked.or(resp.double_clicked).or(resp.secondary);
     // The genre the menu is of (the one chosen: the right button chooses).
     let menu_genre = match shown[current] {
-        Line::Genre(i, g) => Some((&view.families[i].genres[g].key, view.families[i].family)),
+        Line::Item(i, n) => match (&view.groups[i].items[n].pick, &view.groups[i].row.pick) {
+            (Pick::Genre(key), Pick::Family(family)) => Some((key, *family)),
+            _ => None,
+        },
         _ => None,
     };
     let mut extras = vec![MenuChoice::Mix];
     extras.extend(menu_genre.iter().map(|(_, f)| MenuChoice::Family(*f)));
-    match context_menu(resp.area.as_ref(), resp.secondary.is_some(), "genres", &extras) {
+    match context_menu(resp.area.as_ref(), resp.secondary.is_some(), list, &extras) {
         Some(MenuChoice::Play) => lv.play_shown = true,
         Some(MenuChoice::Enqueue) => actions.push(LibraryAction::Enqueue(view.tracks.clone())),
         Some(MenuChoice::PlayNext) => actions.push(LibraryAction::PlayNext(view.tracks.clone())),
@@ -532,7 +553,7 @@ pub fn pane(
         Some(MenuChoice::PutIn(family)) => {
             if let Some((key, _)) = menu_genre {
                 put_in(settings, key, family);
-                lv.open_families.insert(family);
+                lv.open_groups.insert(Pick::Family(family));
                 *changed = true;
             }
         }
@@ -546,17 +567,17 @@ pub fn pane(
             choose = Some(row);
             lv.scroll[0] = Some(row);
         }
-        // Right unfolds the family, Left folds it (a genre's: its own,
-        // which is chosen then).
+        // Right unfolds the group, Left folds it (from a row of it too, the
+        // group chosen then).
         let (left, right) = ui.input(|i| {
             let key = |k| i.modifiers.is_none() && i.key_pressed(k);
             (key(Key::ArrowLeft), key(Key::ArrowRight))
         });
-        if let Line::Family(i) | Line::Genre(i, _) = shown[current] {
-            let family = view.families[i].family;
-            let open = lv.open_families.contains(&family);
+        if let Line::Group(i) | Line::Item(i, _) = shown[current] {
+            let group = &view.groups[i].row.pick;
+            let open = lv.open_groups.contains(group);
             if (left && open) || (right && !open) {
-                toggle = Some(family);
+                toggle = Some(group.clone());
             }
         }
     }
@@ -565,11 +586,7 @@ pub fn pane(
         let offset = view.artists_offset();
         let names: Vec<String> = shown[offset..]
             .iter()
-            .map(|l| match *l {
-                Line::Family(i) => view.families[i].family.name().to_lowercase(),
-                Line::Genre(i, g) => view.families[i].genres[g].key.clone(),
-                _ => String::new(),
-            })
+            .map(|&l| row_at(view, l).map_or_else(String::new, |r| r.name.to_lowercase()))
             .collect();
         if let Some(i) = type_ahead(&names, &lv.typed.text) {
             choose = Some(i + offset);
@@ -578,27 +595,19 @@ pub fn pane(
         }
     }
     let play = resp.double_clicked.is_some() || (focused && ui.input(|i| i.key_pressed(Key::Enter)));
-    let mut picked = choose.map(|row| match shown[row] {
-        Line::All | Line::Favorites => (shown[row], None),
-        Line::Family(i) => (shown[row], Some(Pick::Family(view.families[i].family))),
-        Line::Genre(i, g) => {
-            let key = view.families[i].genres[g].key.clone();
-            (shown[row], Some(Pick::Genre(key)))
-        }
-    });
-    if let Some(family) = toggle
-        && !lv.open_families.remove(&family)
+    let mut picked = choose.map(|row| shown[row]);
+    if let Some(group) = toggle
+        && !lv.open_groups.remove(&group)
     {
-        lv.open_families.insert(family);
-    } else if let Some(family) = toggle
-        && let Line::Genre(i, _) = shown[current]
-        && view.families[i].family == family
+        lv.open_groups.insert(group);
+    } else if let Line::Item(i, _) = shown[current]
+        && !lv.open_groups.contains(&view.groups[i].row.pick)
     {
-        // Folded with one of its genres chosen: the family is.
-        picked = Some((Line::Family(i), Some(Pick::Family(family))));
+        // Folded with one of its rows chosen: the group is.
+        picked = Some(Line::Group(i));
     }
-    match picked {
-        Some((_, Some(pick))) => lv.choose_genre(pick),
+    match picked.map(|line| (line, row_at(view, line).map(|r| r.pick.clone()))) {
+        Some((_, Some(pick))) => lv.choose_group(pick),
         Some((Line::Favorites, _)) => lv.choose_favorites(),
         Some(_) => lv.choose_all(),
         None => {}
@@ -607,15 +616,15 @@ pub fn pane(
         lv.play_shown = true;
     }
     if resp.sorted {
-        store_sort(settings, "genres", sort);
+        store_sort(settings, list, sort);
         *changed = true;
     }
     if resp.resized {
-        settings.columns.insert("genres".into(), w);
+        settings.columns.insert(list.into(), w);
         *changed = true;
     }
     if resp.arranged {
-        store_arrangement(settings, "genres", arranged, columns.len());
+        store_arrangement(settings, list, arranged, columns.len());
         *changed = true;
     }
 }
@@ -626,8 +635,8 @@ mod tests {
     use crate::library::Track;
     use crate::library::genres::Own;
 
-    /// The other list is chosen by a click on its name or its icon, none
-    /// by one past them.
+    /// A list is chosen by a click on its name or its icon, none by one
+    /// past them.
     #[test]
     fn the_switch_goes_by_its_words() {
         for width in [SWITCH_ICONS, 154.0, 400.0] {
@@ -652,18 +661,26 @@ mod tests {
                         changed |= switch(ui, rect, &mut browse);
                     });
                 }
-                assert_eq!(changed, browse == Browse::Genres);
-                changed
+                assert_eq!(changed, browse != Browse::Artists);
+                browse
             };
-            assert!(!click(rect.left() + 4.0), "the chosen one, {width}");
+            assert!(click(rect.left() + 4.0) == Browse::Artists, "the chosen one, {width}");
+            // From the left: each of the others, in their order.
+            let mut met = Vec::new();
             let mut x = rect.left();
-            while x < rect.right() && !click(x) {
+            while x < rect.right() {
+                let browse = click(x);
+                if met.last() != Some(&browse) {
+                    met.push(browse);
+                }
                 x += 6.0;
             }
-            assert!(x < rect.right(), "the other one, {width}");
-            if width == 400.0 {
-                assert!(!click(rect.right() - 4.0), "past the names");
-            }
+            // Past the names it stays as it was.
+            met.dedup();
+            let past = if width == 400.0 { &[Browse::Artists][..] } else { &[] };
+            let all = [Browse::Artists, Browse::Genres, Browse::Years];
+            assert!(met.starts_with(&all), "{width}: {met:?}");
+            assert!(met.ends_with(past), "{width}: {met:?}");
         }
     }
 
@@ -689,15 +706,16 @@ mod tests {
     }
 
     /// Each family with its albums and tracks, and its genres'.
-    fn told(rows: &[FamilyRow]) -> Vec<String> {
+    fn told(rows: &[Group]) -> Vec<String> {
         rows.iter()
-            .map(|f| {
-                let genres: Vec<String> = f
-                    .genres
+            .map(|g| {
+                let genres: Vec<String> = g
+                    .items
                     .iter()
-                    .map(|g| format!("{} {}/{}", g.key, g.albums, g.tracks))
+                    .map(|i| format!("{} {}/{}", i.name.to_lowercase(), i.albums, i.tracks))
                     .collect();
-                format!("{:?} {}/{}: {}", f.family, f.albums, f.tracks, genres.join(", "))
+                let Pick::Family(family) = g.row.pick else { panic!("{:?}", g.row) };
+                format!("{family:?} {}/{}: {}", g.row.albums, g.row.tracks, genres.join(", "))
             })
             .collect()
     }
@@ -721,7 +739,7 @@ mod tests {
         let sort = Sort { column: 2, descending: false };
         let rows = families(&lib, &genres, &all, Some(sort));
         assert_eq!(told(&rows)[0], "Metal 2/3: heavy metal 1/1, power metal 2/3");
-        assert_eq!(rows[3].family, Family::Unnamed);
+        assert_eq!(rows[3].row.pick, Pick::Family(Family::Unnamed));
         // Only what is shown.
         let shown: Vec<bool> = lib.tracks.iter().map(|t| t.artist == "Destinia").collect();
         let rows = families(&lib, &genres, &shown, None);
@@ -736,7 +754,7 @@ mod tests {
         let genres = Genres::of(&lib, &Own::new());
         let held = |p: Pick| {
             (0..lib.tracks.len())
-                .filter(|&t| p.holds(&genres, t as TrackId))
+                .filter(|&t| p.holds(&lib, Some(&genres), t as TrackId))
                 .map(|t| lib.tracks[t].artist.as_str())
                 .collect::<Vec<_>>()
         };

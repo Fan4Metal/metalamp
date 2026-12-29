@@ -1004,14 +1004,26 @@ pub enum AlbumView {
     Table,
 }
 
-/// What the library's left column lists: the artists, or the genres by
-/// their families.
+/// What the library's left column lists: the artists, the genres by their
+/// families or the years by their decades.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Browse {
     #[default]
     Artists,
     Genres,
+    Years,
+}
+
+impl Browse {
+    /// The key of its table's sort and columns.
+    pub fn key(self) -> &'static str {
+        match self {
+            Browse::Artists => "artists",
+            Browse::Genres => "genres",
+            Browse::Years => "years",
+        }
+    }
 }
 
 impl Default for Settings {
