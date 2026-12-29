@@ -1549,6 +1549,9 @@ pub enum Theme {
     Plum,
     /// Deep green greys (metalmpv's).
     Forest,
+    /// A fir's green at night, the title row lit berry red, the text as
+    /// snow: New Year's.
+    NewYear,
     /// Warm dark browns (metalmpv's).
     Espresso,
     /// Dark greys with a touch of rose.
@@ -1573,10 +1576,11 @@ pub enum Theme {
 impl Theme {
     /// From the darkest to the lightest, as the list shows them (a test
     /// holds the order).
-    pub const ALL: [Theme; 13] = [
+    pub const ALL: [Theme; 14] = [
         Theme::Black,
         Theme::Midnight,
         Theme::Dusk,
+        Theme::NewYear,
         Theme::Plum,
         Theme::Forest,
         Theme::Espresso,
@@ -1595,6 +1599,7 @@ impl Theme {
             Theme::Midnight => tr!("Midnight blue", "Тёмно-синяя"),
             Theme::Plum => tr!("Plum", "Сливовая"),
             Theme::Forest => tr!("Forest green", "Тёмно-зелёная"),
+            Theme::NewYear => tr!("New Year", "Новогодняя"),
             Theme::Espresso => tr!("Espresso", "Кофейная"),
             Theme::Rose => tr!("Rose", "Розовая"),
             Theme::Dark => tr!("Dark", "Тёмная"),
@@ -1624,6 +1629,8 @@ impl Theme {
             Theme::Plum => 0xc084fc,
             // Emerald mint on the green greys.
             Theme::Forest => 0x34d399,
+            // Holly berries on the fir's green.
+            Theme::NewYear => 0xf2495c,
             // Caramel on the browns.
             Theme::Espresso => 0xd99a5b,
             // A rose pink on the rose greys.
@@ -2178,6 +2185,30 @@ impl Palette {
                 scroll_handle_drag: hex(0x768a80),
                 close_hover: hex(0xc42b1c),
                 error: hex(0xff8a80),
+                ..Palette::BLANK
+            },
+            Theme::NewYear => Palette {
+                dark: true,
+                title_top: hex(0x741b30),
+                title_bg: hex(0x0c1d1e),
+                bar_bg: hex(0x0c1d1e),
+                panel_bg: hex(0x112627),
+                list_bg: hex(0x081516),
+                list_stripe: hex(0x0c1a1b),
+                header_bg: hex(0x163031),
+                card_bg: hex(0x1a3536),
+                line: hex(0x224243),
+                text: hex(0xe0ecee),
+                text_weak: hex(0x8fa8aa),
+                text_bright: hex(0xffffff),
+                hover: hex(0x142b2c),
+                pressed: hex(0x244647),
+                track: hex(0x2b5051),
+                scroll_handle: hex(0x3a6263),
+                scroll_handle_hover: hex(0x4f7b7c),
+                scroll_handle_drag: hex(0x699596),
+                close_hover: hex(0xc42b1c),
+                error: hex(0xffa27a),
                 ..Palette::BLANK
             },
             Theme::Espresso => Palette {
