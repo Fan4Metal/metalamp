@@ -1601,7 +1601,8 @@ pub enum Theme {
     Forest,
     /// The night of the New Year's visualization: the violet of its sky over
     /// the snow, the title row lit by the garlands.
-    NewYear,
+    #[serde(alias = "newyear")]
+    Winter,
     /// Warm dark browns (metalmpv's).
     Espresso,
     /// Dark greys with a touch of rose.
@@ -1634,7 +1635,7 @@ impl Theme {
         Theme::Forest,
         Theme::Espresso,
         Theme::Rose,
-        Theme::NewYear,
+        Theme::Winter,
         Theme::Dark,
         Theme::Steel,
         Theme::Dimmed,
@@ -1649,7 +1650,7 @@ impl Theme {
             Theme::Midnight => tr!("Midnight blue", "Тёмно-синяя"),
             Theme::Plum => tr!("Plum", "Сливовая"),
             Theme::Forest => tr!("Forest green", "Тёмно-зелёная"),
-            Theme::NewYear => tr!("New Year", "Новогодняя"),
+            Theme::Winter => tr!("Winter", "Зимняя"),
             Theme::Espresso => tr!("Espresso", "Кофейная"),
             Theme::Rose => tr!("Rose", "Розовая"),
             Theme::Dark => tr!("Dark", "Тёмная"),
@@ -1680,7 +1681,7 @@ impl Theme {
             // Emerald mint on the green greys.
             Theme::Forest => 0x34d399,
             // A garland's pink lamps on the violet night.
-            Theme::NewYear => 0xff70bc,
+            Theme::Winter => 0xff70bc,
             // Caramel on the browns.
             Theme::Espresso => 0xd99a5b,
             // A rose pink on the rose greys.
@@ -2237,7 +2238,7 @@ impl Palette {
                 error: hex(0xff8a80),
                 ..Palette::BLANK
             },
-            Theme::NewYear => Palette {
+            Theme::Winter => Palette {
                 dark: true,
                 title_top: hex(0x6a3688),
                 title_bg: hex(0x1d1840),
@@ -3163,6 +3164,14 @@ mod tests {
         // as with every other accent (red over blue).
         assert!(p.selected_bg.r() > p.selected_bg.b());
         assert!(p.playing.r() > p.playing.b());
+    }
+
+    #[test]
+    fn the_winter_theme_reads_its_first_name() {
+        for name in ["\"winter\"", "\"newyear\""] {
+            assert_eq!(serde_json::from_str::<Theme>(name).unwrap(), Theme::Winter);
+        }
+        assert_eq!(serde_json::to_string(&Theme::Winter).unwrap(), "\"winter\"");
     }
 
     #[test]
