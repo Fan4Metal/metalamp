@@ -1558,8 +1558,8 @@ pub enum Theme {
     Plum,
     /// Deep green greys (metalmpv's).
     Forest,
-    /// The night of the New Year's visualization: its deep blue sky, the
-    /// title row lit as snow under the moon.
+    /// The night of the New Year's visualization: the violet of its sky over
+    /// the snow, the title row lit by the garlands.
     NewYear,
     /// Warm dark browns (metalmpv's).
     Espresso,
@@ -1589,11 +1589,11 @@ impl Theme {
         Theme::Black,
         Theme::Midnight,
         Theme::Dusk,
-        Theme::NewYear,
         Theme::Plum,
         Theme::Forest,
         Theme::Espresso,
         Theme::Rose,
+        Theme::NewYear,
         Theme::Dark,
         Theme::Steel,
         Theme::Dimmed,
@@ -1638,8 +1638,8 @@ impl Theme {
             Theme::Plum => 0xc084fc,
             // Emerald mint on the green greys.
             Theme::Forest => 0x34d399,
-            // The great fir's star on the blue night.
-            Theme::NewYear => 0xff5274,
+            // A garland's pink lamps on the violet night.
+            Theme::NewYear => 0xff70bc,
             // Caramel on the browns.
             Theme::Espresso => 0xd99a5b,
             // A rose pink on the rose greys.
@@ -2198,24 +2198,24 @@ impl Palette {
             },
             Theme::NewYear => Palette {
                 dark: true,
-                title_top: hex(0x5f62bc),
-                title_bg: hex(0x151a3a),
-                bar_bg: hex(0x151a3a),
-                panel_bg: hex(0x1a2045),
-                list_bg: hex(0x0d1028),
-                list_stripe: hex(0x111631),
-                header_bg: hex(0x222a57),
-                card_bg: hex(0x262f62),
-                line: hex(0x303b76),
-                text: hex(0xe2e9ff),
-                text_weak: hex(0x98a6d6),
+                title_top: hex(0x6a3688),
+                title_bg: hex(0x1d1840),
+                bar_bg: hex(0x1d1840),
+                panel_bg: hex(0x241e4c),
+                list_bg: hex(0x130f2d),
+                list_stripe: hex(0x181436),
+                header_bg: hex(0x2e2760),
+                card_bg: hex(0x332c6a),
+                line: hex(0x40387f),
+                text: hex(0xece6ff),
+                text_weak: hex(0xa9a0d8),
                 text_bright: hex(0xffffff),
-                hover: hex(0x1d2550),
-                pressed: hex(0x36427f),
-                track: hex(0x3d4a8c),
-                scroll_handle: hex(0x5060a6),
-                scroll_handle_hover: hex(0x687abf),
-                scroll_handle_drag: hex(0x8293d4),
+                hover: hex(0x282254),
+                pressed: hex(0x463d88),
+                track: hex(0x4e4596),
+                scroll_handle: hex(0x6459b0),
+                scroll_handle_hover: hex(0x7c71c6),
+                scroll_handle_drag: hex(0x968cd8),
                 close_hover: hex(0xc42b1c),
                 error: hex(0xffa27a),
                 ..Palette::BLANK

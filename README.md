@@ -367,7 +367,7 @@ The settings window (`F5`, or `Ctrl+P`, or the gear in the library's bar) lists 
 <summary>Appearance</summary>
 
 - **Interface**: the language; the layout of the window and of the player bar (see [Window and player bar](#window-and-player-bar)).
-- **Colours**: the theme (eleven dark ones, among them dusk, plum, forest green, espresso and rose with a cast of their colour and a New Year's one, a deep blue night with the red of a fir's star, and three light ones, sepia, lavender and white); the colour of the controls (the theme's own, the default, which changes with the theme, each theme having a colour that suits it, amber in the dark one; nine ready ones; or one's own, picked or typed as HEX, RGB or HSL); the colours of the selection and of the track playing (each from the colour of the controls, grey, slate, blue, teal, purple or one's own; the track playing also the brightest, white on a dark theme).
+- **Colours**: the theme (eleven dark ones, among them dusk, plum, forest green, espresso and rose with a cast of their colour and a New Year's one, a violet night with the pink of a garland's lamps, and three light ones, sepia, lavender and white); the colour of the controls (the theme's own, the default, which changes with the theme, each theme having a colour that suits it, amber in the dark one; nine ready ones; or one's own, picked or typed as HEX, RGB or HSL); the colours of the selection and of the track playing (each from the colour of the controls, grey, slate, blue, teal, purple or one's own; the track playing also the brightest, white on a dark theme).
 
 </details>
 
