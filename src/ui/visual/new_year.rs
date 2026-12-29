@@ -1,4 +1,4 @@
-//! New Year's Eve: a snowy glade at night with a village behind it, where
+//! Winter night (New Year's Eve at first): a snowy glade at night with a village behind it, where
 //! the firs are the spectrum. Each small fir shows the level at its place
 //! across (the bass on the left): its garland is lit from the foot as high
 //! as its band is loud, and a note starting there sets the star on its top
