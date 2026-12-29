@@ -32,6 +32,12 @@ const RIDGE_NARROWER: f32 = 0.26;
 const RIDGE_FAINTER: f32 = 0.7;
 const RIDGE_FAR: f32 = 1.2;
 
+/// The bass is one hump: whole up to the first of these shares of the
+/// width, gone into the peaks' relief by the second; how wide a mean its
+/// levels take, as a share of the width.
+const BASS: (f32, f32) = (0.16, 0.4);
+const BASS_MEAN: f32 = 0.019;
+
 /// A beat's light runs over the crests from the front to the horizon in
 /// `WAVE_S`, `WAVE_WIDE` of the way long, and lights the sky there, which
 /// goes dark in `SKY_S`.
@@ -64,7 +70,8 @@ fn risen(depth: f32) -> f32 {
 
 /// The heights of a line's `levels` (0..1): what stands out of its
 /// neighbourhood stands higher, so dense music is a range of peaks, not
-/// one plateau.
+/// one plateau; but the bass (`bass`) by its level alone: a hump as wide as
+/// the neighbourhood was cut by it into teeth.
 fn relief(levels: &[f32]) -> Vec<f32> {
     let n = levels.len();
     let reach = (n / 12).max(2);
@@ -81,11 +88,43 @@ fn relief(levels: &[f32]) -> Vec<f32> {
             // Down to the plain in a curve, not cut off by it.
             let h = 0.5 * (h + (h * h + 0.03 * l * l).sqrt());
             let u = i as f32 / (n - 1).max(1) as f32;
+            let h = h + (0.95 * l * l - h) * bass(u);
             let edge = (u.min(1.0 - u) / RIDGE_EDGE).min(1.0);
             // Bent towards the top, never cut off flat.
             (1.0 - (-1.35 * h).exp()) * edge * edge * (3.0 - 2.0 * edge)
         })
         .collect()
+}
+
+/// How much of the bass's hump there is at `place` (0..1) across.
+fn bass(place: f32) -> f32 {
+    let t = ((place - BASS.0) / (BASS.1 - BASS.0)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// `line` with its bass rounded: there the FFT's bins are wider than the
+/// points, and the kick, the bass and their harmonics stand as teeth apart.
+fn rounded(mut line: Vec<f32>) -> Vec<f32> {
+    let n = line.len();
+    let levels = line.clone();
+    let wide = BASS_MEAN * n as f32;
+    let reach = (3.0 * wide).ceil() as usize;
+    for (i, out) in line.iter_mut().enumerate() {
+        let share = bass(i as f32 / (n - 1).max(1) as f32);
+        if share <= 0.0 {
+            break;
+        }
+        let from = i.saturating_sub(reach);
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for (j, l) in levels.iter().enumerate().take(i + reach + 1).skip(from) {
+            let off = (j as f32 - i as f32) / wide;
+            let w = (-0.5 * off * off).exp();
+            sum += w * l;
+            weight += w;
+        }
+        *out += (sum / weight - *out) * share;
+    }
+    line
 }
 
 /// `line` with a point more between each two, on the curve through them.
@@ -311,7 +350,7 @@ impl Scene for Ridges {
         // The line heard now, every frame: the front one, coming
         // up into its place until it is kept.
         let line = match sound.levels(points) {
-            Some(levels) => smoothed(&levels),
+            Some(levels) => rounded(smoothed(&levels)),
             None => vec![0.0; points],
         };
         match self.roll.due(rate, new, RIDGE_S, dt, shown) {
@@ -371,6 +410,25 @@ mod tests {
         let fine = finer(&h);
         assert_eq!(fine.len(), 199);
         assert_eq!(fine[100], h[50]);
+    }
+
+    #[test]
+    fn the_bass_is_one_hump() {
+        // A kick, a bass note and its harmonic, with dips between them.
+        let mut levels = vec![0.3; 160];
+        for (i, l) in levels.iter_mut().enumerate().take(48) {
+            *l = 0.7 + 0.1 * (i as f32 * std::f32::consts::TAU / 11.0).cos();
+        }
+        let h = relief(&rounded(levels.clone()));
+        // Past the slope at the edge, before the peaks' relief.
+        let dips = |h: &[f32]| {
+            let (low, high) = h[20..34].iter().fold((1.0f32, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+            high - low
+        };
+        assert!(dips(&h) < 0.12, "{}", dips(&h));
+        // The treble is as it was.
+        assert_eq!(rounded(levels.clone())[80..], levels[80..]);
+        assert!(rounded(vec![0.0; 24]).iter().all(|&l| l == 0.0));
     }
 
     #[test]
