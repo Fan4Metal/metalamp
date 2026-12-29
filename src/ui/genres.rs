@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use egui::{FontId, Key, Rect, Sense, Ui, pos2, vec2};
+use egui::{Color32, FontId, Key, Rect, Sense, Ui, pos2, vec2};
 
 use crate::format::natural_cmp;
 use crate::library::genres::{Family, Genres};
@@ -24,7 +24,9 @@ use crate::ui::library::{
 use crate::ui::table::{self, Column, Sort, Table, Twig};
 
 /// The switch's width when it shows icons.
-pub const SWITCH_ICONS: f32 = 64.0;
+pub const SWITCH_ICONS: f32 = 52.0;
+/// Between the switch's names, or its icons.
+const SWITCH_GAP: f32 = 16.0;
 /// The mix's button under the genres.
 const MIX_ROW: f32 = 38.0;
 
@@ -304,33 +306,57 @@ fn mix_button(ui: &mut Ui, button: Rect, source: &Source) -> bool {
 }
 
 /// The switch over the column, at the search's level: what it lists,
-/// artists or genres. By icons where there is no room for the names. Whether
-/// it was changed.
+/// artists or genres. Words from where the list's text begins, a line in
+/// the accent under the chosen one, as the tabs of the album's preparing;
+/// by icons where there is no room for the names. Whether it was changed.
 pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, 5.0, palette::list_bg());
-    let (left, right) = rect.split_left_right_at_x(rect.center().x.round());
+    let by_icons = rect.width() <= SWITCH_ICONS;
     let mut changed = false;
-    for (place, which, icon, label) in [
-        (left, Browse::Artists, Icon::Mic, tr!("Artists", "Исполнители")),
-        (right, Browse::Genres, Icon::Note, tr!("Genres", "Жанры")),
+    let mut x = rect.left();
+    for (which, icon, label) in [
+        (Browse::Artists, Icon::Mic, tr!("Artists", "Исполнители")),
+        (Browse::Genres, Icon::Note, tr!("Genres", "Жанры")),
     ] {
-        let resp = ui.interact(place, ui.id().with(("browse", which as u8)), Sense::click());
+        // The colour is known once the pointer is: laid out without it.
+        let name = (!by_icons).then(|| {
+            let font = FontId::proportional(font::LIST);
+            let room = rect.right() - x;
+            crate::ui::elided(&painter, label.to_owned(), font, Color32::PLACEHOLDER, room)
+        });
+        let width = name.as_ref().map_or(icons::SIZE, |n| n.size().x);
+        let mark = Rect::from_x_y_ranges(x..=x + width, rect.y_range());
+        x = mark.right() + SWITCH_GAP;
+        // Half the gap on either side is the word's too, not the window's edge.
+        let zone = mark.expand2(vec2(SWITCH_GAP / 2.0, 0.0));
+        let resp = ui.interact(
+            zone.with_min_x(zone.left().max(rect.left())),
+            ui.id().with(("browse", which as u8)),
+            Sense::click(),
+        );
         let on = *browse == which;
-        let (ground, colour) = if on {
-            (ui.visuals().selection.bg_fill, palette::accent())
+        let colour = if on {
+            palette::text_bright()
         } else if resp.hovered() {
-            (palette::hover(), palette::text())
+            palette::text()
         } else {
-            (palette::list_bg(), palette::text_weak())
+            palette::text_weak()
         };
-        painter.rect_filled(place, 5.0, ground);
-        if rect.width() <= SWITCH_ICONS {
-            icons::paint(&painter, icon, place.center(), icons::SIZE, colour, ground);
-        } else {
-            let font = FontId::proportional(font::TEXT);
-            let name = crate::ui::elided(&painter, label.to_owned(), font, colour, place.width() - 8.0);
-            painter.galley(place.center() - name.size() / 2.0, name, colour);
+        match name {
+            Some(name) => {
+                let at = pos2(mark.left(), mark.center().y - name.size().y / 2.0);
+                painter.galley(at, name, colour);
+            }
+            None => {
+                icons::paint(&painter, icon, mark.center(), icons::SIZE, colour, palette::panel_bg());
+            }
+        }
+        if on {
+            painter.hline(
+                mark.x_range(),
+                rect.bottom() + 1.0,
+                egui::Stroke::new(2.0, palette::accent()),
+            );
         }
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, label)
@@ -339,7 +365,8 @@ pub fn switch(ui: &mut Ui, rect: Rect, browse: &mut Browse) -> bool {
             *browse = which;
             changed = true;
         }
-        if rect.width() <= SWITCH_ICONS {
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if by_icons {
             resp.on_hover_text(label);
         }
     }
@@ -585,6 +612,47 @@ mod tests {
     use super::*;
     use crate::library::Track;
     use crate::library::genres::Own;
+
+    /// The other list is chosen by a click on its name or its icon, none
+    /// by one past them.
+    #[test]
+    fn the_switch_goes_by_its_words() {
+        for width in [SWITCH_ICONS, 154.0, 400.0] {
+            let rect = Rect::from_min_size(pos2(6.0, 5.0), vec2(width, 26.0));
+            let mut renderer = crate::ui::raster::Renderer::new(1.0);
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 36.0));
+            let mut click = |x: f32| {
+                let pos = pos2(x, rect.center().y);
+                let mut browse = Browse::Artists;
+                let mut changed = false;
+                for pressed in [None, Some(true), Some(false)] {
+                    renderer.events.push(egui::Event::PointerMoved(pos));
+                    if let Some(pressed) = pressed {
+                        renderer.events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                    renderer.frame_ui(screen, palette::panel_bg(), |ui| {
+                        changed |= switch(ui, rect, &mut browse);
+                    });
+                }
+                assert_eq!(changed, browse == Browse::Genres);
+                changed
+            };
+            assert!(!click(rect.left() + 4.0), "the chosen one, {width}");
+            let mut x = rect.left();
+            while x < rect.right() && !click(x) {
+                x += 6.0;
+            }
+            assert!(x < rect.right(), "the other one, {width}");
+            if width == 400.0 {
+                assert!(!click(rect.right() - 4.0), "past the names");
+            }
+        }
+    }
 
     fn lib() -> Library {
         let t = |path: &str, artist: &str, album: &str, genre: &str| Track {
