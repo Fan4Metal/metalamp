@@ -2,8 +2,9 @@
 //! "N. Artist – Title" and the length of each, the entry playing in the
 //! accent, the total at the bottom. Rows are selected as in the tables
 //! (Ctrl, Shift), dragged to another place, removed with Delete; a double
-//! click or Enter plays one; the right button opens a menu. The playlists'
-//! button lists the saved playlists and those of the library's folders (a
+//! click or Enter plays one; the right button opens a menu. Where there is
+//! no library's column for them (`ui/playlists.rs`), the playlists' button
+//! lists the saved playlists and those of the library's folders (a
 //! click opens one, the cross deletes or takes it out). Under the list,
 //! the cover of the track playing (a button in the bar hides it; a click
 //! on it opens the file info), or in its place the track's lyrics (the
@@ -72,6 +73,8 @@ pub struct PlaylistView {
     /// The window shows no library (the player and playlist layout): its
     /// "Go to" items are left out.
     pub no_library: bool,
+    /// The library's column has the playlists: no button for them here.
+    pub lists_elsewhere: bool,
     /// The rows: their line's template (`title_format`), and whether the
     /// numbers and the lengths are shown (the settings', set by the app).
     pub format: String,
@@ -352,7 +355,6 @@ pub fn show(
         online,
     } = under;
     let mut actions = Vec::new();
-    shelf.refresh(library, hidden);
     if pv.revision != player.queue.revision {
         // The list changed elsewhere: indices no longer mean the same rows,
         // unless only more of the mix came after them.
@@ -423,14 +425,17 @@ pub fn show(
     {
         *panel_shown = !*panel_shown;
     }
-    playlists_menu(
-        &mut bar,
-        pv,
-        shelf,
-        !player.queue.is_empty(),
-        hidden.len(),
-        &mut actions,
-    );
+    if !pv.lists_elsewhere {
+        shelf.refresh(library, hidden);
+        playlists_menu(
+            &mut bar,
+            pv,
+            shelf,
+            !player.queue.is_empty(),
+            hidden.len(),
+            &mut actions,
+        );
+    }
     // Less the cross that clears it.
     let width = if pv.query.is_empty() {
         f32::INFINITY

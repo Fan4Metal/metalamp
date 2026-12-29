@@ -110,6 +110,8 @@ pub enum LibraryAction {
     Playlist(PathBuf, crate::ui::playlists::Do),
     /// Save the playlist under a name.
     SavePlaylist(String),
+    /// Save it to a file of one's choice.
+    ExportPlaylist,
     /// Put back the playlists of the library's folders taken out.
     ShowHiddenPlaylists,
     /// Show a genre, as the tags spell it, in the genres' column.

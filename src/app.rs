@@ -557,6 +557,7 @@ impl App {
                 let action = crate::ui::playlist::PlaylistAction::SaveAs(name);
                 self.playlist_actions(vec![action], ctx);
             }
+            LibraryAction::ExportPlaylist => self.export_playlist(ctx),
             LibraryAction::ShowHiddenPlaylists => {
                 let action = crate::ui::playlist::PlaylistAction::ShowHidden;
                 self.playlist_actions(vec![action], ctx);
@@ -3031,6 +3032,11 @@ impl eframe::App for App {
         }
         let alone = self.settings.window_layout == WindowLayout::Playlist && !mini;
         self.playlist_view.no_library = alone;
+        // The library's column has them, once there is one (at the start,
+        // until the library is read, there is to be).
+        let empty = self.loaded && !self.scanning() && self.library.tracks.is_empty();
+        self.playlist_view.lists_elsewhere =
+            !alone && !self.settings.library_folders.is_empty() && !empty;
         self.playlist_view
             .format
             .clone_from(&self.settings.playlist_format);

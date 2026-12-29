@@ -3,7 +3,7 @@
 //! folders (`player::playlists::Shelf`), with their tracks and length. One
 //! chosen shows its albums and, in its order, its tracks; a double click
 //! opens it whole in place of the playlist. Under the list, the button that
-//! saves the playlist under a name.
+//! saves the playlist under a name or to a file.
 
 use std::path::{Path, PathBuf};
 
@@ -151,9 +151,8 @@ pub fn pane(
         list.max.y = note.top();
         outside_note(ui, note, p.outside);
     }
-    if let Some(name) = save_button(ui, foot.shrink2(vec2(8.0, 5.0)), &mut lv.save_name, lv.can_save) {
-        actions.push(LibraryAction::SavePlaylist(name));
-    }
+    let button = foot.shrink2(vec2(8.0, 5.0));
+    actions.extend(save_button(ui, button, &mut lv.save_name, lv.can_save));
 
     let columns = [
         Column::left(tr!("Playlist", "Плейлист")),
@@ -290,9 +289,9 @@ fn outside_note(ui: &mut Ui, rect: Rect, n: u32) {
         ));
 }
 
-/// The button that saves the playlist, and its form; the name to save it
-/// under.
-fn save_button(ui: &mut Ui, button: Rect, name: &mut String, any: bool) -> Option<String> {
+/// The button that saves the playlist (`any`: it has something to save),
+/// and its form: the name to save it under, or a file of one's choice.
+fn save_button(ui: &mut Ui, button: Rect, name: &mut String, any: bool) -> Option<LibraryAction> {
     let painter = ui.painter().clone();
     let resp = ui.interact(button, ui.id().with("save_playlist"), Sense::click());
     let ground = if resp.hovered() {
@@ -318,14 +317,19 @@ fn save_button(ui: &mut Ui, button: Rect, name: &mut String, any: bool) -> Optio
         .align(egui::RectAlign::TOP_START)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            saved = crate::ui::playlist::save_form(ui, name, any);
+            saved = crate::ui::playlist::save_form(ui, name, any).map(LibraryAction::SavePlaylist);
+            ui.separator();
+            let file = egui::Button::new(tr!("Save to a file…", "Сохранить в файл…"));
+            if ui.add_enabled(any, file).clicked() {
+                saved = Some(LibraryAction::ExportPlaylist);
+            }
             if saved.is_some() {
                 ui.close();
             }
         });
     resp.on_hover_text(tr!(
-        "Saves the playlist on the right under a name",
-        "Сохраняет плейлист, что справа, под названием"
+        "Saves the playlist on the right under a name or to a file",
+        "Сохраняет плейлист, что справа, под названием или в файл"
     ));
     saved
 }
