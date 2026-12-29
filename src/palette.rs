@@ -1364,16 +1364,20 @@ impl Hues {
         if most <= 0.0 { None } else { self.family(hue, &[]) }
     }
 
-    /// The most vivid hue apart from `others`.
+    /// The most vivid hue apart from `others`, by its chroma on the cover
+    /// itself as much as by that shown: lightened for the display, a black
+    /// jacket with a scan's green cast (`#0D170B`) was a rich green on a
+    /// blue cover.
     fn accent(&self, others: &[f32]) -> Option<Family> {
         const LEAST_VIVID: f32 = 0.06;
+        const LEAST_SEEN: f32 = 0.04;
         let score = |f: &Family| {
             let apart = others.iter().map(|&o| hue_apart(f.colour.h, o)).fold(90.0, f32::min);
-            f.vivid * f.share.powf(AREA_POWER) * (0.5 + apart / 180.0)
+            (f.vivid * f.colour.c).sqrt() * f.share.powf(AREA_POWER) * (0.5 + apart / 180.0)
         };
         (0..HUE_BINS)
             .filter_map(|i| self.family(Self::middle(i), others))
-            .filter(|f| f.share >= LEAST_ACCENT && f.vivid >= LEAST_VIVID)
+            .filter(|f| f.share >= LEAST_ACCENT && f.vivid >= LEAST_VIVID && f.colour.c >= LEAST_SEEN)
             .filter(|f| others.iter().all(|&o| hue_apart(f.colour.h, o) >= HUE_APART))
             .max_by(|a, b| score(a).total_cmp(&score(b)))
     }
@@ -3190,6 +3194,12 @@ mod tests {
         // Specks under `LEAST_ACCENT` are no accent.
         let specks = picture(&[(0x2050e0, 999), (0xd02020, 1)]);
         assert!(!has(cover_colours(&specks).unwrap(), 0xd02020));
+        // A black with a scan's green cast is black, not a green accent (the
+        // user's case: a black jacket on a blue cover, a face, a red frame).
+        let jacket = picture(&[(0x258ed5, 700), (0x0d170b, 150), (0xf4f6f8, 130), (0xb35e35, 14), (0xba7090, 6)]);
+        let found = cover_colours(&jacket).unwrap();
+        assert!(hue_near(found[0], 0x258ed5) && has(found, 0xb35e35), "{found:?}");
+        assert!(!has(found, 0x0d170b) && !has(found, 0x318015), "{found:?}");
         // Greys stay greys; a small colour on them is the accent.
         for grey in [&[(0x808080, 100)][..], &[(0xf8f8f8, 50), (0x080808, 50)]] {
             let found = cover_colours(&picture(grey)).unwrap();
