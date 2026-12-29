@@ -908,7 +908,7 @@ visuals! {
     Fireworks,
     /// Curtains of light over the spectrum, swaying.
     Aurora,
-    /// A snowy glade on a winter night (kept as `new_year`): the garlands on its firs lit as
+    /// A snowy glade on New Year's Eve: the garlands on its firs lit as
     /// high as their bands are loud, waves of light on the beats.
     NewYear,
     /// A sheet in a frame, its near edge pushed by the spectrum, stones
@@ -967,7 +967,7 @@ impl Visual {
             Visual::Fire => tr!("Fire", "Огонь"),
             Visual::Fireworks => tr!("Fireworks", "Фейерверк"),
             Visual::Aurora => tr!("Aurora", "Северное сияние"),
-            Visual::NewYear => tr!("Winter night", "Зимняя ночь"),
+            Visual::NewYear => tr!("New Year's Eve", "Новогодняя ночь"),
             Visual::Cloth => tr!("Cloth", "Полотно"),
             Visual::Ripples => tr!("Ripples", "Рябь"),
             Visual::Sand => tr!("Sound sand", "Звуковой песок"),
