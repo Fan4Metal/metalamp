@@ -215,6 +215,14 @@ fn shots() -> Vec<Shot> {
                 a.library_view.go_to_genre(&mut a.settings, "Power Metal");
             })
             .click(80.0, 304.0, Secondary),
+        shot("artists_menu")
+            .with(|s| s.browse = crate::settings::Browse::Artists)
+            .click(80.0, 304.0, Secondary),
+        shot("mix_artist").with(|s| s.browse = crate::settings::Browse::Artists).click(80.0, 304.0, Primary).open(|a, _| {
+            let name = a.library.artists[a.library.artists.len() / 3].name.clone();
+            a.start_mix(crate::library::mix::Source::Artist(name), None);
+            a.player.stop();
+        }),
         shot("mix").open(|a, _| {
             a.library_view.go_to_genre(&mut a.settings, "Power Metal");
             a.start_mix(crate::library::mix::Source::Genre("Power Metal".into()), None);

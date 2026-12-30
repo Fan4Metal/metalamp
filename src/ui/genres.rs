@@ -33,7 +33,7 @@ const SWITCH_GAP: f32 = 16.0;
 /// Between an icon of the switch and its name.
 const SWITCH_ICON_GAP: f32 = 6.0;
 /// The mix's button under the genres.
-const MIX_ROW: f32 = 38.0;
+pub(super) const MIX_ROW: f32 = 38.0;
 
 /// What is chosen: a whole family or decade, one genre (lower-case name) or
 /// year, or a playlist. The years are the albums' (`Album::year`), 0 for
@@ -283,8 +283,8 @@ fn foot_row(ui: &mut Ui, rect: Rect, source: &Source, genres: bool) -> Option<Fo
     mix_button(ui, mix, source).then_some(Foot::Mix)
 }
 
-/// The button that plays a mix of what is chosen.
-fn mix_button(ui: &mut Ui, button: Rect, source: &Source) -> bool {
+/// The button that plays a mix of what is chosen (under the artists too).
+pub(super) fn mix_button(ui: &mut Ui, button: Rect, source: &Source) -> bool {
     let painter = ui.painter().clone();
     let resp = ui.interact(button, ui.id().with("mix_row"), Sense::click());
     let ground = if resp.hovered() {
@@ -314,12 +314,21 @@ fn mix_button(ui: &mut Ui, button: Rect, source: &Source) -> bool {
     let y = button.center().y - galley.size().y / 2.0;
     painter.galley(pos2(left, y), galley, palette::text_bright());
     let clicked = resp.clicked();
-    resp.on_hover_text(tr!(
-        "Plays a playlist picked from this that goes on by itself: what is rated high and the \
-         favourites oftener, some not heard yet, no artist twice in a row",
-        "Играет плейлист, подобранный из этого, и сам его пополняет: чаще — с высокой оценкой \
-         и из избранного, иногда — ещё не слушанное, один исполнитель не идёт подряд"
-    ));
+    resp.on_hover_text(if matches!(source, Source::Artist(_)) {
+        tr!(
+            "Plays a playlist picked from the artist's albums that goes on by itself: what is rated \
+             high and the favourites oftener, some not heard yet, the albums in turns",
+            "Играет плейлист, подобранный из альбомов исполнителя, и сам его пополняет: чаще — с \
+             высокой оценкой и из избранного, иногда — ещё не слушанное, альбомы чередуются"
+        )
+    } else {
+        tr!(
+            "Plays a playlist picked from this that goes on by itself: what is rated high and the \
+             favourites oftener, some not heard yet, no artist twice in a row",
+            "Играет плейлист, подобранный из этого, и сам его пополняет: чаще — с высокой оценкой \
+             и из избранного, иногда — ещё не слушанное, один исполнитель не идёт подряд"
+        )
+    });
     clicked
 }
 

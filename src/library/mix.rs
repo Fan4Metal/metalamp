@@ -1,6 +1,6 @@
 //! A mix: a playlist the program picks from a part of the library (a
-//! family of genres, a genre, a decade, a year, the favourite albums, all of it) and goes on
-//! adding to while it plays (`Source`, `pick`; `player::Queue::mix` keeps
+//! family of genres, a genre, an artist, a decade, a year, the favourite
+//! albums, all of it) and goes on adding to while it plays (`Source`, `pick`; `player::Queue::mix` keeps
 //! which one the list is, `App::follow_mix` tops it up).
 //!
 //! What is picked: tracks rated high, of favourite albums and played
@@ -8,7 +8,8 @@
 //! never; every fourth track is one not heard yet; an artist waits for
 //! `ARTIST_REST` tracks of others, an album for `ALBUM_REST`; an artist of
 //! many albums does not take the mix over; the intros of albums, under a
-//! minute, are left out. Where the part is too small for a rule, the rule
+//! minute, are left out. In an artist's mix it is their albums that take
+//! turns (`Rests`). Where the part is too small for a rule, the rule
 //! gives way, never the mix.
 
 use std::collections::HashSet;
@@ -28,6 +29,9 @@ pub enum Source {
     Family(Family),
     /// A genre: its name as shown.
     Genre(String),
+    /// An artist as the artists' column has them (the albums' artist): the
+    /// name, empty where none is known.
+    Artist(String),
     /// The albums of ten years, by the first, and of one; 0: of none known.
     Decade(u16),
     Year(u16),
@@ -41,6 +45,8 @@ impl Source {
             Source::Favorites => tr!("favourites", "избранное").to_owned(),
             Source::Family(f) => f.name().to_owned(),
             Source::Genre(g) => g.clone(),
+            Source::Artist(a) if a.is_empty() => crate::library::unknown_artist().to_owned(),
+            Source::Artist(a) => a.clone(),
             Source::Decade(d) => crate::ui::years::decade_name(*d),
             Source::Year(y) => crate::ui::years::year_name(*y),
         }
@@ -62,6 +68,10 @@ impl Source {
                     .iter()
                     .any(|&g| genres.list[usize::from(g)].key == key)
             }
+            Source::Artist(name) => library
+                .album_of
+                .get(t as usize)
+                .is_some_and(|&a| library.albums[a as usize].artist.to_lowercase() == name.to_lowercase()),
             Source::Decade(d) => library.year_of(t) / 10 * 10 == *d,
             Source::Year(y) => library.year_of(t) == *y,
         }
@@ -134,6 +144,32 @@ struct Candidate {
     unheard: bool,
 }
 
+/// How many tracks of others come between two of an artist, and of an album.
+struct Rests {
+    artist: usize,
+    album: usize,
+}
+
+impl Rests {
+    /// An artist's mix has no others to wait for: the artist's rest goes
+    /// (guests make a few of the tracks another artist's, "X feat. Y"; were
+    /// the rest kept, those would come first), and the albums take turns,
+    /// each after half of the others. A compilation's artists ("Various
+    /// Artists"), none with half of the tracks, wait as in any mix.
+    fn of(source: &Source, candidates: &[Candidate], of_artist: &std::collections::HashMap<String, f64>) -> Rests {
+        if !matches!(source, Source::Artist(_)) {
+            return Rests { artist: ARTIST_REST, album: ALBUM_REST };
+        }
+        let most = of_artist.values().copied().fold(0.0, f64::max);
+        let one = most * 2.0 >= candidates.len() as f64;
+        let albums: HashSet<u32> = candidates.iter().map(|c| c.album).collect();
+        Rests {
+            artist: if one { 0 } else { ARTIST_REST },
+            album: ALBUM_REST.min(albums.len() / 2),
+        }
+    }
+}
+
 /// `n` tracks for a mix of `source`, in their order; fewer (or none) when
 /// it has no more.
 pub fn pick(source: &Source, from: &From, n: usize, random: &mut Random) -> Vec<TrackId> {
@@ -164,7 +200,8 @@ pub fn pick(source: &Source, from: &From, n: usize, random: &mut Random) -> Vec<
     let used = if fresh >= n {
         used
     } else {
-        listed.iter().rev().take(all.len() / 2).copied().collect()
+        // A single track is not repeated for ever.
+        listed.iter().rev().take((all.len() / 2).max(1)).copied().collect()
     };
 
     let mut candidates: Vec<Candidate> = all
@@ -188,8 +225,11 @@ pub fn pick(source: &Source, from: &From, n: usize, random: &mut Random) -> Vec<
     for c in &candidates {
         *of_artist.entry(c.artist.clone()).or_default() += 1.0;
     }
-    for c in &mut candidates {
-        c.weight /= of_artist[&c.artist].sqrt();
+    let rests = Rests::of(source, &candidates, &of_artist);
+    if rests.artist > 0 {
+        for c in &mut candidates {
+            c.weight /= of_artist[&c.artist].sqrt();
+        }
     }
 
     // The artists and albums of the list's end, then of those picked.
@@ -202,8 +242,8 @@ pub fn pick(source: &Source, from: &From, n: usize, random: &mut Random) -> Vec<
     let mut out = Vec::with_capacity(n);
     while out.len() < n && !candidates.is_empty() {
         let recent = |list: usize, rest: usize| list.saturating_sub(rest);
-        let near_artists = &artists[recent(artists.len(), ARTIST_REST)..];
-        let near_albums = &albums[recent(albums.len(), ALBUM_REST)..];
+        let near_artists = &artists[recent(artists.len(), rests.artist)..];
+        let near_albums = &albums[recent(albums.len(), rests.album)..];
         let new = (listed.len() + out.len()) % UNHEARD_EVERY == UNHEARD_EVERY - 1;
         let artist_ok = |c: &Candidate| !near_artists.contains(&c.artist);
         let album_ok = |c: &Candidate| !near_albums.contains(&c.album);
@@ -376,6 +416,72 @@ mod tests {
     }
 
     #[test]
+    fn an_artists_albums_take_turns_and_guests_do_not_come_first() {
+        let mut tracks = Vec::new();
+        for album in 0..6 {
+            for n in 0..10u16 {
+                tracks.push(Track {
+                    path: format!("a/{album}/{n}.mp3").into(),
+                    artist: if n == 9 { format!("Kamelot feat. {album}") } else { "Kamelot".into() },
+                    album_artist: "Kamelot".into(),
+                    album: format!("Album {album}"),
+                    track: n + 1,
+                    duration_ms: 240_000,
+                    ..Track::default()
+                });
+            }
+        }
+        for name in ["Epica", ""] {
+            tracks.push(Track {
+                path: format!("b/{name}/1.mp3").into(),
+                artist: name.into(),
+                album: "One".into(),
+                duration_ms: 240_000,
+                ..Track::default()
+            });
+        }
+        let library = Library::new(tracks);
+        let genres = Genres::of(&library, &Own::new());
+        let mut stats = Stats::default();
+        // Two albums not heard yet.
+        for album in 0..4 {
+            for n in 0..10 {
+                stats.played(&PathBuf::from(format!("a/{album}/{n}.mp3")), 900 * DAY);
+            }
+        }
+        let track = |p: &PathBuf| &library.tracks[library.by_path[p] as usize];
+        let mut guests = 0;
+        for seed in 1..40 {
+            let mut f = from(&library, &genres, &stats);
+            let mut random = Random::new(seed);
+            for _ in 0..2 {
+                // Whatever the name's case.
+                for t in pick(&Source::Artist("kamelot".into()), &f, 10, &mut random) {
+                    f.list.push(library.tracks[t as usize].path.clone());
+                }
+            }
+            assert_eq!(f.list.iter().collect::<HashSet<_>>().len(), 20);
+            assert!(f.list.iter().all(|p| track(p).album_artist == "Kamelot"));
+            for near in f.list.windows(3) {
+                let albums: HashSet<&str> = near.iter().map(|p| track(p).album.as_str()).collect();
+                assert_eq!(albums.len(), 3);
+            }
+            guests += f.list.iter().filter(|p| track(p).artist != "Kamelot").count();
+        }
+        // A tenth of the tracks, about a tenth of the mixes.
+        assert!((30..150).contains(&guests), "{guests}");
+
+        // A single track comes once.
+        let mut f = from(&library, &genres, &stats);
+        let epica = Source::Artist("Epica".into());
+        let only = pick(&epica, &f, 20, &mut Random::new(5));
+        assert_eq!(only.len(), 1);
+        f.list.push(library.tracks[only[0] as usize].path.clone());
+        assert!(pick(&epica, &f, 10, &mut Random::new(5)).is_empty());
+        assert_eq!(Source::Artist(String::new()).name(), crate::library::unknown_artist());
+    }
+
+    #[test]
     fn liked_oftener_one_star_never_the_last_days_seldom() {
         let library = lib(12);
         let genres = Genres::of(&library, &Own::new());
@@ -444,7 +550,7 @@ mod tests {
 
     #[test]
     fn a_source_is_kept_in_the_settings() {
-        for s in [Source::All, Source::Favorites, Source::Family(Family::Metal), Source::Genre("Рок".into())] {
+        for s in [Source::All, Source::Favorites, Source::Family(Family::Metal), Source::Genre("Рок".into()), Source::Artist("Ария".into())] {
             let text = serde_json::to_string(&s).unwrap();
             assert_eq!(serde_json::from_str::<Source>(&text).unwrap(), s, "{text}");
         }

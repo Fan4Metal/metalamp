@@ -28,6 +28,7 @@ use crate::library::covers::Covers;
 use crate::library::favorites::Favorites;
 use crate::library::filter::{Filter, ViewIcon};
 use crate::library::genres::{Family, Genres, Own};
+use crate::library::mix::Source;
 use crate::library::stats::Stats;
 use crate::player::playlists::Shelf;
 use crate::library::{AlbumId, ArtistId, Library, TrackId, unknown_artist};
@@ -1836,6 +1837,18 @@ fn artists_pane(
 ) {
     lv.artists_rect = Some(rect);
     let Some(view) = &lv.view else { return };
+    // A mix of what is chosen, under the list as under the genres.
+    let source = match view.artist_row {
+        Some(row) => Source::Artist(library.artists[view.artists[row].id as usize].name.clone()),
+        None if view.in_favorites => Source::Favorites,
+        None => Source::All,
+    };
+    let foot = rect.with_min_y(rect.bottom() - genres::MIX_ROW);
+    let rect = rect.with_max_y(foot.top());
+    ui.painter().rect_filled(foot, 0.0, palette::list_bg());
+    if genres::mix_button(ui, foot.shrink2(vec2(8.0, 5.0)), &source) {
+        actions.push(LibraryAction::Mix(source.clone()));
+    }
     let columns = [
         Column::left(tr!("Artist", "Исполнитель")),
         Column::right(tr!("Albums", "Альбомы")),
@@ -1905,7 +1918,8 @@ fn artists_pane(
         lv.focus = Pane::Artists;
     }
     let mut choose = resp.clicked.or(resp.double_clicked).or(resp.secondary);
-    match context_menu(resp.area.as_ref(), resp.secondary.is_some(), "artists", &[]) {
+    match context_menu(resp.area.as_ref(), resp.secondary.is_some(), "artists", &[MenuChoice::Mix]) {
+        Some(MenuChoice::Mix) => actions.push(LibraryAction::Mix(source)),
         Some(MenuChoice::Play) => lv.play_shown = true,
         Some(MenuChoice::Enqueue) => actions.push(LibraryAction::Enqueue(view.tracks.clone())),
         Some(MenuChoice::PlayNext) => actions.push(LibraryAction::PlayNext(view.tracks.clone())),
@@ -2944,7 +2958,7 @@ pub(super) enum MenuChoice {
     /// An album starred, or its star taken away.
     Star,
     Unstar,
-    /// A mix of what is chosen among the genres or years; one of a track's or an
+    /// A mix of what is chosen among the artists, genres or years; one of a track's or an
     /// album's genre.
     Mix,
     MixLike,
