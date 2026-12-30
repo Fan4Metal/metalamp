@@ -1694,7 +1694,7 @@ impl App {
                 artist: a.artist.clone(),
                 album: a.title.clone(),
             },
-            for_info: false,
+            goes: crate::ui::cover_search::Goes::Files,
         };
         self.cover_search.open(ctx, target, self.settings.cover_priority);
     }
@@ -1772,10 +1772,11 @@ impl App {
         }
     }
 
-    /// The search for a cover: asked for by the file info, shown, and what
+    /// The search for a cover: asked for by the file info or the album's
+    /// preparation, shown, and what
     /// it saved or took.
     fn show_cover_search(&mut self, ctx: &egui::Context) {
-        if let Some(target) = self.file_info.find_cover.take() {
+        if let Some(target) = self.file_info.find_cover.take().or_else(|| self.prepare.find_cover.take()) {
             self.cover_search.open(ctx, target, self.settings.cover_priority);
         }
         let how = crate::library::edit::WriteTags {
@@ -1791,8 +1792,11 @@ impl App {
         if done.changed {
             self.place_changed = Some(Instant::now());
         }
-        if let Some(bytes) = self.cover_search.taken.take() {
-            self.file_info.cover_found(bytes);
+        if let Some((to, bytes)) = self.cover_search.taken.take() {
+            match to {
+                crate::ui::cover_search::Goes::Prepare => self.prepare.cover_found(bytes),
+                _ => self.file_info.cover_found(bytes),
+            }
             ctx.request_repaint();
         }
         if let Some(folder) = &done.folder {
@@ -1806,6 +1810,7 @@ impl App {
             self.outside.read_again(ctx);
         }
         self.file_info.covered = self.cover_search.open;
+        self.prepare.covered = self.cover_search.open;
     }
 
     /// Open files to play (Ctrl+O): they replace the playlist.

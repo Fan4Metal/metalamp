@@ -100,15 +100,27 @@ struct Saving {
 pub struct Target {
     pub paths: Vec<PathBuf>,
     pub query: Query,
-    /// The file info asked: the picture is handed over to it.
-    pub for_info: bool,
+    pub goes: Goes,
+}
+
+/// Where the picture chosen goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Goes {
+    /// Into the files and the folder, saved here.
+    #[default]
+    Files,
+    /// To the file info, or the album's preparation, which asked: it is
+    /// handed over and written there.
+    Info,
+    Prepare,
 }
 
 #[derive(Default)]
 pub struct CoverSearch {
     pub open: bool,
-    /// The picture chosen for the file info, for the app to hand over.
-    pub taken: Option<Arc<Vec<u8>>>,
+    /// The picture chosen for the window that asked, for the app to hand
+    /// over.
+    pub taken: Option<(Goes, Arc<Vec<u8>>)>,
     /// The albums gone through, in a column of their own.
     queue: Option<Queue>,
     /// The first cover of the album was chosen by itself, or need not be.
@@ -208,7 +220,7 @@ impl CoverSearch {
                 artist: album.artist.clone(),
                 album: album.title.clone(),
             },
-            for_info: false,
+            goes: Goes::Files,
         });
         self.turn_to(ctx, target.unwrap_or_default());
     }
@@ -906,17 +918,24 @@ impl CoverSearch {
                     format!("Writing… {done} of {total}"),
                     format!("Запись… {done} из {total}")
                 ));
-            } else if self.target.for_info {
-                let text = tr!(
-                    "The cover goes into the file info's window and is written by its Save",
-                    "Обложка попадёт в окно сведений и запишется там кнопкой «Сохранить»"
-                );
+            } else if self.target.goes != Goes::Files {
+                let text = if self.target.goes == Goes::Info {
+                    tr!(
+                        "The cover goes into the file info's window and is written by its Save",
+                        "Обложка попадёт в окно сведений и запишется там кнопкой «Сохранить»"
+                    )
+                } else {
+                    tr!(
+                        "The cover goes into the album's preparation and is written by its Apply",
+                        "Обложка попадёт в подготовку альбома и запишется там кнопкой «Применить»"
+                    )
+                };
                 ui.label(RichText::new(text).size(font::NOTE).color(palette::text_weak()));
             } else if !self.idle() {
                 self.places(ui, settings, acts);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let text = if self.target.for_info {
+                let text = if self.target.goes != Goes::Files {
                     tr!("Take it", "Взять")
                 } else {
                     tr!("Save", "Сохранить")
@@ -1059,7 +1078,7 @@ impl CoverSearch {
         let second = queue.next(side);
         let Some(album) = queue.go(second) else { return };
         let paths = album.paths.clone();
-        self.turn_to(ctx, Target { paths, query, for_info: false });
+        self.turn_to(ctx, Target { paths, query, goes: Goes::Files });
         self.wait(ctx, true);
     }
 
@@ -1074,7 +1093,7 @@ impl CoverSearch {
         let (paths, folder) = self.goes_to(settings);
         !self.busy()
             && matches!(self.chosen, Some((_, Picture::Here(_))))
-            && (self.target.for_info || !paths.is_empty() || folder.is_some())
+            && (self.target.goes != Goes::Files || !paths.is_empty() || folder.is_some())
     }
 
     fn save(
@@ -1088,8 +1107,8 @@ impl CoverSearch {
             return;
         };
         let bytes = Arc::clone(&large.bytes);
-        if self.target.for_info {
-            self.taken = Some(bytes);
+        if self.target.goes != Goes::Files {
+            self.taken = Some((self.target.goes, bytes));
             self.close();
             return;
         }
@@ -1506,7 +1525,7 @@ mod tests {
         // The files lie apart: no folder to put it in.
         search.folder = None;
         assert!(!search.can_save(&settings));
-        search.target.for_info = true;
+        search.target.goes = Goes::Info;
         assert!(search.can_save(&settings));
     }
 }

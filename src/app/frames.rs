@@ -7,6 +7,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::*;
 use crate::settings::{AlbumView, BarLayout};
+use crate::ui::cover_search::Goes;
 use crate::ui::settings::Page;
 
 const WINDOW: Vec2 = vec2(1280.0, 800.0);
@@ -323,11 +324,36 @@ fn shots() -> Vec<Shot> {
             let folder = track(a).parent().expect("a folder").to_path_buf();
             a.prepare_folder(&folder, c);
         }),
+        shot("prepare_files").open(|a, c| {
+            let folder = track(a).parent().expect("a folder").to_path_buf();
+            a.prepare_folder(&folder, c);
+            a.prepare.unfold(c, true);
+        }),
+        shot("prepare_small").sized(900.0, 560.0).open(|a, c| {
+            let folder = track(a).parent().expect("a folder").to_path_buf();
+            a.prepare_folder(&folder, c);
+        }),
     ];
+    // An album of one's own, with more to be changed.
+    if let Some(folder) = std::env::var_os("METALAMP_ALBUM") {
+        let folder = PathBuf::from(folder);
+        let found = folder.clone();
+        all.push(shot("prepare_album").open(move |a, c| a.prepare_folder(&folder, c)));
+        // With a cover as found on the internet: a square of one colour.
+        all.push(shot("prepare_found").open(move |a, c| {
+            a.prepare_folder(&found, c);
+            a.prepare.wait();
+            let mut jpeg = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(900, 900, image::Rgb([90, 40, 160]))
+                .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+                .expect("a picture");
+            a.prepare.cover_found(Arc::new(jpeg.into_inner()));
+        }));
+    }
     // The search for a cover asks its sites (METALAMP_ONLINE=1): of a
     // well-known album, whatever the library holds.
     if std::env::var_os("METALAMP_ONLINE").is_some() {
-        let look = |artist: &'static str, album: &'static str, for_info: bool, choose: bool| {
+        let look = |artist: &'static str, album: &'static str, info: bool, choose: bool| {
             move |a: &mut App, c: &egui::Context| {
                 let target = crate::ui::cover_search::Target {
                     paths: self::album(a),
@@ -335,7 +361,7 @@ fn shots() -> Vec<Shot> {
                         artist: artist.into(),
                         album: album.into(),
                     },
-                    for_info,
+                    goes: if info { Goes::Info } else { Goes::Files },
                 };
                 a.cover_search.open(c, target, a.settings.cover_priority);
                 a.cover_search.wait(c, choose);

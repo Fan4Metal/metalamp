@@ -1793,7 +1793,7 @@ impl InfoView {
                     .unwrap_or_default(),
                 album: of(edit::Key::Album, ItemKey::AlbumTitle).unwrap_or_default(),
             },
-            for_info: true,
+            goes: super::cover_search::Goes::Info,
         }
     }
 

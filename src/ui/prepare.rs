@@ -1,8 +1,10 @@
 //! The album's preparation window ("Prepare the album…" in an album's
 //! menu, "Prepare an album from a folder…" in the folders' menu): the
-//! preset in use, and what it would do as a table of each file's fields
-//! before and after (`library::prepare::plan`, worked out again at every
-//! change of the preset), Apply at the bottom, then what was done. The
+//! preset in use, the album's cover and fields (a value typed goes into
+//! every file; a cover chosen among its pictures or found on the
+//! internet), and what will change as a table of the fields before and
+//! after (`library::prepare::plan`, worked out again at every change of the
+//! preset), in short or by file, Apply at the bottom, then what was done. The
 //! presets are edited in a window of their own (`PresetEditor`): a list of
 //! them and their settings in tabs (tags, cover, names, folder).
 //!
@@ -31,14 +33,23 @@ use crate::ui::settings::{LevelCombo, card, divider, round_widgets, row, section
 
 /// The window's size, when the program's window has room for it.
 const SIZE: egui::Vec2 = vec2(980.0, 700.0);
+/// The heading's hint is left out in a window lower than this.
+const HINT: f32 = 600.0;
+/// The room the line of the buttons takes, with the gap over it.
+const FOOT: f32 = 40.0;
 /// The room the buttons under the table take (Cancel and Apply, or
 /// Open the folder and Close).
 const BUTTONS: f32 = 250.0;
 /// The table's first column: the field's name.
 const NAME: f32 = 150.0;
-/// The window's rows' names (preset, album, genre, masks), so that what
-/// follows them lines up.
-const ROW_NAME: f32 = 112.0;
+/// The names of the album's fields, so that what follows them lines up.
+const ROW_NAME: f32 = 140.0;
+/// The table's last column: how many files a change is of.
+const FILES: f32 = 64.0;
+/// The album's cover beside its fields.
+const COVER: f32 = 122.0;
+/// A line's height: what is in it stands on one level, buttons or words.
+const LINE: f32 = 26.0;
 /// The preset editor's size.
 const EDITOR: egui::Vec2 = vec2(900.0, 640.0);
 /// The editor's list of presets.
@@ -67,8 +78,6 @@ pub struct PrepareWindow {
     known: Known,
     /// The album's genre and masks this time.
     this: ThisAlbum,
-    /// The genre typed for this album.
-    own_genre: String,
     /// The masks typed for this album.
     own_file_mask: String,
     own_folder_mask: String,
@@ -80,6 +89,8 @@ pub struct PrepareWindow {
     outcome: Option<Outcome>,
     /// Apply was clicked: the app starts it (`start`).
     start_asked: bool,
+    /// The table: each file's own changes, not the album's gathered.
+    by_file: bool,
     /// The files that change alone.
     only_changes: bool,
     editor: PresetEditor,
@@ -89,6 +100,12 @@ pub struct PrepareWindow {
     /// clicked in it was not taken.
     picking: bool,
     pick_error: Option<String>,
+    /// A cover is to be looked for on the internet: the app opens the
+    /// window for it and hands the picture taken to `cover_found`.
+    pub find_cover: Option<super::cover_search::Target>,
+    /// That window lies over this one and has the keys (set by the app
+    /// each frame).
+    pub covered: bool,
 }
 
 struct Applying {
@@ -128,6 +145,7 @@ impl PrepareWindow {
             open: true,
             title,
             known,
+            by_file: self.by_file,
             only_changes: self.only_changes,
             ..PrepareWindow::default()
         };
@@ -160,6 +178,32 @@ impl PrepareWindow {
             Ok(_) => self.reading = Some(rx),
             Err(e) => log::error!("cannot start the preparation's thread: {e}"),
         }
+    }
+
+    fn take_source(&mut self, mut source: Source) {
+        source.known = std::mem::take(&mut self.known);
+        self.made = std::mem::take(&mut source.made);
+        self.source = Some(Arc::new(source));
+        self.reading = None;
+    }
+
+    /// The album's files waited for (the pictures of `app/frames.rs`).
+    #[cfg(test)]
+    pub fn wait(&mut self) {
+        if let Some(source) = self.reading.take().and_then(|rx| rx.recv().ok()) {
+            self.take_source(source);
+        }
+    }
+
+    /// As the pictures of `app/frames.rs` want it: the table by file, the
+    /// fields from the names unfolded.
+    #[cfg(test)]
+    pub fn unfold(&mut self, ctx: &egui::Context, by_file: bool) {
+        self.by_file = by_file;
+        let id = egui::Id::new("prepare_names");
+        let mut names = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, true);
+        names.set_open(true);
+        names.store(ctx);
     }
 
     /// Apply was clicked: the plan to be done, for the app to see whether
@@ -224,12 +268,9 @@ impl PrepareWindow {
     pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings) -> Shown {
         let mut shown = Shown::default();
         if let Some(rx) = &self.reading
-            && let Ok(mut source) = rx.try_recv()
+            && let Ok(source) = rx.try_recv()
         {
-            source.known = std::mem::take(&mut self.known);
-            self.made = std::mem::take(&mut source.made);
-            self.source = Some(Arc::new(source));
-            self.reading = None;
+            self.take_source(source);
         }
         self.thumbs.poll(ctx);
         if let Some(applying) = &self.applying {
@@ -293,6 +334,9 @@ impl PrepareWindow {
                 let size = super::modal_size(ctx, SIZE, 12.0 + 18.0);
                 ui.set_width(size.x);
                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                let top = ui.cursor().top();
+                // What is left for the table (or the report) over the buttons.
+                let left = |ui: &Ui| (top + size.y - FOOT - ui.cursor().top()).max(120.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(tr!("Prepare the album", "Подготовка альбома"))
@@ -310,64 +354,47 @@ impl PrepareWindow {
                         }
                     });
                 });
-                ui.add_space(4.0);
-                // Under the heading: the preset's, the album's, the genre's
-                // and the two masks' rows.
-                let body = (size.y - 250.0).max(200.0);
                 if let Some(outcome) = &self.outcome {
                     let plan = self.plan.as_ref().map(|(_, _, p)| p.clone());
-                    report(ui, outcome, plan.as_deref(), body);
-                } else {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        ui.horizontal(|ui| {
-                            row_name(ui, tr!("Preset", "Пресет"));
-                            let names: Vec<String> =
-                                settings.prepare_presets.iter().map(|p| p.name.clone()).collect();
-                            egui::ComboBox::from_id_salt("prepare_preset")
-                                .width(220.0)
-                                .selected_text(settings.prepare_preset.clone())
-                                .show_level(ui, |ui| {
-                                    for name in names {
-                                        if ui
-                                            .selectable_label(settings.prepare_preset == name, &name)
-                                            .clicked()
-                                        {
-                                            settings.prepare_preset = name;
-                                            shown.changed = true;
-                                        }
-                                    }
-                                });
-                            if ui.button(tr!("Edit the presets…", "Настроить пресеты…")).clicked() {
-                                self.editor.open = true;
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.checkbox(
-                                    &mut self.only_changes,
-                                    tr!("Only the files that change", "Только изменяемые файлы"),
-                                );
-                            });
-                        });
-                    });
-                    ui.add_enabled_ui(!busy, |ui| {
-                        self.album_row(ui);
-                        self.genre_row(ui);
-                        self.mask_row(ui, false);
-                        self.mask_row(ui, true);
-                    });
                     ui.add_space(4.0);
+                    let height = left(ui);
+                    report(ui, outcome, plan.as_deref(), height);
+                } else {
+                    if size.y >= HINT {
+                        let hint = tr!(
+                            "Check the album's fields and cover, look at what will change, and click Apply. Until then no file is touched.",
+                            "Проверьте поля и обложку альбома, посмотрите, что изменится, и нажмите «Применить». До этого файлы не меняются."
+                        );
+                        ui.add(egui::Label::new(RichText::new(hint).size(font::NOTE).color(palette::text_weak())).truncate());
+                    }
+                    ui.add_space(2.0);
+                    ui.spacing_mut().interact_size.y = LINE;
+                    ui.add_enabled_ui(!busy, |ui| {
+                        shown.changed |= self.preset_row(ui, settings);
+                        self.album_card(ui);
+                    });
+                    ui.add_space(2.0);
+                    self.table_head(ui);
+                    ui.spacing_mut().interact_size.y = 18.0;
+                    let height = left(ui);
                     match (&self.plan, &self.source) {
                         (Some((profile, _, plan)), Some(source)) => {
                             let covers = Covers {
                                 source,
                                 thumbs: &mut self.thumbs,
-                                touches: profile.tag_cover != TagCover::Keep || profile.cover_file != CoverFile::Keep,
-                                pick: &mut self.picking,
+                                touches: touches_cover(profile),
                             };
-                            preview(ui, plan, covers, body - 30.0, self.only_changes, &mut self.this)
+                            ui.add_enabled_ui(!busy, |ui| {
+                                if self.by_file {
+                                    file_table(ui, plan, height, self.only_changes);
+                                } else {
+                                    album_table(ui, plan, covers, height, &mut self.this.extras_kept);
+                                }
+                            });
                         }
                         _ => {
-                            ui.allocate_ui(vec2(ui.available_width(), body), |ui| {
-                                ui.set_min_height(body);
+                            ui.allocate_ui(vec2(ui.available_width(), height), |ui| {
+                                ui.set_min_height(height);
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     ui.label(tr!("Reading the tags…", "Чтение тегов…"));
@@ -436,6 +463,7 @@ impl PrepareWindow {
         if !busy
             && !self.editor.open
             && !self.picking
+            && !self.covered
             && modal.is_top_modal
             && !modal.any_popup_open
             && ctx.memory(|m| m.focused().is_none())
@@ -451,180 +479,371 @@ impl PrepareWindow {
             self.plan = None;
             self.made.clear();
             self.picking = false;
+            self.find_cover = None;
             self.thumbs = Thumbs::default();
         }
         shown
     }
 
-    /// The album's genre this time: as the preset says, as it is, or one's
-    /// own (typed, or chosen among the library's); then what most files
-    /// have now and will have.
-    fn genre_row(&mut self, ui: &mut Ui) {
+    /// The preset in use, and the button to edit them; true when another
+    /// was chosen.
+    fn preset_row(&mut self, ui: &mut Ui, settings: &mut Settings) -> bool {
+        let mut changed = false;
         ui.horizontal(|ui| {
-            row_name(ui, tr!("Genre", "Жанр"));
-            let mode = match &self.this.genre {
-                GenreChoice::Preset => 0,
-                GenreChoice::Keep => 1,
-                GenreChoice::Own(_) => 2,
-            };
-            if ui
-                .selectable_label(mode == 0, tr!("By the preset", "По пресету"))
-                .clicked()
-            {
-                self.this.genre = GenreChoice::Preset;
-            }
-            if ui.selectable_label(mode == 1, tr!("As it is", "Как есть")).clicked() {
-                self.this.genre = GenreChoice::Keep;
-            }
-            if ui.selectable_label(mode == 2, tr!("Own", "Свой")).clicked() {
-                if self.own_genre.is_empty()
-                    && let Some((_, _, plan)) = &self.plan
-                {
-                    self.own_genre = plan.genre.1.clone();
-                }
-                self.this.genre = GenreChoice::Own(self.own_genre.clone());
-            }
-            if mode == 2 {
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut self.own_genre)
-                        .desired_width(260.0)
-                        .hint_text(tr!("the album's genre", "жанр альбома")),
-                );
-                let genres = self.source.as_ref().map(|s| s.known.genres.clone()).unwrap_or_default();
-                // The genres like what the field holds (each of its parts:
-                // "Acoustic / Melodic Modern Metal" is two), then all of
-                // them: the whole text matched none, and the menu was empty.
-                let parts: Vec<String> = self
-                    .own_genre
-                    .split([';', ',', '/', '|'])
-                    .map(|p| p.trim().to_lowercase())
-                    .filter(|p| !p.is_empty())
-                    .collect();
-                let like: Vec<&String> = genres
-                    .iter()
-                    .filter(|g| {
-                        let g = g.to_lowercase();
-                        parts.iter().any(|p| g.contains(p.as_str()) || p.contains(g.as_str()))
-                    })
-                    .collect();
-                let mut chosen = None;
-                ui.menu_button(tr!("Choose…", "Выбрать…"), |ui| {
-                    ui.set_min_width(220.0);
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        let mut item = |ui: &mut Ui, g: &String| {
-                            if ui.button(g).clicked() {
-                                chosen = Some(g.clone());
-                                ui.close();
-                            }
-                        };
-                        if !like.is_empty() {
-                            ui.label(
-                                RichText::new(tr!("Like the field", "Похожие"))
-                                    .size(font::NOTE)
-                                    .color(palette::text_weak()),
-                            );
-                            for g in &like {
-                                item(ui, g);
-                            }
-                            ui.separator();
-                            ui.label(
-                                RichText::new(tr!("All the genres", "Все жанры"))
-                                    .size(font::NOTE)
-                                    .color(palette::text_weak()),
-                            );
+            ui.add_space(CARD);
+            row_name(ui, tr!("Preset", "Пресет"));
+            egui::ComboBox::from_id_salt("prepare_preset")
+                .width(220.0)
+                .selected_text(settings.prepare_preset.clone())
+                .show_level(ui, |ui| {
+                    for preset in &settings.prepare_presets {
+                        if ui
+                            .selectable_label(settings.prepare_preset == preset.name, &preset.name)
+                            .clicked()
+                        {
+                            settings.prepare_preset.clone_from(&preset.name);
+                            changed = true;
                         }
-                        for g in &genres {
-                            item(ui, g);
-                        }
-                    });
-                })
-                .response
-                .on_hover_text(tr!("The library's genres", "Жанры библиотеки"));
-                // Only what is typed or chosen sets one's own genre: a click
-                // on "By the preset" or "As it is" in this frame stands.
-                let picked = chosen.is_some();
-                if let Some(g) = chosen {
-                    self.own_genre = g;
-                }
-                if field.changed() || picked {
-                    self.this.genre = GenreChoice::Own(self.own_genre.clone());
+                    }
+                });
+            if ui.button(tr!("Edit the presets…", "Настроить пресеты…")).clicked() {
+                self.editor.open = true;
+            }
+            let what = tr!(
+                "The rules for the tags, the cover and the names",
+                "Правила для тегов, обложки и имён"
+            );
+            ui.add(egui::Label::new(RichText::new(what).size(font::NOTE).color(palette::text_weak())).truncate());
+        });
+        changed
+    }
+
+    /// The line over the table: the album's changes gathered, or each
+    /// file's.
+    fn table_head(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.add_space(CARD);
+            ui.label(
+                RichText::new(tr!("What will change", "Что изменится"))
+                    .size(font::HEAD)
+                    .strong()
+                    .color(palette::text_bright()),
+            );
+            ui.add_space(8.0);
+            let n = self.source.as_ref().map_or(0, |s| s.files.len());
+            for (by_file, name) in [
+                (false, tr!("In short", "Кратко").to_owned()),
+                (true, tr!(format!("By file ({n})"), format!("По файлам ({n})"))),
+            ] {
+                if ui.selectable_label(self.by_file == by_file, name).clicked() {
+                    self.by_file = by_file;
                 }
             }
-            if let Some((_, _, plan)) = &self.plan {
-                let (before, after) = &plan.genre;
+            if self.by_file {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let colour = if before == after {
-                        palette::text_weak()
-                    } else {
-                        palette::accent()
-                    };
-                    let dash = |t: &str| if t.is_empty() { "—".to_owned() } else { t.to_owned() };
-                    ui.add(egui::Label::new(RichText::new(dash(after)).color(colour)).truncate());
-                    ui.label(RichText::new("»").color(palette::text_weak()));
-                    ui.add(
-                        egui::Label::new(RichText::new(dash(before)).color(palette::text()))
-                            .truncate(),
+                    ui.checkbox(
+                        &mut self.only_changes,
+                        tr!("Only the files that change", "Только изменяемые файлы"),
                     );
                 });
             }
         });
     }
-}
 
-impl PrepareWindow {
-    /// The album, its artist and year: what most files will have, and a
-    /// value typed goes into every file (in the accent, with a × to go
-    /// back to what the preset makes).
-    fn album_row(&mut self, ui: &mut Ui) {
+    /// The album: its cover, and beside it the fields that go into every
+    /// file, all of one kind (`own_field`), and the cover's line; under
+    /// them, folded, the fields read from the names.
+    fn album_card(&mut self, ui: &mut Ui) {
+        egui::Frame::new()
+            .fill(palette::card_bg())
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(CARD as i8, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    self.cover_picture(ui);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        self.album_fields(ui);
+                        self.cover_line(ui);
+                    });
+                });
+                self.names_part(ui);
+            });
+    }
+
+    /// The cover the album will have, larger in its tooltip.
+    fn cover_picture(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let made = self.plan.as_ref().and_then(|(.., p)| p.cover.as_ref()).map(|c| c.made.data.clone());
+        // The preset leaves the covers alone: the tags' one.
+        let bytes = made.or_else(|| {
+            let mut all = self.source.as_ref()?.candidates.iter();
+            all.find(|c| c.kind == Kind::Tag).map(|c| c.bytes.clone())
+        });
+        let pic = bytes.map_or(Pic::None, |b| self.thumbs.of_bytes(&ctx, &b));
+        let (rect, resp) = ui.allocate_exact_size(vec2(COVER, COVER), egui::Sense::hover());
+        if matches!(pic, Pic::None) {
+            super::no_cover(ui.painter(), rect, 4.0);
+        } else {
+            paint_pic(ui.painter(), rect, &pic);
+        }
+        larger(resp, &pic);
+    }
+
+    /// The album, its artist, year and genre: what most files will have,
+    /// and a value typed goes into every file (in the accent, with an
+    /// arrow to go back to what the preset makes).
+    fn album_fields(&mut self, ui: &mut Ui) {
         // Shown while the tags are read too, empty, so the window does not
         // jump when they come.
         let plan = self.plan.as_ref().map(|(_, _, p)| p.clone());
         let planned = |f: fn(&Plan) -> &String| plan.as_deref().map(f).cloned().unwrap_or_default();
+        let own = |ui: &mut Ui, this: &mut ThisAlbum, key: edit::Key, planned: String, width: f32| {
+            let Some(slot) = this.own_mut(key) else { return };
+            let typed = slot.is_some();
+            if let Some(new) = own_field(ui, slot.clone().unwrap_or(planned), typed, width) {
+                *slot = Some(new);
+            }
+            if way_back(ui, typed) {
+                *slot = None;
+            }
+        };
+        // What a line has beside its name and the way back.
+        let room = |ui: &Ui| (ui.available_width() - BACK).max(60.0);
+        for (key, planned) in [
+            (edit::Key::Album, planned(|p| &p.album)),
+            (edit::Key::AlbumArtist, planned(|p| &p.album_artist)),
+        ] {
+            ui.horizontal(|ui| {
+                row_name(ui, key.label());
+                let width = room(ui);
+                own(ui, &mut self.this, key, planned, width);
+            });
+        }
         ui.horizontal(|ui| {
-            let fields = [
-                (edit::Key::Album, planned(|p| &p.album), 0.45),
-                (edit::Key::AlbumArtist, planned(|p| &p.album_artist), 0.35),
-                (edit::Key::Year, planned(|p| &p.year), 0.0),
-            ];
-            // The fields share what the labels and the year leave.
-            let room = (ui.available_width() - 420.0).max(200.0);
-            for (n, (key, planned, share)) in fields.into_iter().enumerate() {
-                if n == 0 {
-                    row_name(ui, key.label());
-                } else {
-                    ui.label(key.label());
-                }
-                let Some(slot) = self.this.own_mut(key) else {
-                    continue;
-                };
-                let typed = slot.is_some();
-                let mut text = slot.clone().unwrap_or(planned);
-                let width = if share > 0.0 { room * share } else { 50.0 };
-                let mut field = egui::TextEdit::singleline(&mut text).desired_width(width);
-                if typed {
-                    field = field.text_color(palette::accent());
-                }
-                let resp = ui.add(field).on_hover_text(tr!(
-                    "What most files will have; a value typed goes into every file",
-                    "Что будет у большинства файлов; введённое значение ставится во все файлы"
-                ));
-                if resp.changed() {
-                    *slot = Some(text);
-                }
-                if typed
-                    && super::settings::tool(
-                        ui,
-                        tr!("As the preset makes it", "Как получается по пресету"),
-                        true,
-                        Icon::RotateLeft,
-                    )
-                    .clicked()
-                {
-                    *slot = None;
-                }
-                ui.add_space(6.0);
+            row_name(ui, edit::Key::Year.label());
+            own(ui, &mut self.this, edit::Key::Year, planned(|p| &p.year), 56.0);
+            ui.label(edit::Key::Genre.label());
+            let choose = tr!("Choose…", "Выбрать…");
+            let words = egui::WidgetText::from(choose);
+            let words = words.into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button).size().x;
+            let button = words + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x;
+            let width = (room(ui) - button).max(60.0);
+            let (text, typed) = match &self.this.genre {
+                GenreChoice::Own(g) => (g.clone(), true),
+                GenreChoice::Keep => (planned(|p| &p.genre.1), true),
+                GenreChoice::Preset => (planned(|p| &p.genre.1), false),
+            };
+            let new = own_field(ui, text.clone(), typed, width);
+            let picked = self.genre_menu(ui, choose, &text);
+            if way_back(ui, typed) {
+                self.this.genre = GenreChoice::Preset;
+            } else if let Some(genre) = picked.or(new.map(GenreChoice::Own)) {
+                self.this.genre = genre;
             }
         });
+    }
+
+    /// The library's genres to choose from, those like the field's first,
+    /// and the files' own left as they are.
+    fn genre_menu(&self, ui: &mut Ui, label: &str, text: &str) -> Option<GenreChoice> {
+        let empty = Vec::new();
+        let genres = self.source.as_ref().map_or(&empty, |s| &s.known.genres);
+        let mut chosen = None;
+        ui.menu_button(label, |ui| {
+            ui.set_min_width(240.0);
+            let keep = self.this.genre == GenreChoice::Keep;
+            if ui
+                .selectable_label(keep, tr!("Leave the files' genres as they are", "Оставить жанры файлов как есть"))
+                .clicked()
+            {
+                chosen = Some(GenreChoice::Keep);
+                ui.close();
+            }
+            ui.separator();
+            // The genres like what the field holds (each of its parts:
+            // "Acoustic / Melodic Modern Metal" is two), then all of
+            // them: the whole text matched none, and the menu was empty.
+            let parts: Vec<String> = text
+                .split([';', ',', '/', '|'])
+                .map(|p| p.trim().to_lowercase())
+                .filter(|p| !p.is_empty())
+                .collect();
+            let like: Vec<&String> = genres
+                .iter()
+                .filter(|g| {
+                    let g = g.to_lowercase();
+                    parts.iter().any(|p| g.contains(p.as_str()) || p.contains(g.as_str()))
+                })
+                .collect();
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                let mut item = |ui: &mut Ui, g: &String| {
+                    if ui.button(g).clicked() {
+                        chosen = Some(GenreChoice::Own(g.clone()));
+                        ui.close();
+                    }
+                };
+                let heading = |ui: &mut Ui, text: &str| {
+                    ui.label(RichText::new(text).size(font::NOTE).color(palette::text_weak()));
+                };
+                if !like.is_empty() {
+                    heading(ui, tr!("Like the field", "Похожие"));
+                    for g in &like {
+                        item(ui, g);
+                    }
+                    ui.separator();
+                    heading(ui, tr!("All the genres", "Все жанры"));
+                }
+                for g in genres {
+                    item(ui, g);
+                }
+            });
+        })
+        .response
+        .on_hover_text(tr!("The library's genres", "Жанры библиотеки"));
+        chosen
+    }
+
+    /// The cover's line: another chosen among the album's pictures or
+    /// looked for on the internet, the way back to the preset's, and which
+    /// it is.
+    fn cover_line(&mut self, ui: &mut Ui) {
+        let plan = self.plan.as_ref().map(|(profile, _, plan)| (touches_cover(profile), plan.clone()));
+        let source = self.source.clone();
+        ui.horizontal(|ui| {
+            row_name(ui, tr!("Cover", "Обложка"));
+            let touches = plan.as_ref().is_some_and(|(t, _)| *t);
+            let offered = source
+                .as_ref()
+                .is_some_and(|s| !s.candidates.is_empty() || !s.nested.is_empty());
+            // Said when the plan is there, not while the tags are read.
+            let off = |resp: egui::Response, why: &str| match &plan {
+                Some(_) => resp.on_disabled_hover_text(why),
+                None => resp,
+            };
+            let left_alone = tr!(
+                "The preset leaves both the tags' covers and the cover's file as they are",
+                "Пресет не трогает ни обложки в тегах, ни файл обложки"
+            );
+            let choose = ui
+                .add_enabled(touches && offered, egui::Button::new(tr!("Choose…", "Выбрать…")))
+                .on_hover_text(tr!(
+                    "Among the pictures of the folder, its subfolders and the tags",
+                    "Среди картинок папки, её подпапок и тегов"
+                ));
+            let none = tr!("The folder and the tags hold no pictures", "В папке и тегах нет картинок");
+            if off(choose, if touches { none } else { left_alone }).clicked() {
+                self.picking = true;
+            }
+            let find = ui
+                .add_enabled(touches, egui::Button::new(find_label()))
+                .on_hover_text(tr!("On iTunes and Deezer", "В iTunes и Deezer"));
+            if off(find, left_alone).clicked() {
+                self.find_cover = self.cover_target();
+            }
+            let (Some((_, plan)), Some(source)) = (&plan, &source) else { return };
+            if plan.cover_chosen
+                && super::settings::tool(
+                    ui,
+                    tr!("Back to the cover the preset takes", "Вернуть обложку, которую выбирает пресет"),
+                    true,
+                    Icon::RotateLeft,
+                )
+                .clicked()
+            {
+                self.this.cover = None;
+            }
+            let text = match &plan.cover {
+                _ if !touches => RichText::new(tr!("left as it is", "не меняется")).color(palette::text_weak()),
+                None => RichText::new(tr!("not found", "не найдена")).color(palette::error()),
+                Some(c) => {
+                    let from = format!("{}, {}×{}", cover_from(source, c), c.size.0, c.size.1);
+                    let colour = if plan.cover_chosen { palette::accent() } else { palette::text_weak() };
+                    RichText::new(from).color(colour)
+                }
+            };
+            ui.add(egui::Label::new(text).truncate());
+        });
+    }
+
+    /// What a cover is looked for by: the album and its artist as the
+    /// files will have them.
+    fn cover_target(&self) -> Option<super::cover_search::Target> {
+        let (.., plan) = self.plan.as_ref()?;
+        let source = self.source.as_ref()?;
+        let text = |typed: &Option<String>, planned: &String| {
+            let typed = typed.as_deref().map(str::trim).filter(|t| !t.is_empty());
+            typed.unwrap_or(planned).to_owned()
+        };
+        let mut artist = text(&self.this.album_artist, &plan.album_artist);
+        if artist.is_empty() {
+            let mut tags = source.files.iter().filter_map(|f| f.tag.as_ref().ok());
+            artist = tags
+                .find_map(|t| Some(t.main[edit::Key::Artist as usize].trim()).filter(|a| !a.is_empty()))
+                .unwrap_or_default()
+                .to_owned();
+        }
+        Some(super::cover_search::Target {
+            paths: source.files.iter().map(|f| f.path.clone()).collect(),
+            query: crate::library::cover_search::Query {
+                artist,
+                album: text(&self.this.album, &plan.album),
+            },
+            goes: super::cover_search::Goes::Prepare,
+        })
+    }
+
+    /// The picture taken in the window `find_cover` asked for: the album's
+    /// cover this time.
+    pub fn cover_found(&mut self, bytes: Arc<Vec<u8>>) {
+        let Some(source) = &mut self.source else { return };
+        let found = prepare::found_candidate(bytes);
+        if found.size.is_none() {
+            return;
+        }
+        self.this.cover = Some(found.from.clone());
+        if !source.candidates.iter().any(|c| c.from == found.from) {
+            Arc::make_mut(source).candidates.push(found);
+        }
+        self.picking = false;
+        self.pick_error = None;
+    }
+
+    /// The fields read from the names of the files and the folder, folded
+    /// under a line that says what was read: they are needed seldom.
+    fn names_part(&mut self, ui: &mut Ui) {
+        let id = egui::Id::new("prepare_names");
+        let state = |ui: &Ui| {
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+        };
+        let status = self.plan.as_ref().map(|(.., plan)| names_status(plan));
+        let (_, clicked, _) = state(ui)
+            .show_header(ui, |ui| {
+                let resp = ui
+                    .add(
+                        egui::Label::new(tr!("Fields from the names", "Поля из имён файлов и папки"))
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tr!(
+                        "Empty fields can be read from the names of the files and the folder by masks",
+                        "Пустые поля можно взять из имён файлов и папки по маскам"
+                    ));
+                if let Some((text, colour)) = status {
+                    ui.add(egui::Label::new(RichText::new(text).size(font::NOTE).color(colour)).truncate());
+                }
+                resp.clicked()
+            })
+            .body(|ui| {
+                self.mask_row(ui, false);
+                self.mask_row(ui, true);
+            });
+        if clicked.inner {
+            let mut state = state(ui);
+            state.toggle(ui);
+            state.store(ui.ctx());
+        }
     }
 
     /// The masks the files' names (or the folder's) are read by this time:
@@ -638,9 +857,9 @@ impl PrepareWindow {
         let plan = self.plan.as_ref().map(|(_, _, p)| p.clone());
         ui.horizontal(|ui| {
             let label = if folder {
-                tr!("Folder's name", "Имя папки")
+                tr!("Folder's name", "Из имени папки")
             } else {
-                tr!("Files' names", "Имена файлов")
+                tr!("Files' names", "Из имён файлов")
             };
             row_name(ui, label).on_hover_text(tr!(
                 "Fields read from the names by masks (the preset's tab \"From the names\")",
@@ -689,6 +908,91 @@ impl PrepareWindow {
             }
         });
     }
+}
+
+/// The margin of the cards at the sides; what is outside them lines up
+/// with what is in them.
+const CARD: f32 = 10.0;
+
+/// The room a field's way back takes, with the field's own margins.
+const BACK: f32 = super::settings::TOOL + 8.0 + 8.0;
+
+/// The preset changes the tags' covers or the cover's file.
+fn touches_cover(profile: &Profile) -> bool {
+    profile.tag_cover != TagCover::Keep || profile.cover_file != CoverFile::Keep
+}
+
+/// The button that looks for a cover on the internet.
+fn find_label() -> &'static str {
+    tr!("Find on the internet…", "Найти в интернете…")
+}
+
+/// Where the album's cover is from.
+fn cover_from(source: &Source, cover: &prepare::CoverPlan) -> String {
+    match cover.kind {
+        Kind::Tag => tr!("from the tags", "из тегов").to_owned(),
+        Kind::Found => tr!("from the internet", "из интернета").to_owned(),
+        Kind::Picture => shown_path(&source.folder, &cover.from),
+    }
+}
+
+/// A field of the album: `text` as it will be, in the accent when it is
+/// `typed` here over what the preset makes (`way_back` goes back to that).
+/// What was typed in this frame.
+fn own_field(ui: &mut Ui, mut text: String, typed: bool, width: f32) -> Option<String> {
+    let mut field = egui::TextEdit::singleline(&mut text).desired_width(width);
+    if typed {
+        field = field.text_color(palette::accent());
+    }
+    let resp = ui.add(field).on_hover_text(tr!(
+        "What most files will have; a value typed goes into every file",
+        "Что будет у большинства файлов; введённое значение ставится во все файлы"
+    ));
+    resp.changed().then_some(text)
+}
+
+/// The arrow back to what the preset makes, at the end of a field's line
+/// while something is `typed` there; its place is kept, so that the line
+/// does not move as it comes. True when it was clicked.
+fn way_back(ui: &mut Ui, typed: bool) -> bool {
+    if typed {
+        let back = tr!("As the preset makes it", "Как получается по пресету");
+        super::settings::tool(ui, back, true, Icon::RotateLeft).clicked()
+    } else {
+        ui.allocate_exact_size(vec2(super::settings::TOOL, 24.0), egui::Sense::hover());
+        false
+    }
+}
+
+/// What was read from the names, in the line their part is folded under.
+fn names_status(plan: &Plan) -> (String, egui::Color32) {
+    let mut files: Vec<&str> = Vec::new();
+    for key in edit::Key::ALL {
+        if plan.files.iter().any(|f| f.from_name.contains(&key)) {
+            files.push(key.label());
+        }
+    }
+    let folder: Vec<&str> = plan.from_folder.iter().map(|k| k.label()).collect();
+    let mut said = Vec::new();
+    if !files.is_empty() {
+        let names = files.join(", ");
+        said.push(tr!(format!("from the files: {names}"), format!("из имён файлов: {names}")));
+    }
+    if !folder.is_empty() {
+        let names = folder.join(", ");
+        said.push(tr!(format!("from the folder: {names}"), format!("из имени папки: {names}")));
+    }
+    if !said.is_empty() {
+        return (said.join("; "), palette::accent());
+    }
+    let text = if !plan.file_masks_tried && !plan.folder_masks_tried {
+        tr!("not read", "не берутся")
+    } else if plan.file_masks.is_empty() && plan.folder_mask.is_none() {
+        tr!("nothing read: no mask fits the names", "ничего не взято: имена не подходят под маски")
+    } else {
+        tr!("not needed: the fields are filled", "не понадобились: поля уже заполнены")
+    };
+    (text.to_owned(), palette::text_weak())
 }
 
 /// A row's name, `ROW_NAME` wide.
@@ -829,35 +1133,32 @@ fn summary(plan: &Plan) -> String {
         )
         .to_owned();
     }
-    let total = plan.files.len();
-    let mut parts = vec![tr!(
-        format!("tags written: {} of {total} {}", plan.writes(), files_word(total)),
-        format!(
-            "теги записываются: {} из {total} {}",
-            plan.writes(),
-            crate::i18n::ru_plural(total as u64, "файла", "файлов", "файлов")
-        )
-    )];
-    if plan.renames() > 0 {
+    let mut parts = Vec::new();
+    let tags = plan.writes();
+    if tags > 0 {
         parts.push(tr!(
-            format!("files renamed: {}", plan.renames()),
-            format!("файлов переименовывается: {}", plan.renames())
+            format!("tags ({tags} {})", files_word(tags)),
+            format!("теги ({tags} {})", crate::i18n::ru_plural(tags as u64, "файл", "файла", "файлов"))
         ));
+    }
+    if plan.renames() > 0 {
+        parts.push(tr!(format!("files' names ({})", plan.renames()), format!("имена файлов ({})", plan.renames())));
     }
     if plan.new_folder.is_some() {
-        parts.push(tr!("the folder renamed", "папка переименовывается").to_owned());
+        parts.push(tr!("the folder's name", "имя папки").to_owned());
     }
     if plan.cover_file.is_some() {
-        let name = cover_file_name(plan);
-        parts.push(tr!(format!("{name} written"), format!("{name} записывается")));
+        parts.push(cover_file_name(plan));
     }
     if !plan.extras.is_empty() {
+        let n = plan.extras.len();
         parts.push(tr!(
-            format!("other files {}: {}", extras_where(plan), plan.extras.len()),
-            format!("прочие файлы {}: {}", extras_where(plan), plan.extras.len())
+            format!("other files {} ({n})", extras_where(plan)),
+            format!("прочие файлы {} ({n})", extras_where(plan))
         ));
     }
-    parts.join(" · ")
+    let parts = parts.join(", ");
+    tr!(format!("Will change: {parts}"), format!("Изменятся: {parts}"))
 }
 
 /// "file" or "files" after a number, in English.
@@ -876,36 +1177,49 @@ fn picture(size: (u32, u32), bytes: usize) -> String {
     format!("{}×{}, {}", size.0, size.1, crate::format::size(bytes as u64))
 }
 
-/// The table's columns: the field's name, before, after.
-fn widths(ui: &Ui) -> [f32; 3] {
-    let rest = ((ui.available_width() - NAME - 16.0) / 2.0).max(80.0);
-    [NAME, rest, rest]
+/// The table's columns: the field's name, before, after and, with
+/// `files`, how many files the change is of.
+fn widths(ui: &Ui, files: bool) -> [f32; 4] {
+    let last = if files { FILES } else { 0.0 };
+    let rest = ((ui.available_width() - NAME - last - 24.0) / 2.0).max(80.0);
+    [NAME, rest, rest, last]
 }
 
-/// A row of the table: its three cells, and a tooltip for its name (the
-/// tag's own code of a field removed).
+/// A row of the table: its three cells, how many files it is of (in the
+/// album's table), and a tooltip for its name (the tag's own code of a
+/// field removed).
 struct Row {
     cells: [RichText; 3],
+    files: String,
     hint: Option<String>,
 }
 
 impl From<[RichText; 3]> for Row {
     fn from(cells: [RichText; 3]) -> Row {
-        Row { cells, hint: None }
+        Row {
+            cells,
+            files: String::new(),
+            hint: None,
+        }
     }
 }
 
 /// A row of the table: each cell cut with "…" to its column (whole in
-/// the tooltip); `hint` the tooltip of the name and the new value.
-fn table_row(ui: &mut Ui, widths: [f32; 3], cells: [RichText; 3], hint: Option<&str>) {
+/// the tooltip); its hint the tooltip of the name and the new value.
+fn table_row(ui: &mut Ui, widths: [f32; 4], row: Row) {
+    let Row { cells: [name, before, after], files, hint } = row;
+    let cells = [name, before, after, RichText::new(files).color(palette::text_weak())];
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         for (i, (w, text)) in widths.into_iter().zip(cells).enumerate() {
+            if w == 0.0 {
+                continue;
+            }
             ui.allocate_ui_with_layout(vec2(w, 18.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_width(w);
                 let resp = ui.add(egui::Label::new(text).truncate());
                 if i != 1
-                    && let Some(hint) = hint
+                    && let Some(hint) = &hint
                 {
                     resp.on_hover_text(hint);
                 }
@@ -930,6 +1244,7 @@ fn removed_row(item: &Item) -> Row {
             before,
             RichText::new(tr!("removed", "удаляется")).color(palette::text_weak()),
         ],
+        files: String::new(),
         hint,
     }
 }
@@ -962,6 +1277,7 @@ fn old_tag_row(old: &[String; edit::MAIN]) -> Row {
             before,
             RichText::new(tr!("removed", "удаляется")).color(palette::text_weak()),
         ],
+        files: String::new(),
         hint: Some(hint),
     }
 }
@@ -1053,7 +1369,14 @@ fn same(name: &str, now: &str) -> Row {
 
 /// A group of the table: its heading (a name and a note on the right),
 /// then its rows.
-fn group(ui: &mut Ui, heading: &str, note: RichText, rows: Vec<Row>, more: impl FnOnce(&mut Ui, [f32; 3])) {
+fn group(
+    ui: &mut Ui,
+    heading: &str,
+    note: RichText,
+    files: bool,
+    rows: Vec<Row>,
+    more: impl FnOnce(&mut Ui, [f32; 4]),
+) {
     egui::Frame::new()
         .fill(palette::card_bg())
         .corner_radius(6.0)
@@ -1078,108 +1401,349 @@ fn group(ui: &mut Ui, heading: &str, note: RichText, rows: Vec<Row>, more: impl 
             });
             if !rows.is_empty() {
                 ui.add_space(2.0);
-                let w = widths(ui);
+                let w = widths(ui, files);
                 for row in rows {
-                    table_row(ui, w, row.cells, row.hint.as_deref());
+                    table_row(ui, w, row);
                 }
             }
-            let w = widths(ui);
+            let w = widths(ui, files);
             more(ui, w);
         });
     ui.add_space(4.0);
 }
 
-/// What the plan would do: the warnings, the album (folder, cover, other
-/// files), then each file, as the fields before and after.
 /// What the table's cover rows need beside the plan.
 struct Covers<'a> {
     source: &'a Source,
     thumbs: &'a mut Thumbs,
     /// The preset changes the tags' covers or the cover's file.
     touches: bool,
-    /// "Choose…" clicked.
-    pick: &'a mut bool,
 }
 
-fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: bool, this: &mut ThisAlbum) {
-    let kept = &mut this.extras_kept;
-    let cover = &mut this.cover;
-    for w in &plan.warnings {
-        ui.label(RichText::new(w).size(font::NOTE).color(palette::error()));
+/// A change of the tags in all the files it is of.
+struct Gathered {
+    name: String,
+    /// The tag's code of a field removed (two may be named alike).
+    code: String,
+    /// The values, each once, in the files' order.
+    before: Vec<String>,
+    /// None: removed.
+    after: Option<Vec<String>>,
+    files: usize,
+    /// The last file counted.
+    last: usize,
+    hint: Option<String>,
+}
+
+/// The changes of the files' tags, each once whatever the number of files
+/// it is made in: the fields in their order, then what is removed. Ten
+/// files with the same two fields removed were twenty rows to read.
+fn gathered(plan: &Plan) -> Vec<Gathered> {
+    let mut all: Vec<Gathered> = Vec::new();
+    let mut put = |file: usize, name: &str, code: &str, before: &str, after: Option<&str>, hint: Option<String>| {
+        let at = all
+            .iter()
+            .position(|g| g.name == name && g.code == code && g.after.is_some() == after.is_some())
+            .unwrap_or_else(|| {
+                all.push(Gathered {
+                    name: name.to_owned(),
+                    code: code.to_owned(),
+                    before: Vec::new(),
+                    after: after.map(|_| Vec::new()),
+                    files: 0,
+                    last: usize::MAX,
+                    hint,
+                });
+                all.len() - 1
+            });
+        let g = &mut all[at];
+        let add = |list: &mut Vec<String>, value: &str| {
+            if !list.iter().any(|v| v == value) {
+                list.push(value.to_owned());
+            }
+        };
+        add(&mut g.before, before);
+        if let (Some(list), Some(after)) = (&mut g.after, after) {
+            add(list, after);
+        }
+        if g.last != file {
+            g.files += 1;
+            g.last = file;
+        }
+    };
+    let files = || plan.files.iter().enumerate().filter(|(_, f)| f.writes());
+    for key in edit::Key::ALL {
+        for (i, f) in files() {
+            for (_, before, after) in f.fields.iter().filter(|(k, ..)| *k == key) {
+                put(i, key.label(), "", before, Some(after), field_hint(plan, f, key));
+            }
+        }
     }
-    // The columns' names, over the table.
+    for (i, f) in files() {
+        for item in &f.removed {
+            let name = item_name(item);
+            let hint = (name != item.code).then(|| item.code.clone());
+            put(i, &name, &item.code, &item.value.replace(['\r', '\n'], " "), None, hint);
+        }
+        if f.other_tags {
+            put(i, "ID3v1 / APE", "", tr!("present", "есть"), None, None);
+        }
+        if !f.old_tags.is_empty() {
+            let hint = old_tag_row(&f.old_tags[0]).hint;
+            put(i, tr!("Old ID3v2 tag", "Старый тег ID3v2"), "", tr!("present", "есть"), None, hint);
+        }
+    }
+    all
+}
+
+/// Values of several files in a cell: the first few, a dash for an empty
+/// one.
+fn several(values: &[String]) -> String {
+    const SOME: usize = 3;
+    let mut text = values
+        .iter()
+        .take(SOME)
+        .map(|v| if v.is_empty() { "—" } else { v.as_str() })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if values.len() > SOME {
+        text.push_str(", …");
+    }
+    text
+}
+
+/// How many of the album's files a row is of.
+fn of_files(n: usize, total: usize) -> String {
+    if n == total {
+        tr!("all", "все").to_owned()
+    } else {
+        tr!(format!("{n} of {total}"), format!("{n} из {total}"))
+    }
+}
+
+impl Gathered {
+    fn row(self, total: usize) -> Row {
+        let differ = self.before.len() > 1 || self.after.as_ref().is_some_and(|a| a.len() > 1);
+        let mut row = match &self.after {
+            Some(after) => change(&self.name, &several(&self.before), &several(after)),
+            None => {
+                let empty = self.before.iter().all(String::is_empty);
+                Row::from([
+                    RichText::new(&self.name).color(palette::text_weak()),
+                    if empty {
+                        RichText::new(tr!("(empty)", "(пусто)")).color(palette::text_weak())
+                    } else {
+                        RichText::new(several(&self.before)).color(palette::text())
+                    },
+                    RichText::new(tr!("removed", "удаляется")).color(palette::text_weak()),
+                ])
+            }
+        };
+        row.files = of_files(self.files, total);
+        let differ = differ.then(|| {
+            tr!(
+                "The files' values differ: each is shown by file",
+                "У файлов разные значения: каждое показано на вкладке «По файлам»"
+            )
+            .to_owned()
+        });
+        row.hint = match (self.hint, differ) {
+            (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+            (a, b) => a.or(b),
+        };
+        row
+    }
+}
+
+/// What needs a look before Apply: the plan's warnings, the files not
+/// written and the fields missing, each with its number of files.
+fn attention(plan: &Plan) -> Vec<String> {
+    let total = plan.files.len();
+    let mut all = plan.warnings.clone();
+    let mut skipped: Vec<(&str, usize)> = Vec::new();
+    for why in plan.files.iter().filter_map(|f| f.skip.as_deref()) {
+        match skipped.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, n)) => *n += 1,
+            None => skipped.push((why, 1)),
+        }
+    }
+    all.extend(skipped.into_iter().map(|(why, n)| {
+        tr!(
+            format!("Tags not written in {n} of {total} files: {why}"),
+            format!("Теги не записываются у файлов: {n} из {total}. Причина: {why}")
+        )
+    }));
+    for need in Need::ALL {
+        let n = plan.files.iter().filter(|f| f.missing.contains(&need)).count();
+        if n > 0 {
+            let name = need.label();
+            all.push(tr!(
+                format!("Missing in {n} of {total} files: {name}"),
+                format!("Не заполнено у файлов: {n} из {total}. Поле: {name}")
+            ));
+        }
+    }
+    all
+}
+
+/// `attention`, over either table.
+fn attention_group(ui: &mut Ui, plan: &Plan) {
+    let all = attention(plan);
+    if all.is_empty() {
+        return;
+    }
+    egui::Frame::new()
+        .fill(palette::card_bg())
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::symmetric(CARD as i8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let title = tr!("Worth a look", "Обратите внимание");
+            ui.label(RichText::new(title).strong().color(palette::error()));
+            for text in all {
+                ui.add(egui::Label::new(RichText::new(text).color(palette::text())).wrap());
+            }
+        });
+    ui.add_space(4.0);
+}
+
+/// The table's columns' names, then the table, scrolled, `height` in all.
+fn scrolled(ui: &mut Ui, id: &str, height: f32, files: bool, add: impl FnOnce(&mut Ui)) {
+    let top = ui.cursor().top();
     ui.horizontal(|ui| {
-        ui.add_space(10.0);
-        let w = widths(ui);
+        ui.add_space(CARD);
+        // The table's cards have the margin on the right too, and the
+        // scroll bar beside them.
+        let mut w = widths(ui, files);
+        for w in &mut w[1..3] {
+            *w = (*w - (CARD + 6.0) / 2.0).max(1.0);
+        }
         let head = |t: &str| RichText::new(t).size(font::NOTE).strong().color(palette::text_weak());
-        table_row(
-            ui,
-            [w[0], w[1], w[2] - 10.0],
-            [
-                head(tr!("Field", "Поле")),
-                head(tr!("Before", "Было")),
-                head(tr!("After", "Станет")),
-            ],
-            None,
-        );
+        let mut row = Row::from([
+            head(tr!("Field", "Поле")),
+            head(tr!("Before", "Было")),
+            head(tr!("After", "Станет")),
+        ]);
+        row.files = tr!("Files", "Файлы").to_owned();
+        table_row(ui, w, row);
     });
-    let height = (height - 24.0 - 18.0 * plan.warnings.len() as f32).max(120.0);
+    let height = (height - (ui.cursor().top() - top)).max(90.0);
     egui::ScrollArea::vertical()
-        .id_salt("prepare_preview")
+        .id_salt(id)
         .max_height(height)
         .min_scrolled_height(height)
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            // The album.
-            let mut rows = Vec::new();
-            let folder = name_of(&plan.folder);
-            match &plan.new_folder {
-                Some(to) => {
-                    // Made anew from the tags by the template: the old name
-                    // is not cut, it is replaced.
-                    let made = tr!(
-                        format!("Made from the tags by the template \"{}\"", plan.folder_template),
-                        format!("Собрано из тегов по шаблону «{}»", plan.folder_template)
-                    );
-                    let hint = match cut_hint(plan) {
-                        Some(cut) => format!("{made}\n\n{cut}"),
-                        None => made,
-                    };
-                    let mut row = change(tr!("Folder", "Папка"), &folder, &name_of(to));
-                    row.hint = Some(hint);
-                    rows.push(row);
-                }
-                None if !plan.folder_unnamed.is_empty() => rows.push(kept_name(
-                    tr!("Folder", "Папка"),
-                    &folder,
-                    &plan.folder_unnamed,
-                )),
-                None => rows.push(same(tr!("Folder", "Папка"), &folder)),
+        .show(ui, add);
+}
+
+fn unchanged() -> RichText {
+    RichText::new(tr!("as it is", "без изменений")).color(palette::text_weak())
+}
+
+/// What becomes of the album, in short: the tags' changes gathered, the
+/// names of the folder and the files, the other files, the covers (the
+/// one it will have is over the table already).
+fn album_table(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, kept: &mut Vec<PathBuf>) {
+    let total = plan.files.len();
+    scrolled(ui, "prepare_album_table", height, true, |ui| {
+        attention_group(ui, plan);
+
+        let rows: Vec<Row> = gathered(plan).into_iter().map(|g| g.row(total)).collect();
+        let note = if rows.is_empty() {
+            unchanged()
+        } else {
+            changes_note(rows.len())
+        };
+        group(ui, tr!("Tags", "Теги"), note, true, rows, |_, _| {});
+
+        let mut rows = vec![folder_row(plan)];
+        let renamed: Vec<&prepare::FilePlan> = plan.files.iter().filter(|f| f.rename.is_some()).collect();
+        let files = tr!("Files' names", "Имена файлов");
+        // A few as an example: all of them are by file.
+        const SOME: usize = 3;
+        for (i, f) in renamed.iter().take(SOME).enumerate() {
+            let name = if i == 0 { files } else { "" };
+            let to = f.rename.as_deref().map(name_of).unwrap_or_default();
+            let mut row = change(name, &name_of(&f.path), &to);
+            if i == 0 {
+                row.files = of_files(renamed.len(), total);
             }
-            group(
-                ui,
-                tr!("Album", "Альбом"),
+            rows.push(row);
+        }
+        if renamed.is_empty() {
+            rows.push(Row::from([
+                RichText::new(files).color(palette::text_weak()),
+                RichText::new(plan.files.first().map(|f| name_of(&f.path)).unwrap_or_default()).color(palette::text()),
+                unchanged(),
+            ]));
+        } else if renamed.len() > SOME {
+            let n = renamed.len() - SOME;
+            rows.push(Row::from([
+                RichText::new(""),
                 RichText::new(tr!(
-                    format!("{} {}", plan.files.len(), files_word(plan.files.len())),
-                    format!("файлов: {}", plan.files.len())
+                    format!("and {n} more: see By file"),
+                    format!("и ещё {n}: на вкладке «По файлам»")
                 ))
                 .color(palette::text_weak()),
-                rows,
-                |ui, w| {
-                    extras_row(ui, w, plan, kept);
-                    cover_rows(
-                        ui,
-                        w,
-                        plan,
-                        covers.source,
-                        covers.thumbs,
-                        covers.touches,
-                        cover,
-                        covers.pick,
-                    )
-                },
-            );
+                RichText::new(""),
+            ]));
+        }
+        let same = plan.new_folder.is_none() && renamed.is_empty() && plan.extras.is_empty();
+        let note = if same { unchanged() } else { RichText::new("") };
+        group(ui, tr!("Folder and files", "Папка и файлы"), note, true, rows, |ui, w| {
+            extras_row(ui, w, plan, kept);
+        });
 
+        let written = plan.files.iter().any(|f| f.cover) || plan.cover_file.is_some();
+        let note = if written { RichText::new("") } else { unchanged() };
+        group(ui, tr!("Cover", "Обложка"), note, true, Vec::new(), |ui, w| {
+            cover_rows(ui, w, plan, covers.source, covers.thumbs, covers.touches);
+        });
+    });
+}
+
+fn changes_note(n: usize) -> RichText {
+    RichText::new(tr!(format!("changes: {n}"), format!("изменений: {n}"))).color(palette::accent())
+}
+
+/// The folder's row: its new name, made anew from the tags by the
+/// template (the old one is not cut, it is replaced).
+fn folder_row(plan: &Plan) -> Row {
+    let name = tr!("Folder", "Папка");
+    let folder = name_of(&plan.folder);
+    match &plan.new_folder {
+        Some(to) => {
+            let made = tr!(
+                format!("Made from the tags by the template \"{}\"", plan.folder_template),
+                format!("Собрано из тегов по шаблону «{}»", plan.folder_template)
+            );
+            let mut row = change(name, &folder, &name_of(to));
+            row.hint = Some(match cut_hint(plan) {
+                Some(cut) => format!("{made}\n\n{cut}"),
+                None => made,
+            });
+            row
+        }
+        None if !plan.folder_unnamed.is_empty() => kept_name(name, &folder, &plan.folder_unnamed),
+        None => same(name, &folder),
+    }
+}
+
+/// A field's tooltip: where its value was read, and what was cut from the
+/// album's title.
+fn field_hint(plan: &Plan, f: &prepare::FilePlan, key: edit::Key) -> Option<String> {
+    let read = read_hint(plan, f, key);
+    let cut = (key == edit::Key::Album).then(|| cut_hint(plan)).flatten();
+    match (read, cut) {
+        (Some(r), Some(c)) => Some(format!("{r}\n\n{c}")),
+        (r, c) => r.or(c),
+    }
+}
+
+/// Each file's own changes, the fields before and after.
+fn file_table(ui: &mut Ui, plan: &Plan, height: f32, only_changes: bool) {
+    scrolled(ui, "prepare_file_table", height, false, |ui| {
+            attention_group(ui, plan);
             // The files.
             let mut hidden = 0;
             for f in &plan.files {
@@ -1200,12 +1764,7 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                 }
                 for (key, before, after) in &f.fields {
                     let mut row = change(key.label(), before, after);
-                    let read = read_hint(plan, f, *key);
-                    let cut = (*key == edit::Key::Album).then(|| cut_hint(plan)).flatten();
-                    row.hint = match (read, cut) {
-                        (Some(r), Some(c)) => Some(format!("{r}\n\n{c}")),
-                        (r, c) => r.or(c),
-                    };
+                    row.hint = field_hint(plan, f, *key);
                     rows.push(row);
                 }
                 rows.extend(f.removed.iter().map(removed_row));
@@ -1237,9 +1796,7 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                 }
                 let note = match &f.skip {
                     Some(why) => RichText::new(why).color(palette::error()),
-                    None if !f.changes() => {
-                        RichText::new(tr!("as it is", "без изменений")).color(palette::text_weak())
-                    }
+                    None if !f.changes() => unchanged(),
                     None => {
                         let n = f.fields.len()
                             + usize::from(f.rename.is_some())
@@ -1247,11 +1804,10 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
                             + usize::from(f.cover)
                             + usize::from(f.other_tags)
                             + f.old_tags.len();
-                        RichText::new(tr!(format!("changes: {n}"), format!("изменений: {n}")))
-                            .color(palette::accent())
+                        changes_note(n)
                     }
                 };
-                group(ui, &name_of(&f.path), note, rows, |_, _| {});
+                group(ui, &name_of(&f.path), note, false, rows, |_, _| {});
             }
             if hidden > 0 {
                 ui.label(
@@ -1273,7 +1829,7 @@ fn preview(ui: &mut Ui, plan: &Plan, covers: Covers, height: f32, only_changes: 
 /// into a tick each (unticked, it is left where it is this time), and
 /// where they go. They were a row of the table and, under the group, a
 /// list of the same files to tick: twice.
-fn extras_row(ui: &mut Ui, w: [f32; 3], plan: &Plan, kept: &mut Vec<PathBuf>) {
+fn extras_row(ui: &mut Ui, w: [f32; 4], plan: &Plan, kept: &mut Vec<PathBuf>) {
     if plan.extras_offered.is_empty() {
         return;
     }
@@ -1705,18 +2261,28 @@ fn paint_pic(painter: &egui::Painter, rect: egui::Rect, pic: &Pic) {
     }
 }
 
-/// A row of the table with pictures: the name, with what `name` adds
-/// under it; before and after, each a picture (none: its lines alone)
-/// beside its lines, the picture larger in its tooltip.
-fn picture_row(ui: &mut Ui, w: [f32; 3], name: impl FnOnce(&mut Ui), cells: [(Pic, Vec<RichText>); 2]) {
+/// A picture larger in its tooltip.
+fn larger(resp: egui::Response, pic: &Pic) {
+    if let Pic::Ready(texture) = pic {
+        let big = texture.size_vec2().max_elem().min(THUMB as f32);
+        resp.on_hover_ui(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(big, big), egui::Sense::hover());
+            paint_pic(ui.painter(), rect, pic);
+        });
+    }
+}
+
+/// A row of the table with pictures: the name; before and after, each a
+/// picture (none: its lines alone) beside its lines, the picture larger
+/// in its tooltip.
+fn picture_row(ui: &mut Ui, w: [f32; 4], name: &str, cells: [(Pic, Vec<RichText>); 2]) {
     ui.add_space(3.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.allocate_ui_with_layout(vec2(w[0], PIC), Layout::top_down(Align::Min), |ui| {
             ui.set_width(w[0]);
             ui.set_min_height(PIC);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            name(ui);
+            ui.add(egui::Label::new(RichText::new(name).color(palette::text_weak())).truncate());
         });
         for ((pic, lines), w) in cells.into_iter().zip([w[1], w[2]]) {
             ui.allocate_ui_with_layout(vec2(w, PIC), Layout::left_to_right(Align::Center), |ui| {
@@ -1725,13 +2291,7 @@ fn picture_row(ui: &mut Ui, w: [f32; 3], name: impl FnOnce(&mut Ui), cells: [(Pi
                 if !matches!(pic, Pic::None) {
                     let (rect, resp) = ui.allocate_exact_size(vec2(PIC, PIC), egui::Sense::hover());
                     paint_pic(ui.painter(), rect, &pic);
-                    if let Pic::Ready(texture) = &pic {
-                        let big = texture.size_vec2().max_elem().min(THUMB as f32);
-                        resp.on_hover_ui(|ui| {
-                            let (rect, _) = ui.allocate_exact_size(vec2(big, big), egui::Sense::hover());
-                            paint_pic(ui.painter(), rect, &pic);
-                        });
-                    }
+                    larger(resp, &pic);
                 }
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -1805,19 +2365,8 @@ fn tile(ui: &mut Ui, pic: &Pic, title: &str, sub: &str, chosen: bool, preset: bo
 }
 
 /// The album cover's rows of the table: what the tags hold and get, the
-/// cover's file now and written; under the name, "Choose…" and, when one
-/// was chosen, back to the preset's.
-#[allow(clippy::too_many_arguments)]
-fn cover_rows(
-    ui: &mut Ui,
-    w: [f32; 3],
-    plan: &Plan,
-    source: &Source,
-    thumbs: &mut Thumbs,
-    touches: bool,
-    cover: &mut Option<PathBuf>,
-    pick: &mut bool,
-) {
+/// cover's file now and written.
+fn cover_rows(ui: &mut Ui, w: [f32; 4], plan: &Plan, source: &Source, thumbs: &mut Thumbs, touches: bool) {
     let ctx = ui.ctx().clone();
     let weak = |t: String| RichText::new(t).color(palette::text_weak());
     let plain = |t: String| RichText::new(t).color(palette::text());
@@ -1828,20 +2377,13 @@ fn cover_rows(
         let before = match tags_now {
             Some(c) => (
                 thumbs.of_bytes(&ctx, &c.bytes),
-                vec![
-                    weak(tr!("in the tags", "в тегах").to_owned()),
-                    plain(picture(c.size.unwrap_or_default(), c.bytes.len())),
-                ],
+                vec![plain(picture(c.size.unwrap_or_default(), c.bytes.len()))],
             ),
-            None => (Pic::None, vec![weak(tr!("none in the tags", "в тегах нет").to_owned())]),
+            None => (Pic::None, vec![weak(tr!("none", "нет").to_owned())]),
         };
         let after = match &plan.cover {
             Some(c) => {
-                let from = match c.kind {
-                    Kind::Tag => tr!("from the tags", "из тегов").to_owned(),
-                    _ => shown_path(&source.folder, &c.from),
-                };
-                let from = format!("{from}, {}×{}", c.size.0, c.size.1);
+                let from = format!("{}, {}×{}", cover_from(source, c), c.size.0, c.size.1);
                 let from = if plan.cover_chosen {
                     tr!(format!("chosen: {from}"), format!("выбрана: {from}"))
                 } else {
@@ -1849,9 +2391,7 @@ fn cover_rows(
                 };
                 let n = plan.files.iter().filter(|f| f.cover).count();
                 let made = picture(c.made.size, c.made.data.len());
-                let tags = if n == 0 {
-                    weak(tr!("the tags as they are", "теги без изменений").to_owned())
-                } else if n == plan.files.len() {
+                let tags = if n == plan.files.len() {
                     accent(tr!(format!("into the tags: {made}"), format!("в теги: {made}")))
                 } else {
                     let total = plan.files.len();
@@ -1860,7 +2400,7 @@ fn cover_rows(
                         format!("в теги ({n} из {total}): {made}")
                     ))
                 };
-                let mut lines = vec![plain(from), tags];
+                let mut lines = if n == 0 { vec![unchanged()] } else { vec![plain(from), tags] };
                 // Smaller (or larger) than the preset wants, with nothing
                 // better about: the tags were left with it unsaid.
                 if let Some(why) = &plan.cover_unfit {
@@ -1871,48 +2411,12 @@ fn cover_rows(
                     };
                     lines.push(RichText::new(text).color(palette::error()));
                 }
-                (thumbs.of_bytes(&ctx, &c.made.data), lines)
+                let pic = if n == 0 { Pic::None } else { thumbs.of_bytes(&ctx, &c.made.data) };
+                (pic, lines)
             }
             None => (Pic::None, vec![weak("—".to_owned())]),
         };
-        picture_row(
-            ui,
-            w,
-            |ui| {
-                ui.label(RichText::new(tr!("Album cover", "Обложка альбома")).color(palette::text_weak()));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let choose = ui
-                        .add_enabled(
-                            touches && offered,
-                            egui::Link::new(RichText::new(tr!("Choose…", "Выбрать…")).size(font::NOTE)),
-                        )
-                        .on_hover_text(tr!(
-                            "Choose the album's cover among the pictures of the folder, its subfolders and the tags",
-                            "Выбрать обложку альбома среди картинок папки, её подпапок и тегов"
-                        ))
-                        .on_disabled_hover_text(tr!(
-                            "The preset leaves both the tags' covers and the cover's file as they are",
-                            "Пресет не трогает ни обложки в тегах, ни файл обложки"
-                        ));
-                    if choose.clicked() {
-                        *pick = true;
-                    }
-                    if plan.cover_chosen
-                        && ui
-                            .link(RichText::new(tr!("the preset's", "по пресету")).size(font::NOTE))
-                            .on_hover_text(tr!(
-                                "Back to the cover the preset takes",
-                                "Вернуть обложку, которую выбирает пресет"
-                            ))
-                            .clicked()
-                    {
-                        *cover = None;
-                    }
-                });
-            },
-            [before, after],
-        );
+        picture_row(ui, w, tr!("In the tags", "В тегах"), [before, after]);
     }
 
     let file_now = plan.cover_file_path.as_ref().and_then(|p| {
@@ -1936,15 +2440,7 @@ fn cover_rows(
             ),
             None => (Pic::None, vec![weak(tr!("as it is", "без изменений").to_owned())]),
         };
-        let name = cover_file_name(plan);
-        picture_row(
-            ui,
-            w,
-            |ui| {
-                ui.add(egui::Label::new(RichText::new(name).color(palette::text_weak())).truncate());
-            },
-            [before, after],
-        );
+        picture_row(ui, w, &cover_file_name(plan), [before, after]);
     }
 }
 
@@ -1967,6 +2463,7 @@ impl PrepareWindow {
         // Some(None): the preset's.
         let mut chosen: Option<Option<PathBuf>> = None;
         let mut close = false;
+        let mut find = false;
         let thumbs = &mut self.thumbs;
         let error = &self.pick_error;
         let modal = egui::Modal::new(egui::Id::new("prepare_cover_picker"))
@@ -2019,7 +2516,8 @@ impl PrepareWindow {
                         };
                         let label_of = |c: &prepare::Candidate| match c.kind {
                             Kind::Tag => tr!("From the tags", "Из тегов").to_owned(),
-                            _ => shown_path(&source.folder, &c.from),
+                            Kind::Found => tr!("Found", "Найденная").to_owned(),
+                            Kind::Picture => shown_path(&source.folder, &c.from),
                         };
                         let size_of = |c: &prepare::Candidate| match c.size {
                             Some(size) => picture(size, c.bytes.len()),
@@ -2035,7 +2533,7 @@ impl PrepareWindow {
                             }
                         };
                         let is_auto = |c: &Path| plan.cover_auto.as_deref().is_some_and(|a| same_path(a, c));
-                        let tags = source.candidates.iter().filter(|c| c.kind == Kind::Tag);
+                        let tags = source.candidates.iter().filter(|c| c.kind != Kind::Picture);
                         let top = source.candidates.iter().filter(|c| {
                             c.kind == Kind::Picture && c.from.parent().is_some_and(|d| same_path(d, &source.folder))
                         });
@@ -2098,6 +2596,13 @@ impl PrepareWindow {
                     {
                         chosen = Some(None);
                     }
+                    if ui
+                        .button(find_label())
+                        .on_hover_text(tr!("On iTunes and Deezer", "В iTunes и Deezer"))
+                        .clicked()
+                    {
+                        find = true;
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         close |= ui
                             .add(egui::Button::new(tr!("Close", "Закрыть")).min_size(vec2(90.0, 0.0)))
@@ -2107,9 +2612,13 @@ impl PrepareWindow {
             });
         if modal.is_top_modal
             && !modal.any_popup_open
+            && !self.covered
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
             close = true;
+        }
+        if find {
+            self.find_cover = self.cover_target();
         }
         match chosen {
             Some(None) => {
@@ -3172,4 +3681,120 @@ fn folder_tab(ui: &mut Ui, p: &mut Profile) {
             |ui| switch(ui, &mut p.clear_read_only),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(code: &str, value: &str) -> Item {
+        Item {
+            part: TagPart::Links,
+            code: code.to_owned(),
+            key: None,
+            value: value.to_owned(),
+        }
+    }
+
+    fn plan() -> Plan {
+        let file = |n: usize| prepare::FilePlan {
+            path: PathBuf::from(format!("{n}.mp3")),
+            fields: vec![
+                (edit::Key::Track, n.to_string(), format!("0{n}")),
+                (edit::Key::Year, "2005-01-01".into(), "2005".into()),
+            ],
+            removed: vec![item("TXXX:shop", "a shop"), item("TXXX:shop", "a shop")],
+            ..Default::default()
+        };
+        let mut files: Vec<prepare::FilePlan> = (1..=5).map(file).collect();
+        // One without the year's change, one not written.
+        files[1].fields.pop();
+        files[4].skip = Some("why".into());
+        files[4].missing = vec![Need::Genre];
+        Plan {
+            files,
+            ..Default::default()
+        }
+    }
+
+    /// Each change once, with its files counted: a field of one file held
+    /// twice is one file's.
+    #[test]
+    fn the_files_changes_are_gathered() {
+        let all = gathered(&plan());
+        let said: Vec<(&str, usize)> = all.iter().map(|g| (g.name.as_str(), g.files)).collect();
+        assert_eq!(said, [(edit::Key::Year.label(), 3), (edit::Key::Track.label(), 4), ("shop", 4)]);
+        assert_eq!(several(all[1].after.as_ref().unwrap()), "01, 02, 03, …");
+        assert_eq!((several(&all[0].before), all[0].before.len()), ("2005-01-01".into(), 1));
+        assert!(all[2].after.is_none() && all[2].before == ["a shop"]);
+        assert_eq!(several(&[String::new()]), "—");
+        // The file not written, and the field it lacks.
+        assert_eq!(attention(&plan()).len(), 2);
+        assert!(attention(&Plan::default()).is_empty());
+    }
+
+    fn window(ctx: &egui::Context) -> PrepareWindow {
+        let sound = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.m4a");
+        let mut window = PrepareWindow::default();
+        window.open(ctx, vec![sound, PathBuf::from("none.mp3")], "An album".into(), Known::default(), None);
+        window.wait();
+        window
+    }
+
+    fn frame(ctx: &egui::Context, window: &mut PrepareWindow, settings: &mut Settings, size: egui::Vec2) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), size)),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            window.show(&ctx, settings);
+        });
+        out.textures_delta.clear();
+    }
+
+    /// Either table, the names' part unfolded, at any size of the
+    /// program's window.
+    #[test]
+    fn any_size_is_laid_out() {
+        let mut settings = Settings::default();
+        for (w, h) in [(1.0, 1.0), (420.0, 300.0), (900.0, 560.0), (4000.0, 90.0), (1280.0, 800.0)] {
+            for by_file in [false, true] {
+                let ctx = egui::Context::default();
+                let mut window = window(&ctx);
+                window.unfold(&ctx, by_file);
+                for _ in 0..3 {
+                    frame(&ctx, &mut window, &mut settings, vec2(w, h));
+                }
+                assert!(window.open && window.plan.is_some());
+            }
+        }
+    }
+
+    /// A cover found on the internet is the album's this time, taken twice
+    /// one candidate; what is no picture is not taken.
+    #[test]
+    fn a_cover_found_is_the_albums() {
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        let mut window = window(&ctx);
+        let size = vec2(1280.0, 800.0);
+        frame(&ctx, &mut window, &mut settings, size);
+        window.cover_found(Arc::new(b"no picture".to_vec()));
+        assert!(window.this.cover.is_none());
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(600, 600, image::Rgb([90, 40, 160]))
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        let jpeg = Arc::new(jpeg.into_inner());
+        let before = window.source.as_ref().unwrap().candidates.len();
+        window.cover_found(jpeg.clone());
+        window.cover_found(jpeg);
+        assert_eq!(window.source.as_ref().unwrap().candidates.len(), before + 1);
+        frame(&ctx, &mut window, &mut settings, size);
+        let (.., plan) = window.plan.as_ref().unwrap();
+        let cover = plan.cover.as_ref().unwrap();
+        assert!(plan.cover_chosen && cover.kind == Kind::Found && cover.size == (600, 600));
+        assert!(plan.files[0].cover, "into the tags");
+    }
 }

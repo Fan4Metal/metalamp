@@ -648,12 +648,15 @@ pub enum Kind {
     Picture,
     /// A tag's: the one most files hold.
     Tag,
+    /// Found on the internet (`found_candidate`).
+    Found,
 }
 
 /// A cover the album may get.
 #[derive(Clone, Debug)]
 pub struct Candidate {
-    /// The picture, or a track whose tag holds it.
+    /// The picture, or a track whose tag holds it; of one found, a name
+    /// that is no file's.
     pub from: PathBuf,
     pub kind: Kind,
     pub bytes: Arc<Vec<u8>>,
@@ -1029,6 +1032,21 @@ pub fn nested_candidate(path: &Path) -> Result<Candidate, String> {
         size: picture_size(&bytes),
         bytes: Arc::new(bytes),
     })
+}
+
+/// A picture found on the internet as a candidate, to be chosen: named by
+/// what it is (`ThisAlbum::cover` tells the candidates by their names),
+/// with characters no file's name has.
+pub fn found_candidate(bytes: Arc<Vec<u8>>) -> Candidate {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    bytes.hash(&mut hash);
+    Candidate {
+        from: PathBuf::from(format!("<found {:016x}>", hash.finish())),
+        kind: Kind::Found,
+        size: picture_size(&bytes),
+        bytes,
+    }
 }
 
 /// The folder an album's files are in, and whether they are all in it or
