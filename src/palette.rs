@@ -661,6 +661,33 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xfff0e2, 0xffe2f2, 0xece2ff, 0xdfeaff, 0xe2faff, 0xe2fff2],
             by_level: false,
         },
+        // Cherry blossom: rose, pink, lilac.
+        Visual::Spring => Scheme {
+            rows: &[
+                (0.0, &[0x5a1440, 0x5a1a50, 0x3e1c62, 0x2a2264]),
+                (1.0, &[0xff6f9f, 0xff8cc2, 0xf08cf0, 0xb79aff]),
+            ],
+            peak: &[0xffeaf0, 0xfff0f8, 0xfbeaff, 0xf0ecff],
+            by_level: false,
+        },
+        // Wild flowers: poppy, rose, mallow, violet, cornflower, sky.
+        Visual::Summer => Scheme {
+            rows: &[
+                (0.0, &[0x5a1024, 0x5a1440, 0x421a64, 0x1c2a70, 0x0c3c6a]),
+                (1.0, &[0xff4f6a, 0xff6ab8, 0xb878ff, 0x5a7cff, 0x58c4ff]),
+            ],
+            peak: &[0xffe6ea, 0xffe8f6, 0xf2e8ff, 0xe4eaff, 0xe4f6ff],
+            by_level: false,
+        },
+        // Turning leaves: crimson, vermilion, orange, coral, rose, plum.
+        Visual::Autumn => Scheme {
+            rows: &[
+                (0.0, &[0x5a0c2c, 0x64142a, 0x6a1c26, 0x641434, 0x561044, 0x3c1660]),
+                (1.0, &[0xff3a48, 0xff5a2c, 0xff8a2e, 0xff6e52, 0xff5088, 0xc86ce8]),
+            ],
+            peak: &[0xffe0da, 0xffe4d2, 0xffecd8, 0xffe4dc, 0xffe0ec, 0xf6e4ff],
+            by_level: false,
+        },
         // Silk: rose in the middle (the bass), violet, blue at the sides.
         Visual::Cloth => Scheme {
             rows: &[

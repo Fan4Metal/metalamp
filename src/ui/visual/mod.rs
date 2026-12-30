@@ -17,6 +17,7 @@ pub mod scene;
 
 // The scenes.
 pub mod aurora;
+pub mod autumn;
 pub mod battle;
 pub mod cloth;
 pub mod discharge;
@@ -36,14 +37,17 @@ pub mod ribbons;
 pub mod ridges;
 pub mod ripples;
 pub mod sand;
+pub mod season;
 pub mod scope;
 pub mod spectrogram;
 pub mod spectrum;
 pub mod spotlight;
+pub mod spring;
 pub mod staff;
 pub mod star_gate;
 pub mod strata;
 pub mod strings;
+pub mod summer;
 pub mod synthwave;
 pub mod vortex;
 pub mod waveform;

@@ -911,6 +911,15 @@ visuals! {
     /// A snowy glade on New Year's Eve: the garlands on its firs lit as
     /// high as their bands are loud, waves of light on the beats.
     NewYear,
+    /// Cherry boughs at dawn, their blossom opening as its bands are loud,
+    /// petals carried off by the beats.
+    Spring,
+    /// A meadow at noon, its grass and flowers as tall as their bands are
+    /// loud, butterflies on the notes, gusts on the beats.
+    Summer,
+    /// A grove by the water at dusk, its crowns glowing as high as their
+    /// bands are loud, leaves carried off by the beats.
+    Autumn,
     /// A sheet in a frame, its near edge pushed by the spectrum, stones
     /// dropped on it on the beats, the treble raining on it.
     Cloth,
@@ -968,6 +977,9 @@ impl Visual {
             Visual::Fireworks => tr!("Fireworks", "Фейерверк"),
             Visual::Aurora => tr!("Aurora", "Северное сияние"),
             Visual::NewYear => tr!("New Year's Eve", "Новогодняя ночь"),
+            Visual::Spring => tr!("Spring garden", "Весенний сад"),
+            Visual::Summer => tr!("Summer meadow", "Летний луг"),
+            Visual::Autumn => tr!("Autumn grove", "Осенняя роща"),
             Visual::Cloth => tr!("Cloth", "Полотно"),
             Visual::Ripples => tr!("Ripples", "Рябь"),
             Visual::Sand => tr!("Sound sand", "Звуковой песок"),
