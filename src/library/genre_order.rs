@@ -7,6 +7,7 @@
 //! internet.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -272,8 +273,14 @@ pub fn groups(library: &Library) -> Vec<Group> {
     };
 
     let mut found: BTreeMap<String, BTreeMap<AlbumId, Vec<PathBuf>>> = BTreeMap::new();
+    // Whether an Ogg can be written is seen in the file: one of a folder is
+    // opened for all of them (this runs on the interface's thread; were
+    // another of them a FLAC, its writing would say so).
+    let mut writable: HashMap<(&Path, &OsStr), bool> = HashMap::new();
     for (t, track) in library.tracks.iter().enumerate() {
-        if !edit::can_write(&track.path) {
+        let path = track.path.as_path();
+        let kind = (path.parent().unwrap_or(path), path.extension().unwrap_or_default());
+        if !*writable.entry(kind).or_insert_with(|| edit::can_write(path)) {
             continue;
         }
         let tag = track.genre.trim();
