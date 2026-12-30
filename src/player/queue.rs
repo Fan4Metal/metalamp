@@ -42,6 +42,16 @@ pub struct Entry {
 /// entry's id, the position in it (ms), and whether it sounds.
 pub type Place = (u64, u64, bool);
 
+/// Whether the entries at `sorted` (each once), moved to before `slot`,
+/// stay where they are (a click that slipped into a drag): no change to
+/// take back.
+fn in_place(sorted: &[usize], slot: usize) -> bool {
+    match (sorted.first(), sorted.last()) {
+        (Some(&a), Some(&b)) => b - a + 1 == sorted.len() && (a..=b + 1).contains(&slot),
+        _ => true,
+    }
+}
+
 /// What the list is a mix of (`library::mix`), which goes on being added
 /// to; `id` tells it from another of the same.
 #[derive(Clone, Debug, PartialEq)]
@@ -177,7 +187,9 @@ impl Queue {
 
     /// `paths` at the list's end; the index of the first added.
     pub fn add(&mut self, paths: Vec<PathBuf>) -> usize {
-        self.keep();
+        if !paths.is_empty() {
+            self.keep();
+        }
         let new = paths.into_iter().map(|p| self.new_entry(p)).collect();
         self.append(new)
     }
@@ -253,7 +265,9 @@ impl Queue {
     /// `next`, right after the current entry, in their order (Play next);
     /// else shuffled into what is still to come, as [`Queue::add`].
     pub fn insert(&mut self, at: usize, paths: Vec<PathBuf>, next: bool) -> usize {
-        self.keep();
+        if !paths.is_empty() {
+            self.keep();
+        }
         let at = at.min(self.entries.len());
         let mut ids = self.order_ids();
         let current_id = self.current_entry().map(|e| e.id);
@@ -323,7 +337,6 @@ impl Queue {
     /// `slot` (an index counted before the move; the length for the end).
     /// Returns where they now start.
     pub fn move_to(&mut self, indices: &[usize], slot: usize) -> usize {
-        self.keep();
         let mut sorted: Vec<usize> = indices
             .iter()
             .copied()
@@ -331,6 +344,9 @@ impl Queue {
             .collect();
         sorted.sort_unstable();
         sorted.dedup();
+        if !in_place(&sorted, slot) {
+            self.keep();
+        }
         let current_id = self.current_entry().map(|e| e.id);
         let ids = self.order_ids();
         let before = sorted.iter().filter(|&&i| i < slot).count();
@@ -360,6 +376,12 @@ impl Queue {
             .collect();
         let rows: Vec<usize> = moved.iter().filter_map(|&id| self.index_of(id)).collect();
         let slot = self.current.map_or(0, |c| c + 1);
+        // There already, but shuffled: their turn to play moves.
+        let mut sorted = rows.clone();
+        sorted.sort_unstable();
+        if self.shuffle && !sorted.is_empty() && in_place(&sorted, slot) {
+            self.keep();
+        }
         let at = self.move_to(&rows, slot);
         if self.shuffle {
             let current_id = self.current_entry().map(|e| e.id);
@@ -735,6 +757,26 @@ mod tests {
         q.moved(&[("a".into(), "z".into())]);
         q.undo();
         assert_eq!(names(&q), paths(&["z", "b", "c"]));
+        // Nothing added, or dropped where they were: no step.
+        q.clear();
+        q.undo();
+        let steps = q.past.len();
+        q.add(Vec::new());
+        q.insert(1, Vec::new(), false);
+        for (moved, slot) in [(&[1][..], 1), (&[1], 2), (&[0, 1], 0), (&[1, 2], 3), (&[], 0)] {
+            q.move_to(moved, slot);
+        }
+        assert_eq!((names(&q), q.past.len()), (paths(&["z", "b", "c"]), steps));
+        q.move_to(&[0, 2], 1);
+        assert_eq!(q.past.len(), steps + 1);
+        q.undo();
+        // Next in the order of play, though its row stays: a step.
+        q.set_shuffle(true);
+        q.set_current(Some(0));
+        q.move_next(&[1]);
+        assert_eq!(q.past.len(), steps + 1);
+        q.undo();
+        q.set_shuffle(false);
         // No more than so many.
         for _ in 0..MOST_PAST + 5 {
             q.move_to(&[0], 3);

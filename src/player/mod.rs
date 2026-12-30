@@ -93,6 +93,9 @@ pub struct Player {
     /// Where to take up the entry (its id) the last run left off at (ms),
     /// when it is played next; any other play forgets it.
     pub resume: Option<(u64, u64)>,
+    /// Stopped by a change of the playlist (`cut_off`): taking it back
+    /// plays on. Stopped by hand or at the playlist's end, it does not.
+    cut: bool,
     /// The tracks' loudness, for normalisation.
     loudness: Loudness,
     dsp: DspSettings,
@@ -148,6 +151,7 @@ impl Player {
             error: None,
             resume: None,
             stop_after: false,
+            cut: false,
             crossfade_ms: 0,
             crossfade_in_albums: false,
             manual_crossfade_ms: 0,
@@ -221,6 +225,7 @@ impl Player {
         self.live_failed = None;
         self.leave_live();
         self.preloaded = None;
+        self.cut = false;
         let gain = self.gain_for(&entry.path);
         let fade_ms = if self.status == Status::Playing {
             self.manual_crossfade_ms
@@ -433,23 +438,32 @@ impl Player {
         self.live_failed = None;
         self.leave_live();
         self.preloaded = None;
+        self.cut = false;
         // A Started already on its way is of nothing now.
         self.tokens.clear();
+    }
+
+    /// Stopped because the playlist lost what was heard.
+    pub fn cut_off(&mut self) {
+        let heard = self.status != Status::Stopped;
+        self.stop();
+        self.cut = heard;
     }
 
     /// The playlist emptied: what it played stops; the external input,
     /// which is not the playlist's, plays on.
     pub fn clear_playlist(&mut self) {
         if self.live.is_none() {
-            self.stop();
+            self.cut_off();
         }
         self.queue.clear();
     }
 
     /// The playlist as it was before the last change of it. What plays goes
     /// on when that list has it; else what was heard then is taken up
-    /// where it was (played if it played), and the external input is left
-    /// alone.
+    /// where it was, played if it played and nothing but the change has
+    /// silenced it since (Stop, a pause, the playlist's end: it stays
+    /// silent). The external input is left alone.
     pub fn undo_playlist(&mut self) {
         let playing = self.playing.or(self.queue.current_entry().map(|e| e.id));
         let Some(place) = self.queue.undo() else {
@@ -459,6 +473,7 @@ impl Player {
             return;
         }
         let held = playing.is_some_and(|id| self.queue.index_of(id).is_some());
+        let plays_on = self.cut || self.status == Status::Playing;
         if self.status != Status::Stopped {
             if held {
                 self.refresh_preload();
@@ -471,7 +486,7 @@ impl Player {
         {
             self.queue.set_current(Some(i));
             self.resume = Some((id, ms));
-            if sounding {
+            if sounding && plays_on {
                 self.play_index(i);
             }
         }
@@ -959,5 +974,55 @@ impl Player {
         self.queue
             .index_of(id)
             .map(|i| &self.queue.entries()[i].path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Taking a change of the playlist back plays what the change silenced,
+    /// not what was silenced by hand. The files are not there: no sound.
+    #[test]
+    fn undo_plays_on_only_what_the_change_silenced() {
+        let ctx = egui::Context::default();
+        let dsp = DspSettings::default();
+        let mut p = Player::new(&ctx, 0, true, Repeat::Off, false, String::new(), dsp);
+        let paths = |names: &[&str]| -> Vec<PathBuf> {
+            names.iter().map(|n| PathBuf::from(format!(r"Z:\none\{n}.mp3"))).collect()
+        };
+        // "a" heard, as `poll` notes it.
+        let heard = |p: &mut Player| {
+            p.play_paths(paths(&["a", "b"]), 0);
+            let id = p.queue.entries()[0].id;
+            p.playing = Some(id);
+            p.queue.place = Some((id, 5000, true));
+        };
+        heard(&mut p);
+        p.clear_playlist();
+        p.undo_playlist();
+        assert_eq!((p.queue.len(), p.status), (2, Status::Playing));
+        // Emptied, then Stop pressed.
+        heard(&mut p);
+        p.clear_playlist();
+        p.stop();
+        p.undo_playlist();
+        assert_eq!((p.queue.len(), p.status), (2, Status::Stopped));
+        // An entry taken out while "a" plays, then Stop.
+        heard(&mut p);
+        p.queue.remove(&[1]);
+        p.stop();
+        p.undo_playlist();
+        assert_eq!((p.queue.len(), p.status), (2, Status::Stopped));
+        // Another list played: the old one's track is taken up, not when
+        // the new one is paused.
+        for (status, then) in [(Status::Playing, Status::Playing), (Status::Paused, Status::Stopped)] {
+            heard(&mut p);
+            p.play_paths(paths(&["x"]), 0);
+            p.playing = Some(p.queue.entries()[0].id);
+            p.status = status;
+            p.undo_playlist();
+            assert_eq!((p.queue.len(), p.status), (2, then));
+        }
     }
 }

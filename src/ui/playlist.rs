@@ -1152,7 +1152,7 @@ fn remove_selected(pv: &mut PlaylistView, player: &mut Player) {
         // The entry heard was removed: what came after it plays on, or,
         // paused, is the one Play starts.
         let was_playing = player.status == crate::player::Status::Playing;
-        player.stop();
+        player.cut_off();
         match next {
             Some(i) if was_playing => player.play_index(i),
             next => player.queue.set_current(next),
