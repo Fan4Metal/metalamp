@@ -51,9 +51,9 @@ const COVER: f32 = 122.0;
 /// A line's height: what is in it stands on one level, buttons or words.
 const LINE: f32 = 26.0;
 /// The preset editor's size.
-const EDITOR: egui::Vec2 = vec2(900.0, 640.0);
+const EDITOR: egui::Vec2 = vec2(940.0, 690.0);
 /// The editor's list of presets.
-const LIST: f32 = 200.0;
+const LIST: f32 = 190.0;
 
 /// The preset in use: the one of its name, else the first, else the
 /// default.
@@ -149,7 +149,7 @@ impl PrepareWindow {
             only_changes: self.only_changes,
             ..PrepareWindow::default()
         };
-        // `METALAMP_PREPARE_TAB=tags|read|genre|cover|names|folder`: the presets'
+        // `METALAMP_PREPARE_TAB=main|tags|read|genre|cover|names|folder`: the presets'
         // editor on that tab (GUI checks).
         if let Ok(tab) = std::env::var("METALAMP_PREPARE_TAB") {
             self.editor.open = true;
@@ -159,7 +159,8 @@ impl PrepareWindow {
                 "cover" => Tab::Cover,
                 "names" => Tab::Names,
                 "folder" => Tab::Folder,
-                _ => Tab::Tags,
+                "tags" => Tab::Tags,
+                _ => Tab::Main,
             };
         }
         // `METALAMP_PREPARE_PICK`: the cover chooser open (GUI checks).
@@ -475,6 +476,7 @@ impl PrepareWindow {
             self.open = false;
             self.editor.open = false;
             self.editor.name = None;
+            self.editor.was = None;
             self.source = None;
             self.plan = None;
             self.made.clear();
@@ -863,7 +865,7 @@ impl PrepareWindow {
             };
             row_name(ui, label).on_hover_text(tr!(
                 "Fields read from the names by masks (the preset's tab \"From the names\")",
-                "Поля берутся из имён по маскам (вкладка «Из имён» пресета)"
+                "Поля берутся из имён по маскам (вкладка «Поля из имён» пресета)"
             ));
             let mode = match choice {
                 MaskChoice::Preset => 0,
@@ -2630,7 +2632,9 @@ impl PrepareWindow {
 /// The editor's tabs.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
+    /// What the preset does, in short.
     #[default]
+    Main,
     Tags,
     Read,
     Genre,
@@ -2640,16 +2644,17 @@ enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 6] = [Tab::Tags, Tab::Read, Tab::Genre, Tab::Cover, Tab::Names, Tab::Folder];
+    const ALL: [Tab; 7] = [Tab::Main, Tab::Tags, Tab::Read, Tab::Genre, Tab::Cover, Tab::Names, Tab::Folder];
 
     fn label(self) -> &'static str {
         match self {
+            Tab::Main => tr!("Overview", "Главное"),
             Tab::Tags => tr!("Tags", "Теги"),
-            Tab::Read => tr!("From the names", "Из имён"),
+            Tab::Read => tr!("From the names", "Поля из имён"),
             Tab::Genre => tr!("Genre", "Жанр"),
             Tab::Cover => tr!("Cover", "Обложка"),
-            Tab::Names => tr!("Names", "Имена"),
-            Tab::Folder => tr!("Folder", "Папка"),
+            Tab::Names => tr!("New names", "Новые имена"),
+            Tab::Folder => tr!("Other files", "Прочие файлы"),
         }
     }
 }
@@ -2663,6 +2668,9 @@ pub struct PresetEditor {
     tab: Tab,
     /// The name field: the preset's name it was made of, and the text.
     name: Option<(String, String)>,
+    /// The presets as the window opened on them, and the one in use: what
+    /// "Undo the changes" goes back to.
+    was: Option<(Vec<Preset>, String)>,
 }
 
 impl PresetEditor {
@@ -2673,7 +2681,9 @@ impl PresetEditor {
             return false;
         }
         let before = (settings.prepare_presets.clone(), settings.prepare_preset.clone());
+        let was = self.was.get_or_insert_with(|| before.clone()).clone();
         let mut close = false;
+        let mut undo = false;
         let modal = egui::Modal::new(egui::Id::new("prepare_presets"))
             .frame(
                 egui::Frame::window(&ctx.style_of(egui::Theme::Dark))
@@ -2683,8 +2693,9 @@ impl PresetEditor {
             )
             .show(ctx, |ui| {
                 round_widgets(ui);
-                let size = super::modal_size(ctx, EDITOR, 24.0);
+                let size = super::modal_size(ctx, EDITOR, 12.0 + 18.0);
                 ui.set_width(size.x);
+                let top = ui.cursor().top();
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(tr!("Preparation presets", "Пресеты подготовки"))
@@ -2696,8 +2707,15 @@ impl PresetEditor {
                         close |= super::close_cross(ui);
                     });
                 });
-                ui.add_space(8.0);
-                let body = (size.y - 110.0).max(240.0);
+                if size.y >= HINT {
+                    let hint = tr!(
+                        "A preset is the rules an album is prepared by. Choose one on the left, set it on the right; changes are kept at once.",
+                        "Пресет — это правила, по которым готовится альбом. Выберите его слева и настройте справа; изменения сохраняются сразу."
+                    );
+                    ui.add(egui::Label::new(RichText::new(hint).size(font::NOTE).color(palette::text_weak())).truncate());
+                }
+                ui.add_space(6.0);
+                let body = (top + size.y - FOOT - ui.cursor().top()).max(200.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(vec2(LIST, body), Layout::top_down(Align::Min), |ui| {
                         ui.set_min_size(vec2(LIST, body));
@@ -2748,30 +2766,51 @@ impl PresetEditor {
                         ui.add_space(6.0);
                         self.tabs(ui);
                         let profile = &mut settings.prepare_presets[i].profile;
+                        let mut go = None;
                         egui::ScrollArea::vertical()
                             .id_salt(("prepare_tab", self.tab as u8))
-                            .max_height(body - 70.0)
+                            .max_height((body - 70.0).max(100.0))
                             .auto_shrink([false, false])
                             .show(ui, |ui| match self.tab {
+                                Tab::Main => go = main_tab(ui, profile, sample),
                                 Tab::Tags => tags_tab(ui, profile, sample),
-                                Tab::Read => read_tab(ui, profile),
+                                Tab::Read => read_tab(ui, profile, sample),
                                 Tab::Genre => genre_tab(ui, profile),
                                 Tab::Cover => cover_tab(ui, profile),
                                 Tab::Names => names_tab(ui, profile, sample),
                                 Tab::Folder => folder_tab(ui, profile),
                             });
+                        if let Some(tab) = go {
+                            self.tab = tab;
+                        }
                     });
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr!(
-                            "Changes are kept at once; the table behind shows what they do.",
-                            "Изменения сохраняются сразу; таблица за окном показывает, что они делают."
+                    undo = ui
+                        .add_enabled(
+                            settings.prepare_presets != was.0,
+                            egui::Button::new(tr!("Undo the changes", "Отменить изменения")),
+                        )
+                        .on_hover_text(tr!(
+                            "Every preset as it was when this window was opened",
+                            "Все пресеты станут такими, какими были при открытии этого окна"
                         ))
-                        .size(font::NOTE)
-                        .color(palette::text_weak()),
-                    );
+                        .clicked();
+                    // What the preset does to the album: the table is behind
+                    // this window.
+                    if let Some(plan) = sample {
+                        let words = (ui.available_width() - 100.0).max(40.0);
+                        ui.allocate_ui_with_layout(vec2(words, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                            ui.set_width(words);
+                            let text = tr!(
+                                format!("This album. {}", summary(plan)),
+                                format!("Этот альбом. {}", summary(plan))
+                            );
+                            let text = RichText::new(text).size(font::NOTE).color(palette::text_weak());
+                            ui.add(egui::Label::new(text).truncate());
+                        });
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         close |= ui
                             .add(egui::Button::new(tr!("Close", "Закрыть")).min_size(vec2(90.0, 0.0)))
@@ -2786,9 +2825,14 @@ impl PresetEditor {
         {
             close = true;
         }
+        if undo {
+            (settings.prepare_presets, settings.prepare_preset) = was;
+            self.name = None;
+        }
         if close {
             self.open = false;
             self.name = None;
+            self.was = None;
         }
         (settings.prepare_presets.clone(), settings.prepare_preset.clone()) != before
     }
@@ -2824,8 +2868,11 @@ impl PresetEditor {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button(tr!("New", "Новый"))
-                .on_hover_text(tr!("A copy of the preset chosen", "Копия выбранного пресета"))
+                .button(tr!("New copy", "Создать копию"))
+                .on_hover_text(tr!(
+                    "A new preset with the settings of the one chosen",
+                    "Новый пресет с настройками выбранного"
+                ))
                 .clicked()
             {
                 let profile = profile_in_use(settings);
@@ -2850,10 +2897,10 @@ impl PresetEditor {
                 settings.prepare_preset = settings.prepare_presets[0].name.clone();
             }
             if ui
-                .button(tr!("Standard", "Стандартный"))
+                .button(tr!("Reset", "Сбросить"))
                 .on_hover_text(tr!(
-                    "The chosen preset's settings as the standard one's at first",
-                    "Настройки выбранного пресета — как у стандартного по умолчанию"
+                    "The chosen preset gets the settings the standard one has at first",
+                    "Выбранный пресет получит исходные настройки стандартного"
                 ))
                 .clicked()
             {
@@ -2866,8 +2913,8 @@ impl PresetEditor {
     }
 
     fn tabs(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 18.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
             for tab in Tab::ALL {
                 let on = self.tab == tab;
                 let colour = if on { palette::text_bright() } else { palette::text_weak() };
@@ -2911,7 +2958,8 @@ fn choice<T: Copy + PartialEq>(
         });
 }
 
-/// Toggled labels: each of `all` in `chosen` or not.
+/// Ticks in rows: each of `all` in `chosen` or not (as labels lit or not,
+/// it was hard to tell which were on).
 fn toggles<T: Copy + PartialEq>(
     ui: &mut Ui,
     chosen: &mut Vec<T>,
@@ -2920,21 +2968,220 @@ fn toggles<T: Copy + PartialEq>(
     hint: impl Fn(T) -> Option<String>,
 ) {
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(14.0, 6.0);
         for &item in all {
-            let on = chosen.contains(&item);
-            let mut resp = ui.selectable_label(on, label(item));
+            let mut on = chosen.contains(&item);
+            let mut resp = ui.checkbox(&mut on, label(item));
             if let Some(h) = hint(item) {
                 resp = resp.on_hover_text(h);
             }
-            if resp.clicked() {
+            if resp.changed() {
                 if on {
-                    chosen.retain(|c| *c != item);
-                } else {
                     chosen.push(item);
+                } else {
+                    chosen.retain(|c| *c != item);
                 }
             }
         }
     });
+}
+
+/// Parts of a sentence as one, its first letter a capital; `none` when
+/// there are none.
+fn sentence(parts: &[String], none: &str) -> String {
+    if parts.is_empty() {
+        return none.to_owned();
+    }
+    let text = parts.join("; ");
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |c| c.to_uppercase().chain(letters).collect())
+}
+
+/// A field's name within a sentence: `ReplayGain` stays as it is.
+fn within(label: &str) -> String {
+    if label.chars().skip(1).any(char::is_uppercase) {
+        label.to_owned()
+    } else {
+        label.to_lowercase()
+    }
+}
+
+/// What the preset does to the main fields, in words.
+fn tags_words(p: &Profile) -> String {
+    let mut parts = Vec::new();
+    if p.track != TrackFormat::Keep {
+        let label = p.track.label();
+        parts.push(tr!(format!("numbers as {label}"), format!("номера вида {label}")));
+    }
+    if p.album_title {
+        parts.push(tr!("the album without the edition", "альбом без пометки издания").to_owned());
+    }
+    if p.year_only {
+        parts.push(tr!("the year as four digits", "год из четырёх цифр").to_owned());
+    }
+    if !p.unify.is_empty() {
+        let names: Vec<String> = p.unify.iter().map(|u| within(u.key().label())).collect();
+        let names = names.join(", ");
+        parts.push(tr!(format!("alike in every file: {names}"), format!("одинаковые во всех файлах: {names}")));
+    }
+    sentence(&parts, tr!("The fields are left as they are", "Поля остаются как есть"))
+}
+
+/// What of the tag is removed, in words.
+fn clean_words(p: &Profile) -> String {
+    if !p.clean {
+        return tr!("Nothing is removed", "Ничего не удаляется").to_owned();
+    }
+    if p.keep.is_empty() {
+        return tr!("Only the main fields and the cover stay", "Остаются только основные поля и обложка").to_owned();
+    }
+    let kept: Vec<String> = p.keep.iter().map(|t| within(t.label())).collect();
+    let kept = kept.join(", ");
+    tr!(
+        format!("The main fields and the cover stay, and also: {kept}"),
+        format!("Остаются основные поля, обложка, а также: {kept}")
+    )
+}
+
+fn read_words(p: &Profile) -> &'static str {
+    match (p.from_names, p.names_over_tags) {
+        (false, _) => tr!("The names are not read", "Имена не читаются"),
+        (true, false) => tr!(
+            "Empty fields are filled from the names of the files and the folder",
+            "Пустые поля заполняются из имён файлов и папки"
+        ),
+        (true, true) => tr!(
+            "The names of the files and the folder win over the tags",
+            "Имена файлов и папки важнее того, что в тегах"
+        ),
+    }
+}
+
+fn genre_words(p: &Profile) -> String {
+    let mut parts = Vec::new();
+    if p.genre_from_artist {
+        parts.push(tr!("as the artist's other albums have", "как у других альбомов исполнителя").to_owned());
+    }
+    if p.genre_count > 0 && !p.genre_split.is_empty() {
+        let n = p.genre_count;
+        parts.push(if n == 1 {
+            tr!("one genre stays", "остаётся один жанр").to_owned()
+        } else {
+            tr!(format!("no more than {n} stay"), format!("остаётся не больше {n}"))
+        });
+    }
+    if p.genre_spelling {
+        parts.push(tr!("spelt as in the library", "написание как в библиотеке").to_owned());
+    }
+    sentence(&parts, tr!("Left as it is", "Остаётся как есть"))
+}
+
+fn cover_words(p: &Profile) -> String {
+    let side = match p.cover_side.pixels() {
+        Some(px) => tr!(format!("put in up to {px} px"), format!("в теги — до {px} пикс.")),
+        None => tr!("put in as large as it is", "в теги — в исходном размере").to_owned(),
+    };
+    let parts = match p.tag_cover {
+        TagCover::Keep => Vec::new(),
+        TagCover::Fitting => {
+            let (min, max, kb) = (p.cover_min, p.cover_max, p.cover_kb);
+            let fits = tr!(
+                format!("fits: {min} to {max} px, up to {kb} KB"),
+                format!("подходит: от {min} до {max} пикс., до {kb} КБ")
+            );
+            vec![fits, side]
+        }
+        TagCover::Missing | TagCover::Replace => vec![side],
+    };
+    sentence(&parts, tr!("The tags keep the covers they have", "В тегах остаются прежние обложки"))
+}
+
+/// A new name in words: the album's own as the example, else the template.
+fn name_words(on: bool, template: &str, example: Option<String>) -> String {
+    if on {
+        let name = example.unwrap_or_else(|| template.to_owned());
+        tr!(format!("For example: {name}"), format!("Например: {name}"))
+    } else {
+        tr!("Not renamed", "Не переименовывается").to_owned()
+    }
+}
+
+/// The names the album's first file and the folder get.
+fn name_examples(sample: Option<&Plan>) -> (Option<String>, Option<String>) {
+    let first = sample.and_then(|s| s.files.first());
+    (
+        first.map(|f| name_of(f.rename.as_ref().unwrap_or(&f.path))),
+        sample.map(|s| name_of(s.new_folder.as_ref().unwrap_or(&s.folder))),
+    )
+}
+
+/// The whole preset on one page: each thing it does in words, with its
+/// switch or its list, and "Details" to its tab, which is given back.
+fn main_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) -> Option<Tab> {
+    /// The control's room: a switch or a list, and the link.
+    const SWITCH: f32 = 140.0;
+    const CHOICE: f32 = 320.0;
+    const WIDTH: f32 = 215.0;
+    let mut go = None;
+    let mut line = |ui: &mut Ui, name: &str, what: &str, width: f32, tab: Tab, control: &mut dyn FnMut(&mut Ui)| {
+        row(ui, name, Some(what), width, |ui| {
+            let link = egui::Link::new(RichText::new(tr!("Details", "Подробнее")).size(font::NOTE));
+            if ui.add(link).clicked() {
+                go = Some(tab);
+            }
+            ui.add_space(4.0);
+            control(ui);
+        });
+    };
+    let (file, folder) = name_examples(sample);
+    section(ui, tr!("Tags", "Теги"), |ui| {
+        let what = tags_words(p);
+        line(ui, tr!("Main fields", "Основные поля"), &what, SWITCH, Tab::Tags, &mut |_| {});
+        divider(ui);
+        let what = clean_words(p);
+        line(ui, tr!("Remove the rest", "Удалять лишнее"), &what, SWITCH, Tab::Tags, &mut |ui| {
+            switch(ui, &mut p.clean);
+        });
+        divider(ui);
+        let what = read_words(p);
+        line(ui, tr!("Read the names", "Брать поля из имён"), what, SWITCH, Tab::Read, &mut |ui| {
+            switch(ui, &mut p.from_names);
+        });
+        divider(ui);
+        let what = genre_words(p);
+        line(ui, tr!("Genre", "Жанр"), &what, SWITCH, Tab::Genre, &mut |_| {});
+    });
+    section(ui, tr!("Cover", "Обложка"), |ui| {
+        let what = cover_words(p);
+        line(ui, tr!("In the tags", "В тегах"), &what, CHOICE, Tab::Cover, &mut |ui| {
+            let label = |t: TagCover| t.label().to_owned();
+            choice(ui, "prepare_main_tag_cover", &mut p.tag_cover, &TagCover::ALL, label, WIDTH);
+        });
+        divider(ui);
+        let what = tr!(format!("Its name: {}", p.cover_file_name), format!("Имя: {}", p.cover_file_name));
+        line(ui, tr!("The file in the folder", "Файл в папке"), &what, CHOICE, Tab::Cover, &mut |ui| {
+            let label = |f: CoverFile| f.label().to_owned();
+            choice(ui, "prepare_main_cover_file", &mut p.cover_file, &CoverFile::ALL, label, WIDTH);
+        });
+    });
+    section(ui, tr!("Folder and files", "Папка и файлы"), |ui| {
+        let what = name_words(p.rename_files, &p.file_name, file);
+        line(ui, tr!("Rename the files", "Переименовывать файлы"), &what, SWITCH, Tab::Names, &mut |ui| {
+            switch(ui, &mut p.rename_files);
+        });
+        divider(ui);
+        let what = name_words(p.rename_folder, &p.folder_name, folder);
+        line(ui, tr!("Rename the folder", "Переименовывать папку"), &what, SWITCH, Tab::Names, &mut |ui| {
+            switch(ui, &mut p.rename_folder);
+        });
+        divider(ui);
+        let what = tr!("Scans, .cue, .log, .nfo and the like", "Сканы, .cue, .log, .nfo и подобные");
+        line(ui, tr!("Other files", "Прочие файлы"), what, CHOICE, Tab::Folder, &mut |ui| {
+            choice(ui, "prepare_main_extras", &mut p.extras, &Extras::ALL, |e| e.label().to_owned(), WIDTH);
+        });
+    });
+    ui.add_space(8.0);
+    go
 }
 
 fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
@@ -2962,7 +3209,7 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
         row(
             ui,
             tr!("Written as", "Формат номера"),
-            Some(tr!("x is a digit: 0x is 01, 0x/xx is 01/16", "x — цифра: 0x — это 01, 0x/xx — 01/16")),
+            None,
             240.0,
             |ui| choice(ui, "prepare_track", &mut p.track, &TrackFormat::ALL, |t| t.label().to_owned(), 220.0),
         );
@@ -2971,7 +3218,7 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
             choice(ui, "prepare_disc", &mut p.disc, &DiscFormat::ALL, |d| d.label().to_owned(), 220.0)
         });
     });
-    section(ui, tr!("Values", "Значения"), |ui| {
+    section(ui, tr!("Main fields", "Основные поля"), |ui| {
         row(
             ui,
             tr!("Album title without the edition", "Альбом без пометки издания"),
@@ -3045,7 +3292,7 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
                     if f == Fill::Title {
                         resp = resp.on_hover_text(tr!(
                             "When the masks of \"From the names\" gave none: \"01 - Title\" becomes \"Title\"",
-                            "Если маски вкладки «Из имён» его не дали: «01 - Title» даёт «Title»"
+                            "Если маски вкладки «Поля из имён» его не дали: «01 - Title» даёт «Title»"
                         ));
                     }
                     if resp.changed() {
@@ -3059,7 +3306,7 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
             },
         );
     });
-    section(ui, tr!("Cleaning", "Чистка"), |ui| {
+    section(ui, tr!("The rest of the tag", "Остальное в тегах"), |ui| {
         row(
             ui,
             tr!("Remove the rest of the tag", "Удалять из тегов лишнее"),
@@ -3078,6 +3325,27 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
                 album_parts(ui, plan, &p.keep);
             }
         }
+    });
+    section(ui, tr!("Check", "Проверка"), |ui| {
+        tall_row(
+            ui,
+            tr!("Every file must have", "Обязательные поля"),
+            tr!("A file without one is pointed out", "Файл без такого поля отмечается"),
+            300.0,
+            |ui| toggles(ui, &mut p.required, &Need::ALL, Need::label, |_| None),
+        );
+    });
+    section(ui, tr!("Writing the files", "Запись в файлы"), |ui| {
+        row(
+            ui,
+            tr!("Take off \"read-only\"", "Снимать «только чтение»"),
+            Some(tr!(
+                "A file with the read-only attribute is not written otherwise",
+                "Иначе файл с атрибутом «только чтение» не записывается"
+            )),
+            60.0,
+            |ui| switch(ui, &mut p.clear_read_only),
+        );
         divider(ui);
         row(
             ui,
@@ -3099,15 +3367,6 @@ fn tags_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
             )),
             60.0,
             |ui| switch(ui, &mut p.old_id3v2),
-        );
-    });
-    section(ui, tr!("Check", "Проверка"), |ui| {
-        tall_row(
-            ui,
-            tr!("Every file must have", "Обязательные поля"),
-            tr!("A file without one is pointed out", "Файл без такого поля отмечается"),
-            300.0,
-            |ui| toggles(ui, &mut p.required, &Need::ALL, Need::label, |_| None),
         );
     });
 }
@@ -3132,14 +3391,50 @@ fn masks_field(ui: &mut Ui, id: &str, masks: &mut Vec<String>) {
     });
 }
 
-fn read_tab(ui: &mut Ui, p: &mut Profile) {
+/// What the masks read of `name`, as the plan does: the first that fits
+/// it, and each field with its value. A mask that takes the folder above
+/// too is left out: the name alone does not show it.
+fn mask_example(masks: &[String], name: &str, underscores: bool) -> Option<String> {
+    let name = if underscores { name.replace('_', " ") } else { name.to_owned() };
+    let read = masks
+        .iter()
+        .filter(|m| !m.trim().is_empty() && !m.contains(['\\', '/']))
+        .find_map(|m| prepare::read_name(m, &name))?;
+    let fields: Vec<String> = read
+        .iter()
+        .filter(|(field, _)| field != "skip")
+        .map(|(field, value)| {
+            let label = crate::player::title_format::field_label(field).unwrap_or(field);
+            format!("{} — {value}", label.to_lowercase())
+        })
+        .collect();
+    Some(tr!(
+        format!("For example, of \"{name}\": {}", fields.join(", ")),
+        format!("Например, из «{name}»: {}", fields.join(", "))
+    ))
+}
+
+/// The masks' example under their field.
+fn show_example(ui: &mut Ui, example: Option<String>) {
+    if let Some(text) = example {
+        ui.add(egui::Label::new(RichText::new(text).size(font::NOTE).color(palette::text_weak())).truncate());
+    }
+}
+
+fn read_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
+    let stem = |f: &prepare::FilePlan| f.path.file_stem().map(|n| n.to_string_lossy().into_owned());
+    let file = sample.and_then(|s| s.files.first()).and_then(stem);
+    let folder = sample.map(|s| name_of(&s.folder));
+    let of = |masks: &[String], name: &Option<String>, underscores: bool| {
+        mask_example(masks, name.as_deref()?, underscores)
+    };
     section(ui, tr!("Tags from the names", "Теги из имён"), |ui| {
         row(
             ui,
             tr!("Read the names", "Брать поля из имён"),
             Some(tr!(
-                "The files' and the folder's names read by masks, as Tag&Rename's \"Get Tags from File Name\"",
-                "Имена файлов и папки разбираются по маскам, как «Get Tags from File Name» в Tag&Rename"
+                "By masks: a mask says what stands where in a name. As Tag&Rename's \"Get Tags from File Name\"",
+                "По маскам: маска показывает, что где стоит в имени. Как «Get Tags from File Name» в Tag&Rename"
             )),
             60.0,
             |ui| switch(ui, &mut p.from_names),
@@ -3173,6 +3468,7 @@ fn read_tab(ui: &mut Ui, p: &mut Profile) {
                 .color(palette::text_weak()),
             );
             masks_field(ui, "prepare_file_masks", &mut p.file_masks);
+            show_example(ui, of(&p.file_masks, &file, p.names_underscores));
             ui.add_space(6.0);
         });
         section(ui, tr!("Folder's masks", "Маски имени папки"), |ui| {
@@ -3185,6 +3481,7 @@ fn read_tab(ui: &mut Ui, p: &mut Profile) {
                 .color(palette::text_weak()),
             );
             masks_field(ui, "prepare_folder_masks", &mut p.folder_masks);
+            show_example(ui, of(&p.folder_masks, &folder, p.names_underscores));
             ui.add_space(6.0);
         });
     }
@@ -3301,7 +3598,8 @@ fn genre_tab(ui: &mut Ui, p: &mut Profile) {
             Some(tr!("When more than one stays", "Если остаётся больше одного")),
             120.0,
             |ui| {
-                ui.add(egui::TextEdit::singleline(&mut p.genre_join).desired_width(100.0));
+                let field = egui::TextEdit::singleline(&mut p.genre_join).desired_width(100.0);
+                ui.add_enabled(p.genre_count != 1, field);
             },
         );
         divider(ui);
@@ -3319,8 +3617,8 @@ fn genre_tab(ui: &mut Ui, p: &mut Profile) {
     ui.add_space(8.0);
     ui.label(
         RichText::new(tr!(
-            "The genre for one album is also chosen in the preparation's window: by the preset, as it is, or one's own.",
-            "Жанр конкретного альбома можно выбрать и в окне подготовки: по пресету, как есть или свой."
+            "The genre of one album can be typed or chosen in the preparation's window, whatever the preset.",
+            "Жанр конкретного альбома можно ввести или выбрать в окне подготовки, каким бы ни был пресет."
         ))
         .size(font::NOTE)
         .color(palette::text_weak()),
@@ -3328,6 +3626,18 @@ fn genre_tab(ui: &mut Ui, p: &mut Profile) {
 }
 
 fn cover_tab(ui: &mut Ui, p: &mut Profile) {
+    section(ui, tr!("The album's cover", "Обложка альбома"), |ui| {
+        row(
+            ui,
+            tr!("Taken from", "Откуда берётся"),
+            Some(tr!(
+                "Another can be chosen or found on the internet in the preparation's window",
+                "Другую можно выбрать или найти в интернете в окне подготовки"
+            )),
+            260.0,
+            |ui| choice(ui, "prepare_cover_from", &mut p.cover_from, &CoverFrom::ALL, |c| c.label().to_owned(), 240.0),
+        );
+    });
     section(ui, tr!("Covers in the tags", "Обложка в тегах"), |ui| {
         row(ui, tr!("The tags' covers", "Обложки в тегах"), None, 260.0, |ui| {
             choice(ui, "prepare_tag_cover", &mut p.tag_cover, &TagCover::ALL, |t| t.label().to_owned(), 240.0)
@@ -3336,31 +3646,32 @@ fn cover_tab(ui: &mut Ui, p: &mut Profile) {
             divider(ui);
             row(
                 ui,
-                tr!("A cover that fits", "Подходящая обложка"),
+                tr!("Sides of one that fits", "Стороны подходящей обложки"),
                 Some(tr!(
-                    "Its sides within these pixels, its size no more than this; a tag's cover that fits becomes the album's",
-                    "Стороны в этих пределах (пиксели), размер не больше указанного; подходящая обложка из тегов становится обложкой альбома"
+                    "A tag's cover that fits stays, and becomes the album's",
+                    "Подходящая обложка в тегах остаётся и становится обложкой альбома"
                 )),
                 300.0,
                 |ui| {
-                    ui.label(tr!("KB", "КБ"));
-                    ui.add(egui::DragValue::new(&mut p.cover_kb).range(10..=20_000).speed(10));
-                    ui.label("≤");
-                    ui.label(tr!("px,", "пикс.,"));
+                    // Right to left.
+                    ui.label(tr!("px", "пикс."));
                     // Each side's range ends at the other's value: crossed,
                     // no cover would fit and every one would be replaced.
                     let max_from = p.cover_min.max(100);
                     ui.add(egui::DragValue::new(&mut p.cover_max).range(max_from..=8192).speed(10));
-                    ui.label("–");
+                    ui.label(tr!("to", "до"));
                     let min_to = p.cover_max.max(50);
                     ui.add(egui::DragValue::new(&mut p.cover_min).range(50..=min_to).speed(10));
+                    ui.label(tr!("from", "от"));
                 },
             );
+            divider(ui);
+            row(ui, tr!("Size of one that fits", "Объём подходящей обложки"), None, 300.0, |ui| {
+                ui.label(tr!("KB", "КБ"));
+                ui.add(egui::DragValue::new(&mut p.cover_kb).range(10..=20_000).speed(10));
+                ui.label(tr!("no more than", "не больше"));
+            });
         }
-        divider(ui);
-        row(ui, tr!("The album's cover from", "Обложка альбома берётся"), None, 260.0, |ui| {
-            choice(ui, "prepare_cover_from", &mut p.cover_from, &CoverFrom::ALL, |c| c.label().to_owned(), 240.0)
-        });
         divider(ui);
         row(
             ui,
@@ -3433,33 +3744,61 @@ fn cover_tab(ui: &mut Ui, p: &mut Profile) {
             )),
             300.0,
             |ui| {
-                ui.menu_button("…", |ui| {
-                    for name in prepare::COVER_FILE_NAMES {
-                        if ui.button(name).clicked() {
-                            p.cover_file_name = name.to_owned();
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    for field in ["album", "albumartist", "artist", "year", "genre"] {
-                        let label = crate::player::title_format::field_label(field).unwrap_or(field);
-                        if ui.button(format!("{label}  %{field}%")).clicked() {
-                            p.cover_file_name.push_str(&format!("%{field}%"));
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(tr!("Usual names and the album's fields", "Обычные имена и поля альбома"));
+                let fields = ["album", "albumartist", "artist", "year", "genre"];
+                template_menu(ui, &mut p.cover_file_name, &prepare::COVER_FILE_NAMES, &fields);
                 ui.add(egui::TextEdit::singleline(&mut p.cover_file_name).desired_width(240.0));
             },
         );
     });
 }
 
-/// A template's field: the text, a menu of the fields to add, and its
-/// result for the album's first file.
-fn template(ui: &mut Ui, label: &str, text: &mut String, example: Option<String>) {
+/// The "+" menu of a template: ready ones, each put in place of the text,
+/// then the fields to add to it.
+fn template_menu(ui: &mut Ui, text: &mut String, ready: &[&str], fields: &[&str]) {
+    let heading = |ui: &mut Ui, text: &str| {
+        ui.label(RichText::new(text).size(font::NOTE).color(palette::text_weak()));
+    };
+    ui.menu_button("+", |ui| {
+        heading(ui, tr!("Ready ones", "Готовые"));
+        for name in ready {
+            if ui.button(*name).clicked() {
+                *text = (*name).to_owned();
+                ui.close();
+            }
+        }
+        ui.separator();
+        heading(ui, tr!("Add a field", "Добавить поле"));
+        for field in fields {
+            let name = crate::player::title_format::field_label(field).unwrap_or(field);
+            if ui.button(format!("{name}  %{field}%")).clicked() {
+                text.push_str(&format!("%{field}%"));
+                ui.close();
+            }
+        }
+    })
+    .response
+    .on_hover_text(tr!("Ready names and the fields to add", "Готовые имена и поля для вставки"));
+}
+
+/// The names' ready templates.
+const FILE_NAMES: [&str; 5] = [
+    "%track% - %title%",
+    "%track%. %title%",
+    "%track% %title%",
+    "%track% - %artist% - %title%",
+    "%artist% - %title%",
+];
+const FOLDER_NAMES: [&str; 5] = [
+    "(%year%) %album%",
+    "%year% - %album%",
+    "%albumartist% - %year% - %album%",
+    "%albumartist% - %album%",
+    "%album%",
+];
+
+/// A template's field: the text, the menu of the ready ones and the
+/// fields, and its result for the album's first file.
+fn template(ui: &mut Ui, label: &str, text: &mut String, ready: &[&str], example: Option<String>) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         // At the left of its column, as the rows' names above (`add_sized`
@@ -3469,17 +3808,8 @@ fn template(ui: &mut Ui, label: &str, text: &mut String, example: Option<String>
             ui.add(egui::Label::new(RichText::new(label).color(palette::text_weak())).truncate());
         });
         ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 40.0));
-        ui.menu_button("+", |ui| {
-            for field in ["track", "title", "artist", "album", "albumartist", "year", "disc", "genre"] {
-                let name = crate::player::title_format::field_label(field).unwrap_or(field);
-                if ui.button(format!("{name}  %{field}%")).clicked() {
-                    text.push_str(&format!("%{field}%"));
-                    ui.close();
-                }
-            }
-        })
-        .response
-        .on_hover_text(tr!("Add a field", "Добавить поле"));
+        let fields = ["track", "title", "artist", "album", "albumartist", "year", "disc", "genre"];
+        template_menu(ui, text, ready, &fields);
     });
     if let Some(example) = example {
         ui.horizontal(|ui| {
@@ -3494,16 +3824,14 @@ fn template(ui: &mut Ui, label: &str, text: &mut String, example: Option<String>
 }
 
 fn names_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
-    let first = sample.and_then(|s| s.files.first());
-    let file_example = first.map(|f| name_of(f.rename.as_ref().unwrap_or(&f.path)));
-    let folder_example = sample.map(|s| name_of(s.new_folder.as_ref().unwrap_or(&s.folder)));
+    let (file_example, folder_example) = name_examples(sample);
     section(ui, tr!("Files", "Файлы"), |ui| {
         row(ui, tr!("Rename the files", "Переименовывать файлы"), None, 60.0, |ui| {
             switch(ui, &mut p.rename_files)
         });
         if p.rename_files {
-            template(ui, tr!("Template", "Шаблон"), &mut p.file_name, file_example);
-            template(ui, tr!("Several artists", "Разные исполнители"), &mut p.file_name_various, None);
+            template(ui, tr!("Template", "Шаблон"), &mut p.file_name, &FILE_NAMES, file_example);
+            template(ui, tr!("Several artists", "Разные исполнители"), &mut p.file_name_various, &FILE_NAMES, None);
             ui.add_space(6.0);
         }
     });
@@ -3512,7 +3840,7 @@ fn names_tab(ui: &mut Ui, p: &mut Profile, sample: Option<&Plan>) {
             switch(ui, &mut p.rename_folder)
         });
         if p.rename_folder {
-            template(ui, tr!("Template", "Шаблон"), &mut p.folder_name, folder_example);
+            template(ui, tr!("Template", "Шаблон"), &mut p.folder_name, &FOLDER_NAMES, folder_example);
             ui.add_space(6.0);
         }
     });
@@ -3637,18 +3965,6 @@ fn folder_tab(ui: &mut Ui, p: &mut Profile) {
             });
         }
     });
-    section(ui, tr!("Files", "Файлы"), |ui| {
-        row(
-            ui,
-            tr!("Take off \"read-only\"", "Снимать «только чтение»"),
-            Some(tr!(
-                "A file with the read-only attribute is not written otherwise",
-                "Иначе файл с атрибутом «только чтение» не записывается"
-            )),
-            60.0,
-            |ui| switch(ui, &mut p.clear_read_only),
-        );
-    });
 }
 
 #[cfg(test)]
@@ -3737,6 +4053,58 @@ mod tests {
                 assert_eq!(plan.warnings.iter().filter(|w| w.contains(said)).count(), 1);
             }
         }
+    }
+
+    /// The editor's every tab at any size; its undo puts the presets back.
+    #[test]
+    fn the_presets_editor_is_laid_out_and_undone() {
+        let mut settings = Settings::default();
+        for (w, h) in [(1.0, 1.0), (420.0, 300.0), (900.0, 560.0), (1280.0, 800.0)] {
+            let ctx = egui::Context::default();
+            let mut window = window(&ctx);
+            window.editor.open = true;
+            for tab in Tab::ALL {
+                window.editor.tab = tab;
+                for _ in 0..2 {
+                    frame(&ctx, &mut window, &mut settings, vec2(w, h));
+                }
+            }
+            assert!(window.editor.open && window.editor.was.as_ref().unwrap().0 == settings.prepare_presets);
+        }
+    }
+
+    /// The words of the overview follow the preset.
+    #[test]
+    fn a_preset_is_told_in_words() {
+        let mut p = Profile::default();
+        assert!(cover_words(&p).contains("1500") && !genre_words(&p).contains('1'));
+        assert!(clean_words(&p).contains("MusicBrainz"));
+        assert!(clean_words(&p).contains(&TagPart::Composer.label().to_lowercase()));
+        let (tags, read) = (tags_words(&p), read_words(&p));
+        p = Profile {
+            track: TrackFormat::Keep,
+            album_title: false,
+            year_only: false,
+            unify: Vec::new(),
+            clean: false,
+            from_names: false,
+            tag_cover: TagCover::Keep,
+            ..p
+        };
+        assert_ne!(tags_words(&p), tags);
+        assert_ne!(read_words(&p), read);
+        assert!(!cover_words(&p).contains("1500"));
+        assert_eq!(sentence(&["года".into(), "б".into()], "-"), "Года; б");
+        assert_eq!(sentence(&[], "-"), "-");
+        assert_eq!(name_words(true, "%album%", None).matches("%album%").count(), 1);
+    }
+
+    #[test]
+    fn the_masks_show_what_they_read() {
+        let masks = ["".to_owned(), r"%artist%\%title%".to_owned(), "%track% - %title%".to_owned()];
+        let said = mask_example(&masks, "01_-_A_Song", true).unwrap();
+        assert!(said.contains("01") && said.ends_with("A Song"), "{said}");
+        assert_eq!(mask_example(&masks, "A Song", true), None);
     }
 
     /// A cover found on the internet is the album's this time, taken twice

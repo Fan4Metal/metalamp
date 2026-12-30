@@ -128,11 +128,11 @@ impl TrackFormat {
     pub fn label(self) -> &'static str {
         match self {
             TrackFormat::Keep => tr!("As it is", "Как есть"),
-            TrackFormat::Plain => "x",
-            TrackFormat::Two => "0x",
-            TrackFormat::Three => "00x",
-            TrackFormat::Auto => tr!("0x, 00x past 99 tracks", "0x, при 100+ треках 00x"),
-            TrackFormat::WithTotal => "0x/xx",
+            TrackFormat::Plain => "1, 2, 3",
+            TrackFormat::Two => "01, 02, 03",
+            TrackFormat::Three => "001, 002, 003",
+            TrackFormat::Auto => tr!("01 (001 past 99 tracks)", "01 (при 100+ треках 001)"),
+            TrackFormat::WithTotal => "01/16, 02/16",
         }
     }
 
@@ -203,9 +203,9 @@ impl DiscFormat {
         match self {
             DiscFormat::Keep => tr!("As it is", "Как есть"),
             DiscFormat::Remove => tr!("Removed", "Удалять"),
-            DiscFormat::Several => tr!("x, only with several discs", "x, только у нескольких дисков"),
-            DiscFormat::Plain => "x",
-            DiscFormat::WithTotal => "x/x",
+            DiscFormat::Several => tr!("1, 2, if there are several", "1, 2, если дисков несколько"),
+            DiscFormat::Plain => tr!("1, 2, always", "1, 2, всегда"),
+            DiscFormat::WithTotal => "1/2, 2/2",
         }
     }
 }
