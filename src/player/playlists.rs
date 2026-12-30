@@ -96,9 +96,9 @@ pub fn save(name: &str, text: &str) -> std::io::Result<()> {
 
 /// The playable tracks of the M3U or M3U8 file at `path` (a saved playlist or one
 /// in the library's folders), relative paths from its folder; a CUE sheet
-/// listed as its tracks. A FLAC holding its own sheet stays one entry (its
+/// listed as its tracks. A file holding its own sheet stays one entry (its
 /// tracks are read where it plays, `app::expand_playlists`: here that would
-/// open every FLAC listed to count them).
+/// open every FLAC and APE listed to count them).
 pub fn tracks_in(path: &Path) -> Option<Vec<PathBuf>> {
     let bytes = std::fs::read(path).ok()?;
     let text = crate::player::queue::m3u_text(&bytes);

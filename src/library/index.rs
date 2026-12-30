@@ -13,7 +13,7 @@ use super::Track;
 
 /// Raised when the meaning of a field changes: an index of another version
 /// is dropped and the library read again.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// Older versions whose tracks are shown until they are read again: 1
 /// took an MP3's later ID3v2 tags over its first (`tags::open`).
 const READ_AGAIN: [u32; 1] = [1];
@@ -23,6 +23,8 @@ const LATIN1_ID3V1: [u32; 1] = [2];
 /// Older versions whose FLACs are read again, the others kept: before 4 the
 /// CUE sheet a FLAC holds was not looked for (`cue::own_tracks`).
 const FLAC_SHEETS_UNREAD: [u32; 2] = [2, 3];
+/// The same of the APEs, before 5.
+const APE_SHEETS_UNREAD: [u32; 3] = [2, 3, 4];
 const FILE: &str = "library.json";
 
 #[derive(Serialize, Deserialize)]
@@ -79,7 +81,8 @@ pub fn load() -> Loaded {
             if index.version == VERSION
                 || READ_AGAIN.contains(&index.version)
                 || LATIN1_ID3V1.contains(&index.version)
-                || FLAC_SHEETS_UNREAD.contains(&index.version) =>
+                || FLAC_SHEETS_UNREAD.contains(&index.version)
+                || APE_SHEETS_UNREAD.contains(&index.version) =>
         {
             index
         }
@@ -101,20 +104,30 @@ pub fn load() -> Loaded {
         let n = read_again_in(&mut tracks, read_in);
         log::debug!("ID3v1 read in {read_in}, now {now}: {n} MP3s to read again");
     }
-    if FLAC_SHEETS_UNREAD.contains(&index.version) {
-        let flac = |t: &&mut Track| crate::audio::sym::is_flac(&t.path);
-        let mut n = 0;
-        for t in tracks.iter_mut().filter(flac) {
-            t.mtime = 0;
-            n += 1;
-        }
-        log::debug!("index of version {}: {n} FLACs to read again", index.version);
+    let n = read_again_for_sheets(&mut tracks, index.version);
+    if n > 0 {
+        log::debug!("index of version {}: {n} FLACs and APEs to read again", index.version);
     }
     Loaded {
         tracks,
         stale: READ_AGAIN.contains(&index.version),
         playlists: index.playlists,
     }
+}
+
+/// Forgets the time of each file whose own CUE sheet an index of `version`
+/// did not look for, so the scan reads it again; how many.
+fn read_again_for_sheets(tracks: &mut [Track], version: u32) -> usize {
+    let flac = FLAC_SHEETS_UNREAD.contains(&version);
+    let ape = APE_SHEETS_UNREAD.contains(&version);
+    let mut n = 0;
+    for t in tracks.iter_mut().filter(|t| {
+        flac && crate::audio::sym::is_flac(&t.path) || ape && crate::audio::ape::is_ape(&t.path)
+    }) {
+        t.mtime = 0;
+        n += 1;
+    }
+    n
 }
 
 /// Forgets the time of each MP3 whose text may have come of an ID3v1 tag
@@ -230,6 +243,22 @@ mod tests {
     /// Of an index whose ID3v1 tags were read in another code page, only
     /// the MP3s with letters such a tag may give are read again: read as
     /// Latin-1, those of U+0080–U+00FF; in a code page, any past ASCII.
+    #[test]
+    fn files_whose_sheets_were_not_looked_for_are_read_again() {
+        let again = |version: u32| {
+            let mut tracks = ["a.mp3", "b.flac", "c.ape"].map(|path| Track {
+                path: PathBuf::from(path),
+                mtime: 5,
+                ..Track::default()
+            });
+            let n = read_again_for_sheets(&mut tracks, version);
+            (n, tracks.map(|t| t.mtime))
+        };
+        assert_eq!(again(3), (2, [5, 0, 0]));
+        assert_eq!(again(4), (1, [5, 5, 0]));
+        assert_eq!(again(VERSION), (0, [5, 5, 5]));
+    }
+
     #[test]
     fn mp3s_read_in_another_code_page_are_read_again() {
         let track = |path: &str, title: &str| Track {

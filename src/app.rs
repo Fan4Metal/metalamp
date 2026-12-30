@@ -3566,8 +3566,8 @@ fn audio_in_folder(folder: &std::path::Path) -> Vec<PathBuf> {
 }
 
 /// Whether `folder` or its subfolders hold an album ripped as one file:
-/// a file a CUE sheet beside it splits into tracks, or a FLAC holding its
-/// own sheet.
+/// a file a CUE sheet beside it splits into tracks, or a FLAC or an APE
+/// holding its own sheet.
 fn holds_image(folder: &std::path::Path) -> bool {
     expand_playlists(tracks_in_folder(folder))
         .iter()
@@ -3575,7 +3575,7 @@ fn holds_image(folder: &std::path::Path) -> bool {
 }
 
 /// Playlists and CUE sheets among `files` replaced by their entries, a
-/// FLAC holding a sheet by its tracks; only audio files and sheets' tracks
+/// FLAC or an APE holding a sheet by its tracks; only audio files and sheets' tracks
 /// stay.
 fn expand_playlists(files: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();

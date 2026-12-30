@@ -15,7 +15,8 @@
 //! A FLAC may hold its sheet itself ([`embedded`]): as the text of a
 //! `CUESHEET` tag (foobar2000's, EAC's), or as its CUESHEET block (`flac
 //! --cuesheet`), in samples. Its tracks are the FLAC's path with `#` and
-//! the number (`Album.flac#03`); a sheet beside it is taken first.
+//! the number (`Album.flac#03`); a sheet beside it is taken first. A
+//! Monkey's Audio file may too, as the text of its APEv2 tag's `Cuesheet`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -52,7 +53,7 @@ pub struct Entry {
     pub title: String,
     pub performer: String,
     /// The `FILE` it starts in, as the sheet names it (none in a FLAC's
-    /// own sheet: the FLAC).
+    /// or an APE's own sheet: that file).
     pub file: String,
     /// Its `INDEX 01` from the file's start, in the sheet's units
     /// ([`Sheet::per_second`]).
@@ -171,14 +172,77 @@ fn close(sheet: &mut Sheet) {
     }
 }
 
-/// The sheet a FLAC holds itself: the text of its `CUESHEET` tag, else
-/// its CUESHEET block (with no titles: the tags give the album's). None
-/// for another file, or one without.
-pub fn embedded(flac: &Path) -> Option<Sheet> {
-    use std::io::{Read, Seek, SeekFrom};
-    if !crate::audio::sym::is_flac(flac) {
-        return None;
+/// Whether the file at `path` is of a type that may hold a sheet itself
+/// ([`embedded`]): a FLAC or a Monkey's Audio file.
+pub fn may_hold(path: &Path) -> bool {
+    crate::audio::sym::is_flac(path) || crate::audio::ape::is_ape(path)
+}
+
+/// The sheet the file at `path` holds itself ([`in_flac`], [`in_ape`]).
+/// None for a file of another type, or one without.
+pub fn embedded(path: &Path) -> Option<Sheet> {
+    if crate::audio::ape::is_ape(path) {
+        in_ape(path)
+    } else if crate::audio::sym::is_flac(path) {
+        in_flac(path)
+    } else {
+        None
     }
+}
+
+/// The sheet in an APE's tag: the text of its `Cuesheet` item, in an APEv2
+/// (or APEv1) tag at the file's end or before an ID3v1 there. The other
+/// items, pictures among them, are passed over.
+fn in_ape(ape: &Path) -> Option<Sheet> {
+    use std::io::{Read, Seek, SeekFrom};
+    /// The footer's length, and the most bytes an item's key has.
+    const FOOTER: u64 = 32;
+    const KEY: usize = 255;
+    let mut file = std::fs::File::open(ape).ok()?;
+    let length = file.metadata().ok()?.len();
+    let mut read = |at: u64, most: u64| -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(at)).ok()?;
+        (&mut file).take(most).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    };
+    let u32_at = |bytes: &[u8], at: usize| -> Option<u64> {
+        Some(u64::from(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?)))
+    };
+    let (end, footer) = [0, 128].into_iter().find_map(|after| {
+        let end = length.checked_sub(after)?;
+        let footer = read(end.checked_sub(FOOTER)?, FOOTER)?;
+        footer.starts_with(b"APETAGEX").then_some((end, footer))
+    })?;
+    // The tag's size: its items and the footer, a header not counted.
+    let mut at = end.checked_sub(u32_at(&footer, 12)?)?;
+    let end = end - FOOTER;
+    for _ in 0..u32_at(&footer, 16)? {
+        if at >= end {
+            break;
+        }
+        // The value's size, the flags, the key ended by a zero, the value.
+        let head = read(at, 8 + KEY as u64 + 1)?;
+        let size = u32_at(&head, 0)?;
+        let key = head.get(8..)?;
+        let key = &key[..key.iter().position(|&b| b == 0)?];
+        let value = at + 8 + key.len() as u64 + 1;
+        at = value + size;
+        if at > end {
+            break;
+        }
+        if key.eq_ignore_ascii_case(b"Cuesheet") && size <= MOST {
+            let sheet = own_sheet(parse(&text_of(&read(value, size)?)));
+            return (!sheet.tracks.is_empty()).then_some(sheet);
+        }
+    }
+    None
+}
+
+/// The sheet a FLAC holds itself: the text of its `CUESHEET` tag, else
+/// its CUESHEET block (with no titles: the tags give the album's).
+fn in_flac(flac: &Path) -> Option<Sheet> {
+    use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(flac).ok()?;
     let mut marker = [0u8; 4];
     file.read_exact(&mut marker).ok()?;
@@ -226,8 +290,8 @@ pub fn embedded(flac: &Path) -> Option<Sheet> {
     (!block.tracks.is_empty()).then_some(block)
 }
 
-/// A sheet's text read from a FLAC: all its tracks are the FLAC's, whatever
-/// `FILE` it names.
+/// A sheet's text read from a file's tag: all its tracks are that file's,
+/// whatever `FILE` it names.
 fn own_sheet(mut sheet: Sheet) -> Sheet {
     for t in &mut sheet.tracks {
         t.file.clear();
@@ -402,19 +466,19 @@ pub fn split(path: &Path) -> Option<(PathBuf, u16)> {
             .and_then(|at| cue.get(at..))
             .is_some_and(|e| e.eq_ignore_ascii_case(extension))
     };
-    if !ends(".cue") && !ends(".flac") {
+    if !ends(".cue") && !ends(".flac") && !ends(".ape") {
         return None;
     }
     Some((PathBuf::from(cue), number.parse().ok()?))
 }
 
-/// The sheet at `path`: a `.cue`'s, else the one a FLAC holds.
+/// The sheet at `path`: a `.cue`'s, else the one the file holds.
 fn sheet_at(path: &Path) -> Option<Sheet> {
     if is_cue(path) { read(path) } else { embedded(path) }
 }
 
-/// The file a sheet at `cue` names `name` ([`audio_file`]); a FLAC's own
-/// sheet names the FLAC.
+/// The file a sheet at `cue` names `name` ([`audio_file`]); a file's own
+/// sheet names that file.
 fn file_of(cue: &Path, name: &str) -> Option<PathBuf> {
     if is_cue(cue) {
         audio_file(cue, name)
@@ -608,7 +672,7 @@ pub fn images(cues: &[Found], found: &[Found]) -> Vec<Image> {
 /// A sheet found, what it says and its files (`images`).
 type Candidate<'a> = (&'a Found, Sheet, Vec<(String, Found)>);
 
-/// The sheet at `cue` (a FLAC's own too) under `guard::catch`: a file of
+/// The sheet at `cue` (a file's own too) under `guard::catch`: a file of
 /// the user's.
 fn read_sheet(cue: &Path) -> Option<Sheet> {
     crate::guard::catch(cue, || sheet_at(cue)).flatten()
@@ -780,7 +844,7 @@ fn build(image: &Image, files: &HashMap<&str, Track>) -> Vec<Track> {
     tracks
 }
 
-/// The tracks a scan takes of the FLAC `found`, its tags and properties
+/// The tracks a scan takes of the FLAC or APE `found`, its tags and properties
 /// read as `file`: those of the sheet it holds when it holds two or more
 /// (each of them `file`'s fields where the sheet has none), else `file`.
 pub fn own_tracks(found: &Found, file: Track) -> Vec<Track> {
@@ -796,14 +860,14 @@ pub fn own_tracks(found: &Found, file: Track) -> Vec<Track> {
     build(&image, &HashMap::from([("", file)]))
 }
 
-/// The tracks of a FLAC holding a sheet of two tracks or more, as paths
+/// The tracks of a file holding a sheet of two tracks or more, as paths
 /// ([`track_path`]); none for another file: a file opened or dropped.
 pub fn own_tracks_in(path: &Path) -> Option<Vec<PathBuf>> {
     let sheet = held(path)?;
     Some(sheet.tracks.iter().map(|t| track_path(path, t.number)).collect())
 }
 
-/// The sheet of two tracks or more the FLAC at `path` holds, under
+/// The sheet of two tracks or more the file at `path` holds, under
 /// `guard::catch`.
 fn held(path: &Path) -> Option<Sheet> {
     crate::guard::catch(path, || embedded(path))
@@ -811,7 +875,7 @@ fn held(path: &Path) -> Option<Sheet> {
         .filter(|s| s.tracks.len() > 1)
 }
 
-/// The image of the sheet at `cue` (or of the FLAC holding it) as a scan
+/// The image of the sheet at `cue` (or of the file holding it) as a scan
 /// would take it, whatever its tracks are (a sheet of one track a file
 /// too): for a track played from outside the library.
 fn image_at(cue: &Path) -> Option<Image> {
@@ -1181,6 +1245,71 @@ FILE "Whitesnake - Greatest Hits.flac" WAVE
         assert_eq!(own_tracks_in(&flac), None);
         assert!(!is_track(Path::new(r"D:\a.mp3#01")));
         assert!(is_track(Path::new(r"D:\a.Flac#01")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An APEv2 tag of `items`, with its header.
+    fn ape_tag(items: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (key, value) in items {
+            body.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            body.extend_from_slice(&[0; 4]);
+            body.extend_from_slice(key.as_bytes());
+            body.push(0);
+            body.extend_from_slice(value);
+        }
+        let mark = |flags: u32| {
+            let mut out = b"APETAGEX".to_vec();
+            for v in [2000, body.len() as u32 + 32, items.len() as u32, flags, 0, 0] {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out
+        };
+        [mark(0xA000_0000), body.clone(), mark(0x8000_0000)].concat()
+    }
+
+    #[test]
+    fn an_ape_holds_its_sheet() {
+        let dir = std::env::temp_dir().join(format!("metalamp_ape_cue_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ape = dir.join("Album.APE");
+        let write = |parts: &[&[u8]]| std::fs::write(&ape, parts.concat()).unwrap();
+        let sound = [7u8; 1000];
+        let picture = vec![0u8; 5000];
+        let tag = ape_tag(&[
+            ("Title", b"Whole"),
+            ("Cover Art (Front)", &picture),
+            ("CUESHEET", SHEET.as_bytes()),
+        ]);
+        // At the end, and before an ID3v1.
+        let mut id3v1 = [0u8; 128];
+        id3v1[..3].copy_from_slice(b"TAG");
+        for after in [&[][..], &id3v1] {
+            write(&[&sound, &tag, after]);
+            let sheet = embedded(&ape).unwrap();
+            assert_eq!(sheet.per_second, FRAMES);
+            assert_eq!(sheet.tracks.len(), 3);
+            assert_eq!(sheet.tracks[1].title, "Here I Go Again");
+            assert_eq!(sheet.tracks[1].file, "");
+            assert_eq!(sheet.tracks[0].end, Some(sheet.tracks[1].start));
+        }
+        let path = track_path(&ape, 2);
+        assert!(is_track(&path));
+        assert_eq!(real_file(&path), ape);
+        assert_eq!(piece(&path).unwrap().file, ape);
+        assert_eq!(own_tracks_in(&ape).unwrap().len(), 3);
+        // No sheet, no tag, a tag cut short or lying of its size.
+        write(&[&sound, &ape_tag(&[("Title", b"Whole")])]);
+        assert_eq!(embedded(&ape), None);
+        write(&[&sound]);
+        assert_eq!(embedded(&ape), None);
+        write(&[&tag[tag.len() - 200..]]);
+        assert_eq!(embedded(&ape), None);
+        let mut lying = tag.clone();
+        lying[32..36].copy_from_slice(&u32::MAX.to_le_bytes());
+        write(&[&sound, &lying]);
+        assert_eq!(embedded(&ape), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

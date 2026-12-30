@@ -364,7 +364,7 @@ pub fn walk(folders: &[PathBuf], cancel: &AtomicBool) -> Walked {
     walked
 }
 
-/// The tracks of `found`, a FLAC holding a CUE sheet its sheet's tracks
+/// The tracks of `found`, a FLAC or an APE holding a CUE sheet its sheet's tracks
 /// (`cue::own_tracks`): those `known` with the same size and time as
 /// they are (unless `read_all`; a track read again keeps the day it came
 /// into the library), the others read anew (on up to eight threads: more only queue
@@ -384,7 +384,7 @@ pub fn read_tracks(
 ) -> (Vec<Track>, usize) {
     let mut tracks = Vec::with_capacity(found.len());
     let mut to_read = Vec::new();
-    // The tracks of the sheets FLACs hold (`cue::own_tracks`), by the FLAC:
+    // The tracks of the sheets files hold (`cue::own_tracks`), by the file:
     // unchanged when of its time and adding up to its size. In the sheet's
     // order: `known` gives them in no order of its own.
     let mut own: HashMap<PathBuf, Vec<(u16, &Track)>> = HashMap::new();
@@ -440,7 +440,7 @@ pub fn read_tracks(
     // library's first scan (nothing known) its own time stands in.
     let now = now();
     let first_scan = known.is_empty();
-    // A FLAC holding a sheet is its tracks; one that cannot be read now
+    // A file holding a sheet is its tracks; one that cannot be read now
     // keeps what was known of it, its tracks or itself.
     let read = |f: &&Found| -> Vec<Track> {
         if cancel.load(Relaxed) {
@@ -449,7 +449,7 @@ pub fn read_tracks(
         let read = crate::guard::catch(&f.path, || tags::read(&f.path, f.size, f.mtime)).flatten();
         let track: Vec<Track> = match read {
             Some(file) => {
-                let tracks = if crate::audio::sym::is_flac(&f.path) {
+                let tracks = if super::cue::may_hold(&f.path) {
                     super::cue::own_tracks(f, file)
                 } else {
                     vec![file]
@@ -457,8 +457,8 @@ pub fn read_tracks(
                 tracks
                     .into_iter()
                     .map(|mut t| {
-                        // A track of a sheet the FLAC was not known to
-                        // hold came into the library with the FLAC.
+                        // A track of a sheet the file was not known to
+                        // hold came into the library with the file.
                         let old = known
                             .get(t.path.as_path())
                             .or_else(|| known.get(f.path.as_path()));

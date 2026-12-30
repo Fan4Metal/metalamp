@@ -132,7 +132,7 @@ pub type SheetFormats = HashMap<std::path::PathBuf, String>;
 
 /// The format of the track at `path`: its file's extension (lower case),
 /// a CUE sheet's track its image's (`sheets`: each sheet's, read once; a
-/// FLAC's own sheet the FLAC's, not read).
+/// file's own sheet that file's, not read).
 fn extension_of(path: &std::path::Path, sheets: &mut SheetFormats) -> String {
     let of = |p: &std::path::Path| {
         p.extension()
@@ -145,7 +145,7 @@ fn extension_of(path: &std::path::Path, sheets: &mut SheetFormats) -> String {
             .entry(sheet.clone())
             .or_insert_with(|| match super::cue::piece(path) {
                 Some(piece) => of(&piece.file),
-                // The image gone: the sheet's own (a FLAC's, else `cue`).
+                // The image gone: the sheet's own (its file's, else `cue`).
                 None => of(&sheet),
             })
             .clone(),

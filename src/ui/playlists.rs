@@ -57,7 +57,7 @@ pub struct Row {
 }
 
 /// The library's tracks at `path`, an entry of a playlist: one, or all of a
-/// FLAC with a sheet of its own, listed as one file; none if it is not the
+/// file with a sheet of its own, listed as one file; none if it is not the
 /// library's.
 fn known(library: &Library, path: &Path) -> Vec<TrackId> {
     if let Some(t) = library.track_at(path) {

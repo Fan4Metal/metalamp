@@ -502,7 +502,7 @@ pub fn formats_value<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 /// The type of the track's file: by its extension, a sheet's track by its
-/// image's (a FLAC's own sheet the FLAC's); none for an image gone.
+/// image's (a file's own sheet that file's); none for an image gone.
 fn format_of(t: &Track) -> Option<&'static str> {
     let of = |p: &Path| {
         p.extension()
