@@ -1380,21 +1380,35 @@ fn bloom_image(
 }
 
 /// A box blur of `from` into `to`, `radius` pixels either way across or
-/// down, wrapping.
+/// down, wrapping. The box's sum slides on, a pixel in and one out: summed
+/// anew at each pixel, the maps took 70 ms, in every frame of a window being
+/// resized.
 fn blur(from: &[f32], to: &mut [f32], w: usize, rows: usize, radius: usize, across: bool) {
     let count = (2 * radius + 1) as f32;
-    for y in 0..rows {
-        for x in 0..w {
-            let mut sum = 0.0;
-            for k in 0..=2 * radius {
-                let (xx, yy) = if across {
-                    ((x + w * radius + k - radius) % w, y)
-                } else {
-                    (x, (y + rows * radius + k - radius) % rows)
-                };
-                sum += from[yy * w + xx];
+    // The place `k` pixels before `i` of `n`, round the edge.
+    let before = |i: usize, k: usize, n: usize| (i + n * k - k) % n;
+    if across {
+        for (from, to) in from.chunks_exact(w).zip(to.chunks_exact_mut(w)) {
+            let mut sum: f32 = (0..=2 * radius).map(|k| from[before(k, radius, w)]).sum();
+            for (x, to) in to.iter_mut().enumerate() {
+                *to = sum / count;
+                sum += from[(x + radius + 1) % w] - from[before(x, radius, w)];
             }
-            to[y * w + x] = sum / count;
+        }
+        return;
+    }
+    let row = |y: usize| &from[y * w..(y + 1) * w];
+    let mut sums = vec![0.0f32; w];
+    for k in 0..=2 * radius {
+        for (sum, v) in sums.iter_mut().zip(row(before(k, radius, rows))) {
+            *sum += v;
+        }
+    }
+    for (y, to) in to.chunks_exact_mut(w).enumerate() {
+        let (enters, leaves) = (row((y + radius + 1) % rows), row(before(y, radius, rows)));
+        for (((to, sum), enters), leaves) in to.iter_mut().zip(&mut sums).zip(enters).zip(leaves) {
+            *to = *sum / count;
+            *sum += enters - leaves;
         }
     }
 }
@@ -1793,6 +1807,30 @@ mod tests {
         assert!(!f.active());
         // No room for coals in a low display.
         assert!(coal_bed(&mut Rng::default(), 200, 36).is_empty());
+    }
+
+    #[test]
+    fn the_blur_is_the_mean_of_its_box_round_the_edges() {
+        let mut rng = Rng::default();
+        for (w, rows, radius) in [(1, 1, 2), (3, 2, 7), (40, 64, 10), (90, 30, 1)] {
+            let from: Vec<f32> = (0..w * rows).map(|_| rng.unit()).collect();
+            let mut to = vec![0.0; w * rows];
+            for across in [true, false] {
+                blur(&from, &mut to, w, rows, radius, across);
+                for (i, &v) in to.iter().enumerate() {
+                    let (x, y) = ((i % w) as isize, (i / w) as isize);
+                    let r = radius as isize;
+                    let sum: f32 = (-r..=r)
+                        .map(|k| {
+                            let (x, y) = if across { (x + k, y) } else { (x, y + k) };
+                            from[y.rem_euclid(rows as isize) as usize * w + x.rem_euclid(w as isize) as usize]
+                        })
+                        .sum();
+                    let mean = sum / (2 * radius + 1) as f32;
+                    assert!((v - mean).abs() < 1e-4, "{w} by {rows}, {radius}: {v} for {mean}");
+                }
+            }
+        }
     }
 
     #[test]

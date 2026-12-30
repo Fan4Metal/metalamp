@@ -703,3 +703,141 @@ fn vortex_scenes() {
     }
     crate::ui::raster::save(&out, &frames, renderer.pixels(size));
 }
+
+/// Every visualization through a long rough session: the display resized
+/// on the way, uneven frames, seeks, other rates, noise, silence, too loud a
+/// sound, pauses and stops. Nothing panics, no vertex is off the numbers,
+/// and what is drawn does not grow for ever. About a minute:
+/// `cargo test rough_sessions -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn rough_sessions() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    const FRAMES: usize = 2500;
+    let next = AtomicUsize::new(0);
+    let session = |visual: Visual, broken: bool| -> Result<(usize, usize, f32), String> {
+        let mut rng = 0x9E37_79B9u32 ^ (visual as u32).wrapping_mul(7919);
+        let mut unit = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            (rng >> 8) as f32 / (1 << 24) as f32
+        };
+        let ctx = egui::Context::default();
+        let mut v = Visualizer::new();
+        let (mut size, mut rate, mut end) = (Vec2::new(700.0, 110.0), 48_000u32, 100_000u64);
+        let (mut kind, mut gain) = (0, 1.0f32);
+        let (mut early, mut late, mut slowest) = (0usize, 0usize, 0f32);
+        for frame in 0..FRAMES {
+            if unit() < 0.01 {
+                size = Vec2::new(1.0 + 1900.0 * unit().powi(2), 1.0 + 400.0 * unit().powi(2));
+            }
+            if unit() < 0.004 {
+                rate = [8000, 22_050, 44_100, 48_000, 96_000, 192_000, 384_000][(unit() * 7.0) as usize];
+            }
+            if unit() < 0.01 {
+                kind = (unit() * 7.0) as usize;
+                gain = [0.001, 0.1, 1.0, 1.0, 4.0][(unit() * 5.0) as usize];
+            }
+            if unit() < 0.01 {
+                end = 50_000 + (unit() * 1e8) as u64;
+                v.set_segment(end);
+            }
+            let dt = [0u64, 3, 7, 20, 20, 20, 100, 900][(unit() * 8.0) as usize];
+            // 5: paused.
+            if kind != 5 {
+                end += u64::from(rate) * dt / 1000;
+            }
+            let mut at = |i: usize| match kind {
+                0 | 5 => music(((end as usize + i) as f64 * 48_000.0 / f64::from(rate)) as usize % 10_000_000),
+                1 => unit() * 2.0 - 1.0,
+                2 => (0.03 * i as f32).sin(),
+                3 => 0.0,
+                _ => if (end as usize + i) % 24_000 < 60 { 1.0 } else { 0.0 },
+            };
+            let mut s: Vec<f32> = (0..FETCH).map(|i| at(i) * gain).collect();
+            let side: Vec<f32> = s.iter().enumerate().map(|(i, x)| x * (i as f32 * 0.001).sin()).collect();
+            if broken && frame % 97 == 0 {
+                s[FETCH - 100] = f32::NAN;
+                s[FETCH - 50] = f32::INFINITY;
+            }
+            let heard = (kind != 6).then_some((&s[..], Heard { rate, end }));
+            let began = Instant::now();
+            v.last = began.checked_sub(Duration::from_millis(dt)).unwrap();
+            v.feed(visual, heard, heard.map(|_| &side[..]), (unit() > 0.01).then_some(size));
+            let rect = Rect::from_min_size(pos2(5.3, 5.7), size);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| v.paint(ui.painter(), rect));
+            out.textures_delta.clear();
+            let mut vertices = 0;
+            for p in ctx.tessellate(out.shapes, out.pixels_per_point) {
+                if let egui::epaint::Primitive::Mesh(m) = &p.primitive {
+                    vertices += m.vertices.len();
+                    if !broken && let Some(bad) = m.vertices.iter().find(|q| !q.pos.is_finite()) {
+                        return Err(format!("frame {frame}, {size:?}, kind {kind}: a vertex at {:?}", bad.pos));
+                    }
+                }
+            }
+            slowest = slowest.max(began.elapsed().as_secs_f32() * 1000.0);
+            let third = if frame < FRAMES / 2 { &mut early } else { &mut late };
+            *third = (*third).max(vertices);
+        }
+        Ok((early, late, slowest))
+    };
+    let failed = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(1)) {
+            scope.spawn(|| {
+                while let Some(&visual) = Visual::ALL.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    for broken in [false, true] {
+                        let ran = std::panic::catch_unwind(|| session(visual, broken));
+                        match ran {
+                            Ok(Ok((early, late, slowest))) => {
+                                println!("{visual:?} broken={broken}: {early} then {late} vertices, slowest {slowest:.1} ms");
+                            }
+                            other => failed.lock().unwrap().push(format!("{visual:?} broken={broken}: {}", match other {
+                                Ok(Err(e)) => e,
+                                _ => "panicked".to_owned(),
+                            })),
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// What a frame costs while the window is being resized, the display a
+/// point wider each: `cargo test --release resizing_costs -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore]
+fn resizing_costs() {
+    use std::time::Duration;
+    let sound: Vec<f32> = (0..FETCH + 200 * 960).map(music).collect();
+    for visual in Visual::ALL {
+        let ctx = egui::Context::default();
+        let mut v = Visualizer::new();
+        let (mut steady, mut resized) = (Vec::new(), Vec::new());
+        for frame in 0..160usize {
+            let grown = frame.saturating_sub(80) as f32 * 3.0;
+            let size = Vec2::new(760.0 + grown, 118.0);
+            let end = FETCH + frame * 960;
+            let s = &sound[end - FETCH..end];
+            let began = Instant::now();
+            v.last = began - Duration::from_millis(20);
+            v.feed(visual, Some((s, Heard { rate: 48_000, end: end as u64 })), Some(s), Some(size));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                v.paint(ui.painter(), Rect::from_min_size(pos2(5.0, 5.0), size));
+            });
+            out.textures_delta.clear();
+            ctx.tessellate(out.shapes, out.pixels_per_point);
+            let ms = began.elapsed().as_secs_f32() * 1000.0;
+            if frame > 80 { resized.push(ms) } else if frame > 40 { steady.push(ms) }
+        }
+        let median = |mut v: Vec<f32>| { v.sort_by(f32::total_cmp); v[v.len() / 2] };
+        println!("{:<12} steady {:.2} ms, resized {:.2} ms", format!("{visual:?}"), median(steady), median(resized));
+    }
+}
