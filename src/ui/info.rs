@@ -5087,7 +5087,7 @@ fn encoder_name(e: &crate::audio::mp3gap::Encoder) -> String {
     }
 }
 
-/// An MP3's encoder delay and padding: `delay 576  ·  padding 924
+/// An MP3's or an AAC's encoder delay and padding: `delay 576  ·  padding 924
 /// samples`.
 fn gap_line((delay, padding): (u32, u32)) -> String {
     tr!(

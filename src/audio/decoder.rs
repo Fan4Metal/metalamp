@@ -14,7 +14,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_SOURCE_READER_ALL_STREAMS,
     MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READERF_ERROR, MFAudioFormat_Float, MFCreateMediaType, MFCreateSourceReaderFromURL,
+    MF_SOURCE_READERF_ERROR, MFAudioFormat_AAC, MFAudioFormat_Float, MFCreateMediaType, MFCreateSourceReaderFromURL,
     MFMediaType_Audio,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -33,20 +33,26 @@ pub struct Decoder {
     /// Samples before this time (100 ns) are dropped: what a seek asked
     /// for, as the reader starts at the frame that holds it.
     skip_to: Option<i64>,
-    /// An MP3's music among the samples decoded (`mp3gap`): what is
-    /// before and after it is the encoder's silence, cut for gapless
-    /// playback.
+    /// An MP3's or an AAC's music among the samples decoded (`mp3gap`,
+    /// `mp4gap`): what is before and after it is the encoder's silence,
+    /// cut for gapless playback.
     trim: Option<super::mp3gap::Trim>,
     /// The index of the next sample the reader gives (per channel).
     at: u64,
-    /// The first block, read at the opening to learn the format the
-    /// decoder settles on (`first_block`).
+    /// An AAC of the reader's: a seek starts `AAC_PREROLL` earlier.
+    aac: bool,
+    /// The reader's time of the first sample it gives: an AAC's with an
+    /// edit list is before 0 (`mp4gap`); 0 for the others.
+    origin: i64,
+    /// The next block, as `next` gives it, read ahead by `prime`.
     pending: Option<Vec<f32>>,
     /// The last samples given (`TAIL` frames), by which `reacquire` finds
     /// where it was.
     tail: VecDeque<f32>,
-    /// Samples read past that place by `reacquire`, given next (through
-    /// the trim, as the reader's would be).
+    /// Samples given next, through the trim, as the reader's would be:
+    /// those read past that place by `reacquire`; the first block, read at
+    /// the opening to learn the format the decoder settles on
+    /// (`first_block`).
     carry: Option<Vec<f32>>,
     /// The external input instead of a file (`Decoder::live`).
     live: Option<super::capture::Capture>,
@@ -98,6 +104,14 @@ const TAIL: usize = 1024;
 const LOOK_BACK: i64 = 4;
 const LOOK_FOR: usize = 12;
 
+/// How far before the place sought an AAC is decoded from, its samples
+/// until it dropped: its overlap with the frame before and an
+/// HE-AAC's bands want them. Measured (`decoder_seeks_where_asked`, the
+/// error at the place, of its energy): with none 5e-3 to 2e-1; from 100 ms
+/// on the same samples as decoded through, but for the noise an encoder has
+/// the decoder make (PNS), which is new each time (ffmpeg's: 1e-6).
+const AAC_PREROLL: i64 = SECOND / 4;
+
 const STREAM: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
 impl Decoder {
@@ -130,7 +144,7 @@ impl Decoder {
         // padding, which the piece's place is counted in.
         let music = self.trim.unwrap_or(super::mp3gap::Trim {
             start: 0,
-            length: u64::MAX / 4,
+            length: super::mp3gap::TO_END,
         });
         let length = match end {
             Some(end) => frames(end).saturating_sub(from),
@@ -186,6 +200,8 @@ impl Decoder {
                 skip_to: None,
                 trim: None,
                 at: 0,
+                aac: false,
+                origin: 0,
                 pending: None,
                 tail: VecDeque::new(),
                 carry: None,
@@ -213,29 +229,37 @@ impl Decoder {
         let is_mp3 = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
-        let trim = if is_mp3 {
-            let head = super::mp3gap::read_head(path);
-            super::mp3gap::parse(&head).and_then(|i| super::mp3gap::trim_of(&i))
-        } else {
-            None
-        };
         // An AAC with SBR not signalled in its header (HE-AAC) is decoded
         // at twice the rate the file says, which the reader tells with the
         // first sample: read, so the output is opened for what comes. Not
         // an MP3, whose samples are counted from the start for the trim.
-        let mut pending = None;
+        let (mut first, mut origin) = (None, 0);
+        let aac = is_aac(&reader);
         if !is_mp3 {
             let (block, changed) = first_block(&reader)?;
             if changed {
                 (rate, channels) = format_of(&reader)?;
                 log::debug!("{}: decoded as {rate} Hz, {channels} ch", path.display());
             }
-            pending = block;
+            if let Some((floats, time)) = block {
+                first = Some(floats);
+                origin = if aac { time } else { 0 };
+            }
         }
-        // The music's length, not the encoder's padding with it.
+        let trim = if is_mp3 {
+            let head = super::mp3gap::read_head(path);
+            super::mp3gap::parse(&head).and_then(|i| super::mp3gap::trim_of(&i))
+        } else if aac {
+            super::mp4gap::read(path).map(|g| g.trim(rate))
+        } else {
+            None
+        };
+        // The music's length, not the encoder's padding with it (to the
+        // file's end if only its start is told).
         let duration = match trim {
             Some(t) if rate > 0 => {
-                (i128::from(t.length) * i128::from(SECOND) / i128::from(rate)) as i64
+                let time = |n: u64| (i128::from(n) * i128::from(SECOND) / i128::from(rate)) as i64;
+                if t.length == super::mp3gap::TO_END { (duration - time(t.start)).max(0) } else { time(t.length) }
             }
             _ => duration,
         };
@@ -247,9 +271,11 @@ impl Decoder {
             skip_to: None,
             trim,
             at: 0,
-            pending,
+            aac,
+            origin,
+            pending: None,
             tail: VecDeque::new(),
-            carry: None,
+            carry: first,
             live: None,
             own: None,
         })
@@ -266,6 +292,8 @@ impl Decoder {
             skip_to: None,
             trim: None,
             at: 0,
+            aac: false,
+            origin: 0,
             pending: None,
             tail: VecDeque::new(),
             carry: None,
@@ -288,7 +316,7 @@ impl Decoder {
     /// (`next_block`), not the one before: a CUE sheet's track starts on
     /// its first sample.
     fn reader_time(&self, time: i64) -> i64 {
-        match self.trim {
+        self.origin + match self.trim {
             Some(t) if self.rate > 0 => {
                 let rate = i128::from(self.rate);
                 time + ((i128::from(t.start) * i128::from(SECOND) + rate - 1) / rate) as i64
@@ -344,7 +372,8 @@ impl Decoder {
         let Some(reader) = &self.reader else {
             return Err(E_FAIL.into());
         };
-        let position = PROPVARIANT::from(self.reader_time(time.max(0)));
+        let preroll = if self.aac { AAC_PREROLL } else { 0 };
+        let position = PROPVARIANT::from((self.reader_time(time.max(0)) - preroll).max(self.origin.min(0)));
         unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &position)? };
         Ok(())
     }
@@ -396,7 +425,7 @@ impl Decoder {
         }
         let back = i128::from(frames) * i128::from(SECOND) / i128::from(self.rate.max(1));
         let back = back as i64 - LOOK_BACK * SECOND;
-        let mut buf: Vec<f32> = self.pending.take().unwrap_or_default();
+        let mut buf: Vec<f32> = self.carry.take().unwrap_or_default();
         if back > 0 {
             self.place(back)?;
             buf.clear();
@@ -415,8 +444,8 @@ impl Decoder {
             }
             searched = (end - tail.len()).min(buf.len().saturating_sub(tail.len()));
             if buf.len() >= limit {
-                // Not the same samples (an AAC decoder's after a seek are
-                // about 1 % off): the closest place, if far closer than
+                // Not the same samples (an AAC's with noise substitution are
+                // new each time): the closest place, if far closer than
                 // any other.
                 return Ok(match closest(&buf, tail, channels) {
                     Some(end) => {
@@ -507,7 +536,7 @@ impl Decoder {
                 self.skip_to = None;
                 // The first sample kept: the one sought, or the block's first
                 // when the reader came out past it.
-                self.at = samples(to.max(time));
+                self.at = samples(to.max(time) - self.origin);
             }
             let Some(trim) = self.trim else {
                 return Ok(Some(floats));
@@ -579,6 +608,12 @@ fn format_of(reader: &IMFSourceReader) -> Result<(u32, u16)> {
     Ok((rate, channels))
 }
 
+/// Whether the reader's stream is AAC, as the file holds it.
+fn is_aac(reader: &IMFSourceReader) -> bool {
+    unsafe { reader.GetNativeMediaType(STREAM, 0).and_then(|t| t.GetGUID(&MF_MT_SUBTYPE)) }
+        .is_ok_and(|subtype| subtype == MFAudioFormat_AAC)
+}
+
 /// Whether the reader gives 64-bit floats: a WAV of them comes as it is,
 /// Media Foundation having no conversion to 32 bits (asked for 32, the
 /// file is refused).
@@ -587,25 +622,28 @@ fn doubles(reader: &IMFSourceReader) -> bool {
         .is_ok_and(|bits| bits == 64)
 }
 
-/// The first block and whether the reader changed its format before it.
-fn first_block(reader: &IMFSourceReader) -> Result<(Option<Vec<f32>>, bool)> {
+/// A block of the reader's: its samples and the time of the first (100 ns).
+type Timed = (Vec<f32>, i64);
+
+/// The first block with its time, and whether the reader changed its format before it.
+fn first_block(reader: &IMFSourceReader) -> Result<(Option<Timed>, bool)> {
     let mut changed = false;
     let block = read_with(reader, &mut |flags| {
         changed |= flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0;
     })?;
-    Ok((block.map(|(floats, _)| floats), changed))
+    Ok((block, changed))
 }
 
 /// The next sample's floats and time; `None` at the end. An error the
 /// reader reports in its flags is an error: it gives nothing more.
-fn read(reader: &IMFSourceReader) -> Result<Option<(Vec<f32>, i64)>> {
+fn read(reader: &IMFSourceReader) -> Result<Option<Timed>> {
     read_with(reader, &mut |_| {})
 }
 
 fn read_with(
     reader: &IMFSourceReader,
     seen: &mut dyn FnMut(u32),
-) -> Result<Option<(Vec<f32>, i64)>> {
+) -> Result<Option<Timed>> {
     loop {
         let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
         unsafe {

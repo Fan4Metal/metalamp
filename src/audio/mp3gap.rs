@@ -23,6 +23,9 @@ pub struct Trim {
     pub length: u64,
 }
 
+/// The length of music that goes on to the file's end, where it is not told.
+pub const TO_END: u64 = u64::MAX / 4;
+
 /// Where the music is in an MP3 decoded by Media Foundation, from the
 /// file's LAME tag; `None` without one that counts the frames, or with
 /// figures no encoder writes (a damaged tag).

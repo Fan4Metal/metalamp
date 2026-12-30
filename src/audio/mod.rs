@@ -36,6 +36,7 @@ pub mod dsd;
 pub mod dsp;
 pub mod mf;
 pub mod mp3gap;
+pub mod mp4gap;
 pub mod output;
 pub mod sym;
 pub mod track_spectrum;
@@ -2563,7 +2564,7 @@ mod tests {
         let n = got.len().min(expected.len());
         assert!(n > (frames as usize + rate) * channels, "it went on");
         let at = frames as usize * channels;
-        // An AAC decoder gives samples about 1 % off after a seek: there,
+        // An AAC decoder makes some noise anew after a seek: there,
         // the second after the place close to what it would have been.
         let aac = path
             .extension()
@@ -3048,6 +3049,56 @@ mod tests {
         assert_eq!(read(&mut d)[..], whole[whole.len() / 2..]);
         drop(d);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// An AAC in an MP4 gives its music alone: `chirp.m4a` (1.5 s made by
+    /// ffmpeg's encoder without its noise substitution, which a decoder
+    /// makes anew each time; 1024 samples of priming told by its edit list)
+    /// its 66150 frames, each in its place (looked at where the chirp is
+    /// high: at 200 Hz a few samples either way are as like); a seek gives the same samples,
+    /// at the start too, whose frame needs the priming's before it.
+    #[test]
+    fn aac_decodes_to_its_music_and_seeks_exactly() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.m4a");
+        let _com = mf::com_init_mta();
+        let _mf = mf::Mf::start().unwrap();
+        let read = |d: &mut Decoder| {
+            let mut out = Vec::new();
+            while let Some(block) = d.next().unwrap() {
+                out.extend(block);
+            }
+            out
+        };
+        let mut d = Decoder::open(&path).unwrap();
+        assert_eq!((d.rate, d.channels, d.duration), (44_100, 2, SECOND * 3 / 2));
+        let whole = read(&mut d);
+        assert_eq!(whole.len(), 66_150 * 2);
+        let chirp = |i: i64| {
+            let t = i as f64 / 44_100.0;
+            (std::f64::consts::TAU * (200.0 + 400.0 * t) * t).sin()
+        };
+        let likeness = |shift: i64| -> f64 {
+            let high = 50_000..54_096i64;
+            high.map(|i| f64::from(whole[i as usize * 2]) * chirp(i + shift)).sum()
+        };
+        let best = (-16..=16).max_by(|&a, &b| likeness(a).total_cmp(&likeness(b)));
+        assert_eq!(best, Some(0));
+        for frame in [0usize, 1, 1000, 30_000, 44_100, 66_000] {
+            d.seek((frame as i64 * SECOND + 22_050) / 44_100).unwrap();
+            let given = read(&mut d);
+            assert_eq!(given.len(), whole.len() - frame * 2, "from {frame}");
+            let wrong = (0..given.len()).find(|&i| (given[i] - whole[frame * 2 + i]).abs() > 1e-6);
+            assert_eq!(wrong, None, "from {frame}");
+        }
+        // Released and opened again, it goes on where it was.
+        let mut d = Decoder::open(&path).unwrap();
+        let mut given = d.next().unwrap().unwrap();
+        given.extend(d.next().unwrap().unwrap());
+        d.release();
+        d.reacquire(&path, given.len() as u64 / 2).unwrap();
+        given.extend(read(&mut d));
+        assert_eq!(given.len(), whole.len());
+        assert!(given.iter().zip(&whole).all(|(a, b)| (a - b).abs() <= 1e-6));
     }
 
     /// The id of the active endpoint of `flow` whose name holds `part`.

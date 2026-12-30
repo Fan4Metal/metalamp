@@ -33,8 +33,8 @@ pub struct Details {
     pub sample_rate: u32,
     pub bit_depth: Option<u8>,
     pub channels: u8,
-    /// An MP3's LAME tag: the encoder's delay and padding, in samples
-    /// (none without a tag that has them).
+    /// The encoder's delay and padding, in samples, that an MP3's LAME tag
+    /// or an MP4's `iTunSMPB` or edit list tells (none without them).
     pub gapless: Option<(u32, u32)>,
     /// The encoder the tag names, with its settings; or the name alone
     /// that LAME left in the first frame without a tag.
@@ -144,6 +144,16 @@ pub fn read(path: &Path) -> Result<Details, String> {
     if crate::audio::dsd::is_dsd(path) && crate::audio::dsd::info(path).is_ok_and(|i| i.is_dst()) {
         format.push_str(" · DST");
     }
+    let is_mp4 = path.extension().is_some_and(|e| {
+        ["m4a", "m4b"].iter().any(|x| e.eq_ignore_ascii_case(x))
+    });
+    let gapless = if is_mp3 {
+        crate::audio::mp3gap::parse(&head).map(|g| (g.delay, g.padding))
+    } else if is_mp4 {
+        crate::audio::mp4gap::read(path).map(|g| g.delay_and_padding())
+    } else {
+        None
+    };
     Ok(Details {
         path: path.to_path_buf(),
         format,
@@ -159,11 +169,7 @@ pub fn read(path: &Path) -> Result<Details, String> {
         sample_rate: props.sample_rate().unwrap_or(0),
         bit_depth: props.bit_depth(),
         channels: props.channels().unwrap_or(0),
-        gapless: is_mp3
-            .then(|| crate::audio::mp3gap::parse(&head))
-            .flatten()
-            .filter(|g| g.delay > 0 || g.padding > 0)
-            .map(|g| (g.delay, g.padding)),
+        gapless: gapless.filter(|&(delay, padding)| delay > 0 || padding > 0),
         encoder: is_mp3
             .then(|| crate::audio::mp3gap::encoder(&head))
             .flatten(),

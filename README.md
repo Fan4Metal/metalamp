@@ -25,7 +25,7 @@ MetalAMP is an audio player for Windows built around a media library: the music 
 
 - **A media library**: artists with their numbers of albums and tracks, a grid of album covers (or a table), the tracks; choosing an artist or a genre narrows the albums, an album the tracks; views narrow the library by rules, a genre or a folder, as Winamp's smart views (see [The library](#the-library) and [Views](#views)).
 - **Fast**: a library of 4942 tracks is shown from its index in about 12 ms at start-up, and a check of its folders that finds nothing changed takes about 26 ms; a search narrows every pane in under a millisecond.
-- **Gapless playback**: the next track is opened before the current one ends, and MP3 files are cut to their music by their LAME tags (see [Playback](#playback)).
+- **Gapless playback**: the next track is opened before the current one ends, and MP3 and AAC (M4A) files are cut to their music by the encoder's data in them (see [Playback](#playback)).
 - **Formats**: MP3, AAC and ALAC (M4A, M4B), WMA and WAV, decoded by Media Foundation, as well as FLAC, Ogg Vorbis (OGG, OGA, also FLAC in Ogg), Opus, AIFF, Matroska and WebM audio (MKA, WEBM: Opus, Vorbis, FLAC or PCM inside; other codecs, such as AAC, through Media Foundation), Monkey's Audio (APE, versions 3.95 and later) and DSD (DSF and DFF, the latter also compressed with DST; converted to PCM at 88.2 kHz); M3U and M3U8 playlists.
 - **CUE sheets**: an album ripped as one file with a `.cue` beside it or inside a FLAC or an APE is shown and played as its tracks, without a gap between them (see [The library](#the-library)).
 - **Sound processing**: the same loudness for every track, a ten-band equalizer, an enhancer, crossfade and a limiter, all off by default (see [Sound processing](#sound-processing)).
@@ -302,7 +302,7 @@ The button left of the window's own in the title row (or `Ctrl+M`) switches to t
 
 ### Playback
 
-Media Foundation, the media framework of Windows, decodes the files, and the WASAPI shared mode plays them on the default device or the one chosen in the settings; a change of the default device or a device unplugged is followed without stopping. The track after the current one is opened in advance, so tracks of one format follow each other without a pause. An MP3 encoder adds silence before the music and after it; MetalAMP reads how much from the file's LAME tag and leaves it out, so an album recorded without pauses plays as one piece. A pause, a stop, a seek and a switch to another track fade the sound out over 30 milliseconds after what the device already holds (about 0.15 seconds), and a resume or a seek fades it back in, so the wave is not cut with a click.
+Media Foundation, the media framework of Windows, decodes the files, and the WASAPI shared mode plays them on the default device or the one chosen in the settings; a change of the default device or a device unplugged is followed without stopping. The track after the current one is opened in advance, so tracks of one format follow each other without a pause. An MP3 or AAC encoder adds silence before the music and after it; MetalAMP reads how much from the file (an MP3's LAME tag, an M4A's iTunes tag `iTunSMPB` or edit list) and leaves it out, so an album recorded without pauses plays as one piece. A pause, a stop, a seek and a switch to another track fade the sound out over 30 milliseconds after what the device already holds (about 0.15 seconds), and a resume or a seek fades it back in, so the wave is not cut with a click.
 
 ### External input
 
