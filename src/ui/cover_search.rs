@@ -30,6 +30,7 @@ use crate::settings::{CoverPriority, CoverSide, Settings};
 use crate::library::Library;
 use crate::ui::cover_queue::{Mark, Queue};
 use crate::ui::font;
+use crate::ui::icons::{self, Icon};
 use crate::ui::settings::{LevelCombo, round_widgets};
 use crate::{format, i18n, palette};
 
@@ -529,14 +530,22 @@ impl CoverSearch {
         });
     }
 
-    /// Esc closes; Enter, no field holding it, saves; up and down go to
-    /// the queue's other albums.
+    /// Esc closes; Enter, no field holding it, saves; left and right show
+    /// the cover now and the one chosen large, to compare; up and down go
+    /// to the queue's other albums.
     fn keys(&self, ctx: &egui::Context, settings: &Settings, acts: &mut Acts) {
         if self.zoomed.is_some() || self.busy() || ctx.memory(|m| m.focused().is_some()) {
             return;
         }
         acts.close |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
         acts.save |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+        if self.both().is_some() {
+            for (key, zoomed) in [(Key::ArrowLeft, Zoomed::Now), (Key::ArrowRight, Zoomed::Chosen)] {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                    acts.zoom = Some(zoomed);
+                }
+            }
+        }
         let Some(queue) = &self.queue else { return };
         for (key, down) in [(Key::ArrowUp, false), (Key::ArrowDown, true)] {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
@@ -1011,6 +1020,16 @@ impl CoverSearch {
         self.errors.clear();
     }
 
+    /// The new cover large, to compare with the one now (as above).
+    #[cfg(test)]
+    pub fn compare(&mut self, now: bool) {
+        while self.current.is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            self.poll(&egui::Context::default(), 0);
+        }
+        self.zoomed = Some(if now { Zoomed::Now } else { Zoomed::Chosen });
+    }
+
     /// The search waited for, and with `choose` its first cover (the
     /// pictures of `app/frames.rs`).
     #[cfg(test)]
@@ -1104,8 +1123,21 @@ impl CoverSearch {
         }
     }
 
-    /// One of the compared covers large over the window.
+    /// The cover now and the one chosen, when there are both to compare.
+    fn both(&self) -> Option<[&Large; 2]> {
+        match (&self.now, &self.chosen) {
+            (Some(now), Some((_, Picture::Here(new)))) => Some([now, new]),
+            _ => None,
+        }
+    }
+
+    /// One of the compared covers large over the window; with both there,
+    /// one in the other's place, changed by the arrows.
     fn show_zoomed(&mut self, ctx: &egui::Context) {
+        if let (Some(zoomed), Some(both)) = (self.zoomed, self.both()) {
+            self.zoomed = compare_large(ctx, both, zoomed);
+            return;
+        }
         let large = match self.zoomed {
             None => return,
             Some(Zoomed::Now) => self.now.as_ref(),
@@ -1126,6 +1158,106 @@ impl CoverSearch {
             self.zoomed = None;
         }
     }
+}
+
+/// The size each of two pictures (in pixels) is compared at: their longest
+/// sides alike, whatever their own (or the larger one would be known by its
+/// size and not by its looks), at most twice the larger's, both within
+/// `room`.
+fn compared_sizes(room: egui::Vec2, ppp: f32, sizes: [(u32, u32); 2]) -> [egui::Vec2; 2] {
+    let natural = sizes.map(|(w, h)| vec2(w.max(1) as f32, h.max(1) as f32) / ppp);
+    let side = natural
+        .iter()
+        .map(|n| (room / *n).min_elem() * n.max_elem())
+        .fold(natural[0].max_elem().max(natural[1].max_elem()) * 2.0, f32::min)
+        .max(1.0);
+    natural.map(|n| n * (side / n.max_elem()))
+}
+
+/// The cover now and the new one large in one place, `zoomed` the one
+/// seen: the left and right arrows, or the switch under it, put the other
+/// there, nothing else moving, so that the difference is seen. The one seen
+/// next; none once a click, Esc, Enter or Space closed it.
+fn compare_large(ctx: &egui::Context, both: [&Large; 2], zoomed: Zoomed) -> Option<Zoomed> {
+    const SWITCH: egui::Vec2 = vec2(260.0, 30.0);
+    const UNDER: f32 = 66.0;
+    let room = (ctx.content_rect().size() * 0.94 - vec2(0.0, UNDER)).max(vec2(40.0, 40.0));
+    let sizes = compared_sizes(room, ctx.pixels_per_point(), both.map(|l| l.size));
+    let place = sizes[0].max(sizes[1]);
+    let at = usize::from(zoomed == Zoomed::Chosen);
+    let mut turn = false;
+    let modal = egui::Modal::new(egui::Id::new("cover_search_compare"))
+        .frame(egui::Frame::NONE)
+        .backdrop_color(egui::Color32::from_black_alpha(225))
+        .show(ctx, |ui| {
+            let all = vec2(place.x.max(SWITCH.x), place.y + UNDER);
+            let (all, _) = ui.allocate_exact_size(all, Sense::hover());
+            let area = Rect::from_center_size(pos2(all.center().x, all.top() + place.y / 2.0), place);
+            egui::Image::new((both[at].texture.id(), sizes[at]))
+                .corner_radius(8.0)
+                .paint_at(ui, Rect::from_center_size(area.center(), sizes[at]));
+            let switch = Rect::from_center_size(pos2(area.center().x, area.bottom() + 25.0), SWITCH);
+            turn = compare_switch(ui, switch, at);
+            ui.painter().text(
+                pos2(area.center().x, switch.bottom() + 5.0),
+                Align2::CENTER_TOP,
+                note(both[at]),
+                FontId::proportional(font::TEXT),
+                egui::Color32::from_white_alpha(220),
+            );
+            ui.interact(area, ui.id().with("compare_picture"), Sense::click()).clicked()
+        });
+    let none = egui::Modifiers::NONE;
+    let close = ctx.input_mut(|i| {
+        turn |= i.consume_key(none, Key::ArrowLeft) | i.consume_key(none, Key::ArrowRight);
+        i.consume_key(none, Key::Escape) | i.consume_key(none, Key::Enter) | i.consume_key(none, Key::Space)
+    });
+    if close || modal.inner || modal.backdrop_response.clicked() {
+        return None;
+    }
+    if turn {
+        // Drawn in this frame already.
+        ctx.request_repaint();
+    }
+    Some(if (at == 1) != turn { Zoomed::Chosen } else { Zoomed::Now })
+}
+
+/// The switch under the covers compared: both names, the one seen (`at`)
+/// lit, between two arrows; whether the other was asked for.
+fn compare_switch(ui: &Ui, rect: Rect, at: usize) -> bool {
+    let painter = ui.painter();
+    let ground = palette::panel_bg();
+    painter.rect_filled(rect, rect.height() / 2.0, ground);
+    let mut turn = false;
+    let arrow = rect.height() + 4.0;
+    let ends = [
+        (Icon::Prev, rect.with_max_x(rect.left() + arrow)),
+        (Icon::Next, rect.with_min_x(rect.right() - arrow)),
+    ];
+    for (i, (icon, r)) in ends.into_iter().enumerate() {
+        let resp = ui
+            .interact(r, ui.id().with(("compare_arrow", i)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let colour = if resp.hovered() { palette::text_bright() } else { palette::text_weak() };
+        icons::paint(painter, icon, r.center(), icons::SIZE, colour, ground);
+        turn |= resp.clicked();
+    }
+    let middle = rect.shrink2(vec2(arrow, 3.0));
+    let names = [tr!("Now", "Сейчас"), tr!("New", "Новая")];
+    let halves = [middle.with_max_x(middle.center().x), middle.with_min_x(middle.center().x)];
+    for (i, (name, r)) in names.into_iter().zip(halves).enumerate() {
+        let seen = i == at;
+        let resp = ui.interact(r, ui.id().with(("compare_name", i)), Sense::click());
+        if seen {
+            painter.rect_filled(r, r.height() / 2.0, palette::hover());
+        }
+        let colour = if seen || resp.hovered() { palette::text_bright() } else { palette::text_weak() };
+        painter.text(r.center(), Align2::CENTER_CENTER, name, FontId::proportional(font::LIST), colour);
+        if !seen {
+            turn |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        }
+    }
+    turn
 }
 
 /// A picture's line: `1500×1500 · JPEG · 512 KB`.
@@ -1277,6 +1409,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn covers_are_compared_at_one_size() {
+        let room = vec2(1200.0, 800.0);
+        let near = |a: egui::Vec2, w: f32, h: f32| (a - vec2(w, h)).length() < 0.01;
+        let [a, b] = compared_sizes(room, 1.0, [(460, 460), (1500, 1500)]);
+        assert!(near(a, 800.0, 800.0) && near(b, 800.0, 800.0), "{a} {b}");
+        // Not blown up past twice the larger.
+        let [a, b] = compared_sizes(room, 1.0, [(100, 100), (200, 200)]);
+        assert!(near(a, 400.0, 400.0) && near(b, 400.0, 400.0), "{a} {b}");
+        // Another shape: the longest sides alike, both within the room.
+        let [a, b] = compared_sizes(room, 1.5, [(1000, 500), (900, 900)]);
+        assert!(near(a, 800.0, 400.0) && near(b, 800.0, 800.0), "{a} {b}");
+        compared_sizes(room, 1.0, [(0, 0), (0, 0)]);
+    }
+
+    /// The arrows put one cover in the other's place and back; Esc closes
+    /// the comparison alone. With one cover there is nothing to compare.
+    #[test]
+    fn the_arrows_change_the_covers_compared() {
+        let ctx = egui::Context::default();
+        let large = |side: usize| Large {
+            bytes: Arc::new(Vec::new()),
+            size: (side as u32, side as u32),
+            texture: ctx.load_texture(
+                "t",
+                egui::ColorImage::filled([side, side], egui::Color32::RED),
+                SMOOTH,
+            ),
+        };
+        let mut search = found();
+        search.now = Some(large(4));
+        let settings = Settings::default();
+        let press = |search: &mut CoverSearch, key| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut acts = Acts::default();
+            let mut out = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                search.show_zoomed(&ctx);
+                search.keys(&ctx, &settings, &mut acts);
+            });
+            out.textures_delta.clear();
+            if acts.zoom.is_some() {
+                search.zoomed = acts.zoom;
+            }
+            acts.close
+        };
+        press(&mut search, Key::ArrowRight);
+        assert!(search.zoomed.is_none(), "one cover");
+        search.chosen = Some(((Site::ITunes, 0), Picture::Here(large(8))));
+        press(&mut search, Key::ArrowRight);
+        assert!(search.zoomed == Some(Zoomed::Chosen));
+        press(&mut search, Key::ArrowRight);
+        assert!(search.zoomed == Some(Zoomed::Now));
+        press(&mut search, Key::ArrowLeft);
+        assert!(search.zoomed == Some(Zoomed::Chosen));
+        press(&mut search, Key::Escape);
+        assert!(search.zoomed.is_none());
     }
 
     /// Saved only with a picture received and a place for it.

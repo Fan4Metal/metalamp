@@ -356,6 +356,14 @@ fn shots() -> Vec<Shot> {
                 .sized(900.0, 560.0)
                 .with(|s| s.cover_search_folder = true)
                 .open(look("Кино", "Группа крови", false, true)),
+            shot("cover_compare_new").open(move |a, c| {
+                look("Metallica", "Master of Puppets", false, true)(a, c);
+                a.cover_search.compare(false);
+            }),
+            shot("cover_compare_now").sized(900.0, 560.0).open(move |a, c| {
+                look("Metallica", "Master of Puppets", false, true)(a, c);
+                a.cover_search.compare(true);
+            }),
             shot("cover_info").open(look("Metallica", "Master of Puppets", true, false)),
             shot("cover_none").open(look("Zzqqxxyyzz", "Qqzzyyxx", false, false)),
             shot("covers_queue").open(queue),
