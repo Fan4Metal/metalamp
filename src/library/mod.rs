@@ -11,6 +11,7 @@
 //! log of the plays (`history.rs`).
 
 pub mod cover_search;
+pub mod cover_sizes;
 pub mod covers;
 pub mod cue;
 pub mod details;

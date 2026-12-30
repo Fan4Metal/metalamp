@@ -6,7 +6,10 @@
 //! menu, it saves the one chosen into the tags and the folder's
 //! `folder.jpg`; opened by the cover's menu of the file info, it hands the
 //! picture over to be a new cover there, written by its Save with the
-//! other fields.
+//! other fields. Opened by the folders' menu, it has the albums without a
+//! cover in a column on the left (`ui::cover_queue`) and goes through them:
+//! the first cover of the very album is chosen by itself, to be looked at
+//! and saved or passed over; nothing is saved unasked.
 //!
 //! In a small program window (the player and playlist layout) it is a
 //! window of its own, as the file info is.
@@ -24,11 +27,16 @@ use crate::library::cover_search::{self, Found, Job, Msg, Query, Saved, Search, 
 use crate::library::edit::{self, WriteTags};
 use crate::library::{covers, cue};
 use crate::settings::{CoverPriority, CoverSide, Settings};
+use crate::library::Library;
+use crate::ui::cover_queue::{Mark, Queue};
 use crate::ui::font;
 use crate::ui::settings::{LevelCombo, round_widgets};
 use crate::{format, i18n, palette};
 
 const SIZE: egui::Vec2 = vec2(940.0, 690.0);
+/// The albums' column, and the room beside it.
+const QUEUE_WIDTH: f32 = 226.0;
+const GAP: f32 = 14.0;
 const LEAST: egui::Vec2 = vec2(480.0, 300.0);
 const PADDING: f32 = 18.0;
 /// A cover of the grid, the room round it and the lines under it.
@@ -100,6 +108,11 @@ pub struct CoverSearch {
     pub open: bool,
     /// The picture chosen for the file info, for the app to hand over.
     pub taken: Option<Arc<Vec<u8>>>,
+    /// The albums gone through, in a column of their own.
+    queue: Option<Queue>,
+    /// The first cover of the album was chosen by itself, or need not be.
+    offered: bool,
+    priority: CoverPriority,
     target: Target,
     /// Those of the files whose tags can be written.
     writable: Vec<PathBuf>,
@@ -147,6 +160,9 @@ struct Acts {
     zoom: Option<Zoomed>,
     save: bool,
     changed: bool,
+    /// To this album of the queue (none: to no album).
+    go: Option<Option<usize>>,
+    pass_over: bool,
 }
 
 fn title() -> &'static str {
@@ -162,6 +178,49 @@ impl CoverSearch {
         *self = CoverSearch {
             open: true,
             fresh: true,
+            priority,
+            ..Default::default()
+        };
+        self.turn_to(ctx, target);
+    }
+
+    /// Opens the window on the library's albums without a cover.
+    pub fn open_queue(&mut self, ctx: &egui::Context, library: &Arc<Library>, priority: CoverPriority) {
+        if self.busy() {
+            return;
+        }
+        *self = CoverSearch {
+            open: true,
+            fresh: true,
+            priority,
+            queue: Some(Queue::start(ctx, library, priority)),
+            ..Default::default()
+        };
+    }
+
+    /// To the queue's album at `i`; none: to no album.
+    fn go(&mut self, ctx: &egui::Context, i: Option<usize>) {
+        let Some(queue) = &mut self.queue else { return };
+        let target = queue.go(i).map(|album| Target {
+            paths: album.paths.clone(),
+            query: Query {
+                artist: album.artist.clone(),
+                album: album.title.clone(),
+            },
+            for_info: false,
+        });
+        self.turn_to(ctx, target.unwrap_or_default());
+    }
+
+    /// The window, open, on `target`'s files, and looks at once.
+    fn turn_to(&mut self, ctx: &egui::Context, target: Target) {
+        *self = CoverSearch {
+            open: true,
+            fresh: self.fresh,
+            windowed: self.windowed,
+            window: std::mem::take(&mut self.window),
+            queue: self.queue.take(),
+            priority: self.priority,
             writable: target
                 .paths
                 .iter()
@@ -172,7 +231,8 @@ impl CoverSearch {
                 let (_, exists) = covers::folder_jpg(&f);
                 (f, exists)
             }),
-            current: Some(cover_search::current(ctx, target.paths.clone(), priority, LARGE)),
+            current: (!target.paths.is_empty())
+                .then(|| cover_search::current(ctx, target.paths.clone(), self.priority, LARGE)),
             target,
             ..Default::default()
         };
@@ -200,7 +260,27 @@ impl CoverSearch {
         self.asked = query.clone();
         self.answers.clear();
         self.chosen = None;
+        self.offered = false;
         self.search = Some(Search::start(ctx, query));
+    }
+
+    /// Going through the albums, the first cover of the very album is
+    /// chosen once both sites answered, unless one was by hand.
+    fn offer(&mut self, ctx: &egui::Context) {
+        let came = self.answers.values().filter(|a| a.came.is_some()).count();
+        if self.queue.is_none() || self.offered || came < Site::ALL.len() {
+            return;
+        }
+        self.offered = true;
+        let (all, same) = self.order();
+        if same > 0 && self.chosen.is_none() {
+            self.choose(ctx, all[0]);
+        }
+    }
+
+    /// No album to look for: the queue is being made, is empty or done.
+    fn idle(&self) -> bool {
+        self.queue.is_some() && self.target.paths.is_empty()
     }
 
     /// What the search told.
@@ -235,12 +315,23 @@ impl CoverSearch {
         }
     }
 
-    fn poll(&mut self, ctx: &egui::Context) -> Done {
+    /// `side`: what a small cover is less than (the queue's).
+    fn poll(&mut self, ctx: &egui::Context, side: u32) -> Done {
         let mut done = Done::default();
+        if let Some(queue) = &mut self.queue {
+            if queue.poll(side) {
+                let first = queue.next(side);
+                self.go(ctx, first);
+            } else if queue.looking().is_some() {
+                // The count goes on.
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
         let msgs: Vec<Msg> = self.search.iter().flat_map(Search::poll).collect();
         for msg in msgs {
             self.take(ctx, msg);
         }
+        self.offer(ctx);
         let large = |shown: Shown| Large {
             bytes: shown.bytes,
             size: shown.size,
@@ -273,7 +364,7 @@ impl CoverSearch {
                     done.folder = saved.folder;
                     self.errors = saved.errors;
                     if self.errors.is_empty() {
-                        self.close();
+                        self.done_with(ctx, Mark::Saved, side);
                     }
                 }
                 Err(TryRecvError::Disconnected) => {
@@ -286,6 +377,19 @@ impl CoverSearch {
             }
         }
         done
+    }
+
+    /// The album is saved or passed over: the next one, or, without a
+    /// queue, the end.
+    fn done_with(&mut self, ctx: &egui::Context, mark: Mark, side: u32) {
+        match &mut self.queue {
+            Some(queue) => {
+                queue.mark(mark);
+                let next = queue.next(side);
+                self.go(ctx, next);
+            }
+            None => self.close(),
+        }
     }
 
     /// Everything of the search is given up, but the picture taken.
@@ -305,7 +409,7 @@ impl CoverSearch {
         how: WriteTags,
         releaser: impl FnOnce() -> Releaser,
     ) -> Done {
-        let mut done = self.poll(ctx);
+        let mut done = self.poll(ctx, settings.cover_small_side);
         if !self.open {
             return done;
         }
@@ -326,12 +430,12 @@ impl CoverSearch {
                         .corner_radius(10.0),
                 )
                 .show(ctx, |ui| {
-                    let size = super::modal_size(ctx, SIZE, 12.0 + PADDING);
+                    let size = super::modal_size(ctx, self.size(), 12.0 + PADDING);
                     self.content(ui, size, settings, &mut acts);
                     self.show_zoomed(ctx);
                 });
             if !fresh && !modal.any_popup_open {
-                self.keys(ctx, &mut acts);
+                self.keys(ctx, settings, &mut acts);
             }
         }
         done.changed = acts.changed;
@@ -347,10 +451,23 @@ impl CoverSearch {
         if acts.save && self.can_save(settings) {
             self.save(ctx, settings, how, releaser);
         }
-        if acts.close && !self.busy() {
-            self.close();
+        if !self.busy() {
+            if acts.pass_over {
+                self.done_with(ctx, Mark::PassedOver, settings.cover_small_side);
+            } else if let Some(i) = acts.go {
+                self.go(ctx, i);
+            }
+            if acts.close {
+                self.close();
+            }
         }
         done
+    }
+
+    /// The content's size, when there is room for it.
+    fn size(&self) -> egui::Vec2 {
+        let column = if self.queue.is_some() { QUEUE_WIDTH + GAP } else { 0.0 };
+        SIZE + vec2(column, 0.0)
     }
 
     /// The search in a window of its own (the file info's way): frameless,
@@ -363,7 +480,7 @@ impl CoverSearch {
         settings: &mut Settings,
         acts: &mut Acts,
     ) {
-        let size = SIZE + vec2(2.0 * PADDING, 2.0 * PADDING);
+        let size = self.size() + vec2(2.0 * PADDING, 2.0 * PADDING);
         let over = ctx
             .input(|i| i.viewport().outer_rect)
             .unwrap_or(ctx.content_rect());
@@ -407,32 +524,45 @@ impl CoverSearch {
                 });
             self.show_zoomed(&ctx);
             if !fresh {
-                self.keys(&ctx, acts);
+                self.keys(&ctx, settings, acts);
             }
         });
     }
 
-    /// Esc closes; Enter, no field holding it, saves.
-    fn keys(&self, ctx: &egui::Context, acts: &mut Acts) {
+    /// Esc closes; Enter, no field holding it, saves; up and down go to
+    /// the queue's other albums.
+    fn keys(&self, ctx: &egui::Context, settings: &Settings, acts: &mut Acts) {
         if self.zoomed.is_some() || self.busy() || ctx.memory(|m| m.focused().is_some()) {
             return;
         }
         acts.close |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
         acts.save |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+        let Some(queue) = &self.queue else { return };
+        for (key, down) in [(Key::ArrowUp, false), (Key::ArrowDown, true)] {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+                && let Some(i) = queue.beside(down, settings.cover_small_side)
+            {
+                acts.go = Some(Some(i));
+            }
+        }
     }
 
     fn content(&mut self, ui: &mut Ui, size: egui::Vec2, settings: &mut Settings, acts: &mut Acts) {
         round_widgets(ui);
         // A window made small while it is open: cut off, not laid out in
         // less than nothing.
-        let size = size.max(LEAST);
+        let size = size.max(LEAST + self.size() - SIZE);
         ui.set_width(size.x);
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         let top = ui.cursor().top();
         let busy = self.busy();
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(title())
+                RichText::new(match &self.queue {
+                    Some(q) if q.shows_small() => tr!("Albums with small covers", "Альбомы с мелкими обложками"),
+                    Some(_) => tr!("Albums without a cover", "Альбомы без обложек"),
+                    None => title(),
+                })
                     .size(20.0)
                     .strong()
                     .color(palette::text_bright()),
@@ -443,18 +573,29 @@ impl CoverSearch {
                 }
             });
         });
-        ui.add_enabled_ui(!busy, |ui| self.fields(ui, acts));
-        ui.add_space(4.0);
         const FOOT: f32 = 44.0;
-        let height = (size.y - (ui.cursor().top() - top) - FOOT).max(80.0);
-        let (body, _) = ui.allocate_exact_size(vec2(size.x, height), Sense::hover());
-        let side = body.with_min_x(body.right() - SIDE_WIDTH);
-        let grid = body.with_max_x(side.left() - 14.0);
+        let height = (size.y - (ui.cursor().top() - top) - FOOT).max(120.0);
+        let (mut body, _) = ui.allocate_exact_size(vec2(size.x, height), Sense::hover());
         ui.scope(|ui| {
             if busy {
                 ui.disable();
             }
-            self.grid(ui, grid, acts);
+            if let Some(queue) = &mut self.queue {
+                let column = body.with_max_x(body.left() + QUEUE_WIDTH);
+                acts.go = queue.column(ui, column, settings, &mut acts.changed);
+                body.min.x = column.right() + GAP;
+            }
+            if self.idle() {
+                ui.painter().rect_filled(body, 8.0, palette::list_bg());
+                self.nothing(ui, body, settings.cover_small_side);
+                return;
+            }
+            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(body));
+            self.fields(&mut top, acts);
+            body.min.y = top.min_rect().bottom() + 10.0;
+            let side = body.with_min_x(body.right() - SIDE_WIDTH);
+            let grid = body.with_max_x(side.left() - GAP);
+            self.grid(ui, grid, settings.cover_small_side, acts);
             self.compared(ui, side, acts);
         });
         ui.add_space(6.0);
@@ -534,11 +675,11 @@ impl CoverSearch {
         self.answers.get(&site)?.items.get(i)
     }
 
-    fn grid(&self, ui: &mut Ui, rect: Rect, acts: &mut Acts) {
+    fn grid(&self, ui: &mut Ui, rect: Rect, small_side: u32, acts: &mut Acts) {
         ui.painter().rect_filled(rect, 8.0, palette::list_bg());
         let (all, same) = self.order();
         if all.is_empty() {
-            self.nothing(ui, rect);
+            self.nothing(ui, rect, small_side);
             return;
         }
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
@@ -573,14 +714,30 @@ impl CoverSearch {
     }
 
     /// The words where no cover is shown: looking, none found, nothing to
-    /// look for, no site answered.
-    fn nothing(&self, ui: &Ui, rect: Rect) {
+    /// look for, no site answered; of the queue, being made, empty or done.
+    fn nothing(&self, ui: &Ui, rect: Rect, small_side: u32) {
         let came = |ok: bool| {
             let answers = self.answers.values().filter_map(|a| a.came.as_ref());
             answers.filter(|c| c.is_ok() == ok).count()
         };
-        let looking = self.search.is_some() && came(true) + came(false) < Site::ALL.len();
-        let text = if self.search.is_none() {
+        let queue = self.queue.as_ref().filter(|_| self.idle());
+        let reading = queue.and_then(Queue::looking);
+        let looking =
+            reading.is_some() || self.search.is_some() && came(true) + came(false) < Site::ALL.len();
+        let counted;
+        let text = if let Some((done, total)) = reading {
+            counted = tr!(
+                format!("Looking at the albums' covers… {done} of {total}"),
+                format!("Просмотр обложек альбомов… {done} из {total}")
+            );
+            &counted
+        } else if let Some(queue) = queue {
+            match (queue.is_empty(small_side), queue.shows_small()) {
+                (true, false) => tr!("Every album has a cover", "Обложки есть у всех альбомов"),
+                (true, true) => tr!("No cover is that small", "Таких мелких обложек нет"),
+                (false, _) => tr!("All the albums of the list were gone through", "Все альбомы списка пройдены"),
+            }
+        } else if self.search.is_none() {
             tr!(
                 "The tags name neither the artist nor the album: type them above",
                 "В тегах нет ни исполнителя, ни альбома: впишите их выше"
@@ -746,7 +903,7 @@ impl CoverSearch {
                     "Обложка попадёт в окно сведений и запишется там кнопкой «Сохранить»"
                 );
                 ui.label(RichText::new(text).size(font::NOTE).color(palette::text_weak()));
-            } else {
+            } else if !self.idle() {
                 self.places(ui, settings, acts);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -756,7 +913,16 @@ impl CoverSearch {
                     tr!("Save", "Сохранить")
                 };
                 acts.save |= super::main_button(ui, self.can_save(settings), text, 110.0).clicked();
-                let cancel = egui::Button::new(tr!("Cancel", "Отмена")).min_size(vec2(90.0, 0.0));
+                if self.queue.is_some() {
+                    let pass = egui::Button::new(tr!("Pass over", "Пропустить")).min_size(vec2(100.0, 0.0));
+                    acts.pass_over = ui.add_enabled(!busy && !self.idle(), pass).clicked();
+                }
+                let cancel = if self.queue.is_some() {
+                    tr!("Close", "Закрыть")
+                } else {
+                    tr!("Cancel", "Отмена")
+                };
+                let cancel = egui::Button::new(cancel).min_size(vec2(90.0, 0.0));
                 acts.close |= ui.add_enabled(!busy, cancel).clicked();
                 if !self.errors.is_empty() {
                     let n = self.errors.len();
@@ -857,9 +1023,25 @@ impl CoverSearch {
             self.choose(ctx, first);
             while matches!(self.chosen, Some((_, Picture::Coming(_)))) {
                 std::thread::sleep(std::time::Duration::from_millis(20));
-                self.poll(ctx);
+                self.poll(ctx, 0);
             }
         }
+    }
+
+    /// The queue waited for and its second album gone to, `query` looked
+    /// for in place of its name: no name of the library is sent.
+    #[cfg(test)]
+    pub fn wait_queue(&mut self, ctx: &egui::Context, side: u32, query: Query) {
+        let Some(queue) = &mut self.queue else { return };
+        queue.wait(side);
+        let first = queue.next(side);
+        queue.go(first);
+        queue.mark(Mark::Saved);
+        let second = queue.next(side);
+        let Some(album) = queue.go(second) else { return };
+        let paths = album.paths.clone();
+        self.turn_to(ctx, Target { paths, query, for_info: false });
+        self.wait(ctx, true);
     }
 
     /// The files and the folder the cover goes to by the ticks.
@@ -1061,7 +1243,17 @@ mod tests {
     #[test]
     fn any_size_is_laid_out() {
         let mut settings = Settings::default();
-        let states: [fn() -> CoverSearch; 3] = [found, CoverSearch::default, || {
+        let states: [fn() -> CoverSearch; 5] = [found, CoverSearch::default, || CoverSearch {
+            queue: Some(Queue::default()),
+            ..Default::default()
+        }, || CoverSearch {
+            queue: Some(Queue::default()),
+            target: Target {
+                paths: vec![PathBuf::from("a.mp3")],
+                ..Default::default()
+            },
+            ..found()
+        }, || {
             let mut s = CoverSearch::default();
             let came = Some(Err("HTTP 403".to_owned()));
             s.answers.insert(Site::Deezer, Answer { items: Vec::new(), came });

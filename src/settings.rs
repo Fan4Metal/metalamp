@@ -204,6 +204,9 @@ pub struct Settings {
     /// into the tags, into the folder's `folder.jpg`.
     pub cover_search_tags: bool,
     pub cover_search_folder: bool,
+    /// A cover whose larger side is less than this many pixels is a small
+    /// one in the list of the albums to look for covers of.
+    pub cover_small_side: u32,
     /// The album's preparation's presets (`library::prepare`; none: a
     /// first run's, `first_presets`, made when the window opens) and the
     /// name of the one in use.
@@ -1136,6 +1139,7 @@ impl Default for Settings {
             tag_cover_side: CoverSide::default(),
             cover_search_tags: true,
             cover_search_folder: false,
+            cover_small_side: 500,
             prepare_presets: Vec::new(),
             prepare_preset: String::new(),
             id3v2_version: Id3Version::default(),

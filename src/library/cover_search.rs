@@ -506,7 +506,7 @@ fn size_of(url: &str, stop: &AtomicBool) -> Option<(u32, u32)> {
 }
 
 /// A picture's size by its header; `bytes` may be the file's beginning.
-fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+pub(super) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     crate::guard::catch(Path::new("cover"), || {
         image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()

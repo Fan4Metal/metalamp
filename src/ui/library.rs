@@ -99,6 +99,8 @@ pub enum LibraryAction {
     Prepare(AlbumId),
     /// Look for an album's cover on the internet (`ui::cover_search`).
     FindCover(AlbumId),
+    /// The albums without a cover gone through one after another.
+    FindCovers,
     /// Choose a folder and prepare its album.
     PrepareFolder,
     /// Put the tags' genres in order, on the genre named if any
@@ -1047,7 +1049,7 @@ fn shown_name(name: &str, unknown: &str) -> String {
     }
 }
 
-fn unknown_album() -> &'static str {
+pub(super) fn unknown_album() -> &'static str {
     tr!("Unknown album", "Неизвестный альбом")
 }
 
@@ -1650,6 +1652,17 @@ fn bar_buttons(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<LibraryAc
             .clicked()
         {
             actions.push(LibraryAction::PrepareFolder);
+            ui.close();
+        }
+        if ui
+            .button(tr!("Albums without a cover…", "Альбомы без обложек…"))
+            .on_hover_text(tr!(
+                "The library's albums without a cover, or with a small one, gone through one after another, each looked for on iTunes and Deezer",
+                "Альбомы библиотеки без обложки или с мелкой — подряд, с поиском каждой в iTunes и Deezer"
+            ))
+            .clicked()
+        {
+            actions.push(LibraryAction::FindCovers);
             ui.close();
         }
     });

@@ -598,6 +598,10 @@ impl App {
             }
             LibraryAction::Prepare(album) => self.prepare_album(album, ctx),
             LibraryAction::FindCover(album) => self.find_cover(album, ctx),
+            LibraryAction::FindCovers => {
+                let priority = self.settings.cover_priority;
+                self.cover_search.open_queue(ctx, &self.library, priority);
+            }
             LibraryAction::PrepareFolder => {
                 let make = || {
                     rfd::FileDialog::new()

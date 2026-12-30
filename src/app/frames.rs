@@ -341,6 +341,15 @@ fn shots() -> Vec<Shot> {
                 a.cover_search.wait(c, choose);
             }
         };
+        let queue = |a: &mut App, c: &egui::Context| {
+            let (priority, side) = (a.settings.cover_priority, a.settings.cover_small_side);
+            a.cover_search.open_queue(c, &a.library, priority);
+            let query = crate::library::cover_search::Query {
+                artist: "Metallica".into(),
+                album: "Master of Puppets".into(),
+            };
+            a.cover_search.wait_queue(c, side, query);
+        };
         all.extend([
             shot("cover").open(look("Metallica", "Master of Puppets", false, true)),
             shot("cover_small")
@@ -349,6 +358,8 @@ fn shots() -> Vec<Shot> {
                 .open(look("Кино", "Группа крови", false, true)),
             shot("cover_info").open(look("Metallica", "Master of Puppets", true, false)),
             shot("cover_none").open(look("Zzqqxxyyzz", "Qqzzyyxx", false, false)),
+            shot("covers_queue").open(queue),
+            shot("covers_queue_small").sized(900.0, 560.0).open(queue),
             shot("cover_narrow")
                 .sized(420.0, 700.0)
                 .with(|s| s.window_layout = WindowLayout::Playlist)

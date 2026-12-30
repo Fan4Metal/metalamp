@@ -572,6 +572,21 @@ pub(super) fn picture_of(paths: &[PathBuf], priority: CoverPriority) -> Option<V
     }
 }
 
+/// The size in pixels of `album`'s cover, found as its thumbnail's source
+/// is; none: it has none that can be read.
+pub(super) fn size_of(library: &Library, album: &Album, priority: CoverPriority) -> Option<(u32, u32)> {
+    let of = |bytes: Option<Vec<u8>>| super::cover_search::dimensions(&bytes?);
+    let tag = || {
+        let path = tagged_of(library, album)?;
+        of(crate::guard::catch(&path, || embedded(&path)).flatten())
+    };
+    let folder = || of(std::fs::read(folder_picture(&album.folder)?).ok());
+    match priority {
+        CoverPriority::Tags => tag().or_else(folder),
+        CoverPriority::Folder => folder().or_else(tag),
+    }
+}
+
 /// The folder whose picture is the cover of all of `paths`: theirs, or the
 /// album's above its discs' (`CD1`, `CD2`); none: they lie apart.
 pub fn common_folder(paths: &[PathBuf]) -> Option<PathBuf> {
