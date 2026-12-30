@@ -9,8 +9,9 @@ use std::path::Path;
 
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::{
-    IMFSourceReader, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READER_ALL_STREAMS,
+    IMFSourceReader, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_PD_DURATION,
+    MF_SOURCE_READER_ALL_STREAMS,
     MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
     MF_SOURCE_READERF_ERROR, MFAudioFormat_Float, MFCreateMediaType, MFCreateSourceReaderFromURL,
@@ -578,6 +579,14 @@ fn format_of(reader: &IMFSourceReader) -> Result<(u32, u16)> {
     Ok((rate, channels))
 }
 
+/// Whether the reader gives 64-bit floats: a WAV of them comes as it is,
+/// Media Foundation having no conversion to 32 bits (asked for 32, the
+/// file is refused).
+fn doubles(reader: &IMFSourceReader) -> bool {
+    unsafe { reader.GetCurrentMediaType(STREAM).and_then(|t| t.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE)) }
+        .is_ok_and(|bits| bits == 64)
+}
+
 /// The first block and whether the reader changed its format before it.
 fn first_block(reader: &IMFSourceReader) -> Result<(Option<Vec<f32>>, bool)> {
     let mut changed = false;
@@ -621,12 +630,13 @@ fn read_with(
         let (mut data, mut length) = (std::ptr::null_mut(), 0u32);
         unsafe { buffer.Lock(&mut data, None, Some(&mut length))? };
         let bytes = unsafe { std::slice::from_raw_parts(data, length as usize) };
-        let floats: Vec<f32> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect();
+        let floats: Vec<f32> = if doubles(reader) {
+            let samples = bytes.as_chunks::<8>().0.iter();
+            samples.map(|b| f64::from_le_bytes(*b) as f32).collect()
+        } else {
+            let samples = bytes.as_chunks::<4>().0.iter();
+            samples.map(|b| f32::from_le_bytes(*b)).collect()
+        };
         unsafe { buffer.Unlock()? };
         return Ok(Some((floats, time)));
     }

@@ -3001,6 +3001,55 @@ mod tests {
         std::fs::write(path, wav).unwrap();
     }
 
+    /// A WAV of 64-bit floats is decoded to its samples: Media Foundation
+    /// gave the doubles as they are, read as twice the frames of noise.
+    #[test]
+    fn a_wav_of_doubles_decodes_to_its_samples() {
+        const RATE: u32 = 44_100;
+        let samples: Vec<f64> = (0..RATE)
+            .flat_map(|i| {
+                let t = f64::from(i) / f64::from(RATE);
+                [300.0, 500.0].map(|hz| 0.5 * (std::f64::consts::TAU * hz * t).sin())
+            })
+            .collect();
+        let bytes = samples.len() as u32 * 8;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&3u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&RATE.to_le_bytes());
+        wav.extend_from_slice(&(RATE * 16).to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(&64u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&bytes.to_le_bytes());
+        wav.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+        let path = std::env::temp_dir().join(format!("metalamp_f64_{}.wav", std::process::id()));
+        std::fs::write(&path, wav).unwrap();
+        let _com = mf::com_init_mta();
+        let _mf = mf::Mf::start().unwrap();
+        let read = |d: &mut Decoder| {
+            let mut out = Vec::new();
+            while let Some(block) = d.next().unwrap() {
+                out.extend(block);
+            }
+            out
+        };
+        let mut d = Decoder::open(&path).unwrap();
+        assert_eq!((d.rate, d.channels, d.duration), (RATE, 2, SECOND));
+        let whole = read(&mut d);
+        assert_eq!(whole.len(), samples.len());
+        for (i, (got, was)) in whole.iter().zip(&samples).enumerate() {
+            assert!((f64::from(*got) - was).abs() < 1e-6, "sample {i}: {got}, was {was}");
+        }
+        d.seek(SECOND / 2).unwrap();
+        assert_eq!(read(&mut d)[..], whole[whole.len() / 2..]);
+        drop(d);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// The id of the active endpoint of `flow` whose name holds `part`.
     fn endpoint_named(flow: windows::Win32::Media::Audio::EDataFlow, part: &str) -> Option<String> {
         use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
