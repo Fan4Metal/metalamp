@@ -121,7 +121,7 @@ pub struct Summary {
 /// Whether files of `extension` (lower case) are lossless whatever their
 /// bit rate.
 fn lossless(extension: &str) -> bool {
-    matches!(extension, "flac" | "wav" | "aiff" | "aif" | "aifc" | "dsf" | "dff")
+    matches!(extension, "flac" | "ape" | "wav" | "aiff" | "aif" | "aifc" | "dsf" | "dff")
 }
 
 /// Each CUE sheet's image format (its extension, lower case), read once:
@@ -474,6 +474,8 @@ mod tests {
         assert_eq!(bitrate_class(320, "mp3"), 6);
         assert_eq!(bitrate_class(900, "flac"), BITRATE_LOSSLESS);
         assert_eq!(bitrate_class(0, "wav"), BITRATE_LOSSLESS);
+        // Quiet music compressed well: under any MP3's top bit rate.
+        assert_eq!(bitrate_class(310, "ape"), BITRATE_LOSSLESS);
         assert_eq!(bitrate_class(780, "m4a"), BITRATE_LOSSLESS);
         assert_eq!(length_class(59_000), 0);
         assert_eq!(length_class(3 * 60_000 + 5), 2);
