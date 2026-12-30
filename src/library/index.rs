@@ -240,9 +240,6 @@ mod tests {
         assert_eq!(index.tracks[0].year, 0);
     }
 
-    /// Of an index whose ID3v1 tags were read in another code page, only
-    /// the MP3s with letters such a tag may give are read again: read as
-    /// Latin-1, those of U+0080–U+00FF; in a code page, any past ASCII.
     #[test]
     fn files_whose_sheets_were_not_looked_for_are_read_again() {
         let again = |version: u32| {
@@ -259,6 +256,9 @@ mod tests {
         assert_eq!(again(VERSION), (0, [5, 5, 5]));
     }
 
+    /// Of an index whose ID3v1 tags were read in another code page, only
+    /// the MP3s with letters such a tag may give are read again: read as
+    /// Latin-1, those of U+0080–U+00FF; in a code page, any past ASCII.
     #[test]
     fn mp3s_read_in_another_code_page_are_read_again() {
         let track = |path: &str, title: &str| Track {

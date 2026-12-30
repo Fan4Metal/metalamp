@@ -1492,8 +1492,6 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    /// The panel under the playlist: shown as the older switches had the
-    /// cover or the lyrics shown, then showing either as there are lyrics.
     #[test]
     fn each_list_sorts_its_albums_and_tracks() {
         // The artists' as saved by the versions without other lists.
@@ -1502,6 +1500,8 @@ mod tests {
         assert_eq!(Browse::Playlists.sort_key("tracks"), "tracks_playlists");
     }
 
+    /// The panel under the playlist: shown as the older switches had the
+    /// cover or the lyrics shown, then showing either as there are lyrics.
     #[test]
     fn the_panel_under_the_playlist_reads_the_older_switches() {
         let read = |json: &str| {
