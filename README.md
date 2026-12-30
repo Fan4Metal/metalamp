@@ -176,7 +176,7 @@ The chart button in the library's bar (or `F6`) opens the library's statistics: 
 
 ### File info
 
-A click on the cover in the player bar or a double click on the track's name there opens the file info window of the track playing; `I` (or `Alt+3`) and **File info…** in the context menus of the tracks and of the playlist open it for the track selected, **Album info…** in an album's menu for all its tracks at once. **Edit** in the window (or `Ctrl+E`) edits the tags. The cross, `Esc`, `Enter` or a click outside closes the window.
+A click on the cover in the player bar or a double click on the track's name there opens the file info window of the track playing; `I` (or `Alt+3`) and **File info…** in the context menus of the tracks and of the playlist open it for the track selected, `I` and **Album info…** in an album's menu for all the tracks of the album selected at once; with nothing selected, `I` shows the track playing. **Edit** in the window (or `Ctrl+E`) edits the tags. The cross, `Esc`, `Enter` or a click outside closes the window.
 
 <details>
 <summary>What the window shows</summary>
@@ -469,7 +469,7 @@ The keys below are the defaults; those of the player's actions can be changed in
 | `Ctrl+Z` | The playlist as it was before the last change |
 | `Ctrl+R` | Show the selected file in Explorer (else the one playing) |
 | `Alt+E` | Show or hide the playlist |
-| `I`, `Alt+3` | File info of the selected track (else of the one playing) |
+| `I`, `Alt+3` | Info on the selected album or track (else on the track playing) |
 | `Shift+I` | Spectrum of the selected track (else of the one playing; in the file info, of the file shown) |
 | `Ctrl+E` | Edit the tags of the selected tracks (in the playlist when it was clicked last); in the albums' pane, of every track of the album chosen, in the artists' pane, of the artist chosen |
 | `G`, `Shift+G` | Go to the album, to the artist of the selected track (else of the one playing) |

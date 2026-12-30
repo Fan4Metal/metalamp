@@ -545,6 +545,18 @@ impl LibraryView {
         }
     }
 
+    /// The tracks of the album chosen, for the key that shows its info, in
+    /// the album's order, if the view is of `library`; none while a track
+    /// is selected, unless the albums have the keys: the track's then.
+    pub fn album_to_show(&self, library: &Arc<Library>) -> Option<Vec<TrackId>> {
+        if self.focus != Pane::Albums && !self.selected.is_empty() {
+            return None;
+        }
+        self.key.as_ref().filter(|k| k.library == library.generation)?;
+        let view = self.view.as_ref()?;
+        Some(view.album_tracks(library, *view.albums.get(view.album_row?)?))
+    }
+
     /// The track selected last in the tracks' table, if any.
     pub fn selected_track(&self) -> Option<TrackId> {
         let row = self
@@ -3055,14 +3067,14 @@ pub(super) fn context_menu(
                 item(ui, MenuChoice::FindCover, find_cover_label());
             }
             if extras.contains(&MenuChoice::Info) {
-                // An album's: all its tracks at once, the first one shown
-                // by I (the selection) does not do.
+                // An album's: all its tracks at once, as the key shows it
+                // (the right button chose the album).
                 let label = if album {
-                    egui::Button::new(tr!("Album info…", "Сведения об альбоме…"))
+                    tr!("Album info…", "Сведения об альбоме…")
                 } else {
-                    crate::ui::menu_item(tr!("File info…", "Сведения о файле…"), Cmd::Info)
+                    tr!("File info…", "Сведения о файле…")
                 };
-                button(ui, MenuChoice::Info, label);
+                button(ui, MenuChoice::Info, crate::ui::menu_item(label, Cmd::Info));
             }
         });
     choice.get()
@@ -3349,6 +3361,42 @@ mod tests {
             &key("", Some("ария"), Some(&album)),
         );
         assert_eq!(v.tracks.len(), 2);
+    }
+
+    #[test]
+    fn the_info_key_shows_the_album_chosen() {
+        let track = |artist: &str, album: &str, n: u16| Track {
+            path: format!("{artist}/{album}/{n}.mp3").into(),
+            artist: artist.into(),
+            album: album.into(),
+            track: n,
+            ..Default::default()
+        };
+        let tracks = vec![track("A", "one", 1), track("A", "two", 2), track("A", "two", 1)];
+        let library = Arc::new(Library::new(tracks));
+        let mut lv = LibraryView::new(&egui::Context::default());
+        let settings = Settings::default();
+        let refresh = |lv: &mut LibraryView| {
+            lv.refresh(&library, &settings, &Stats::default(), &Favorites::default(), &Shelf::default());
+        };
+        refresh(&mut lv);
+        assert_eq!(lv.album_to_show(&library), None, "no album chosen");
+        let two = library.albums.iter().position(|a| a.title == "two").unwrap();
+        lv.choose_album(&library, Some(two as AlbumId));
+        lv.focus = Pane::Albums;
+        refresh(&mut lv);
+        let shown = lv.album_to_show(&library).unwrap();
+        assert_eq!(shown, library.albums[two].tracks);
+        assert_eq!(shown.len(), 2);
+        // A track of it clicked: the track's; the album clicked again.
+        lv.selected = BTreeSet::from([0]);
+        lv.focus = Pane::Tracks;
+        assert_eq!(lv.album_to_show(&library), None);
+        lv.focus = Pane::Albums;
+        assert!(lv.album_to_show(&library).is_some());
+        // Of a library read anew the ids would name others.
+        let anew = Arc::new(Library::new(Vec::new()));
+        assert_eq!(lv.album_to_show(&anew), None);
     }
 
     #[test]

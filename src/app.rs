@@ -874,6 +874,18 @@ impl App {
         }
     }
 
+    /// The album I or Alt+3 shows, all its tracks at once: the one chosen in
+    /// the library, unless the playlist's selection has the keys or a track
+    /// is selected (`info_path`'s then).
+    fn info_album(&self) -> Option<Vec<PathBuf>> {
+        let of_playlist = self.playlist_view.focused && self.playlist_view.selected_entry().is_some();
+        if of_playlist || self.settings.mini || self.settings.window_layout != WindowLayout::Library {
+            return None;
+        }
+        let tracks = self.library_view.album_to_show(&self.library)?;
+        (!tracks.is_empty()).then(|| self.paths_of(&tracks))
+    }
+
     /// The file I or Alt+3 shows: the one selected last, in the playlist when
     /// it was clicked last, else in the library's tracks; else the one
     /// playing (or the playlist's current one).
@@ -1484,7 +1496,10 @@ impl App {
                     win::show_in_folder(&path);
                 }
             }
-            Cmd::Info => self.info_request = self.info_path(),
+            Cmd::Info => match self.info_album() {
+                Some(paths) => self.file_info.open_all(ctx, paths),
+                None => self.info_request = self.info_path(),
+            },
             Cmd::Spectrum => {
                 if let Some(path) = self.info_path() {
                     let track = match self.library.track_at(&path) {

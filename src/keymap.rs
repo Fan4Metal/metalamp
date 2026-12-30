@@ -50,6 +50,7 @@ pub enum Cmd {
     /// The file in Explorer: the playlist's selection when it has the
     /// keys, else the tracks' table's, else the track heard (as `Info`).
     ShowInFolder,
+    /// The album chosen in the library, else the file as above.
     Info,
     /// The track's spectrum in a window of its own: the file as `Info`
     /// takes it, or the one the file info shows.
@@ -522,7 +523,10 @@ impl Action {
                 "Show the file in Explorer (the one selected, else the one heard)",
                 "Показать файл в проводнике (выбранный, иначе звучащий)"
             ),
-            Action::Info => tr!("File info", "Сведения о файле"),
+            Action::Info => tr!(
+                "Info on the album or the file (selected, else the one heard)",
+                "Сведения об альбоме или файле (выбранном, иначе звучащем)"
+            ),
             Action::Spectrum => tr!(
                 "Spectrum of the track (the one selected, else the one heard)",
                 "Спектр трека (выбранного, иначе звучащего)"
