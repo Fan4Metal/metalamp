@@ -2387,11 +2387,18 @@ pub fn plan(
         .cloned()
         .collect();
 
-    let skipped = files.iter().filter(|f| f.skip.is_some()).count();
-    if skipped > 0 {
+    // Each reason once, with its number of files.
+    let mut skipped: Vec<(&str, usize)> = Vec::new();
+    for why in files.iter().filter_map(|f| f.skip.as_deref()) {
+        match skipped.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, n)) => *n += 1,
+            None => skipped.push((why, 1)),
+        }
+    }
+    for (why, n) in skipped {
         warnings.push(tr!(
-            format!("Files whose tags are not written: {skipped} (the reason is by each)."),
-            format!("Файлов, теги которых не записываются: {skipped} (причина указана у файла).")
+            format!("Files whose tags are not written: {n} ({why})."),
+            format!("Файлов, теги которых не записываются: {n} ({why}).")
         ));
     }
     for need in &profile.required {

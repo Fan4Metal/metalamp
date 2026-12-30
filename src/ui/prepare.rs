@@ -1555,41 +1555,9 @@ impl Gathered {
     }
 }
 
-/// What needs a look before Apply: the plan's warnings, the files not
-/// written and the fields missing, each with its number of files.
-fn attention(plan: &Plan) -> Vec<String> {
-    let total = plan.files.len();
-    let mut all = plan.warnings.clone();
-    let mut skipped: Vec<(&str, usize)> = Vec::new();
-    for why in plan.files.iter().filter_map(|f| f.skip.as_deref()) {
-        match skipped.iter_mut().find(|(w, _)| *w == why) {
-            Some((_, n)) => *n += 1,
-            None => skipped.push((why, 1)),
-        }
-    }
-    all.extend(skipped.into_iter().map(|(why, n)| {
-        tr!(
-            format!("Tags not written in {n} of {total} files: {why}"),
-            format!("Теги не записываются у файлов: {n} из {total}. Причина: {why}")
-        )
-    }));
-    for need in Need::ALL {
-        let n = plan.files.iter().filter(|f| f.missing.contains(&need)).count();
-        if n > 0 {
-            let name = need.label();
-            all.push(tr!(
-                format!("Missing in {n} of {total} files: {name}"),
-                format!("Не заполнено у файлов: {n} из {total}. Поле: {name}")
-            ));
-        }
-    }
-    all
-}
-
-/// `attention`, over either table.
+/// What needs a look before Apply, over either table: the plan's warnings.
 fn attention_group(ui: &mut Ui, plan: &Plan) {
-    let all = attention(plan);
-    if all.is_empty() {
+    if plan.warnings.is_empty() {
         return;
     }
     egui::Frame::new()
@@ -1600,7 +1568,7 @@ fn attention_group(ui: &mut Ui, plan: &Plan) {
             ui.set_width(ui.available_width());
             let title = tr!("Worth a look", "Обратите внимание");
             ui.label(RichText::new(title).strong().color(palette::error()));
-            for text in all {
+            for text in &plan.warnings {
                 ui.add(egui::Label::new(RichText::new(text).color(palette::text())).wrap());
             }
         });
@@ -3710,7 +3678,6 @@ mod tests {
         // One without the year's change, one not written.
         files[1].fields.pop();
         files[4].skip = Some("why".into());
-        files[4].missing = vec![Need::Genre];
         Plan {
             files,
             ..Default::default()
@@ -3728,9 +3695,6 @@ mod tests {
         assert_eq!((several(&all[0].before), all[0].before.len()), ("2005-01-01".into(), 1));
         assert!(all[2].after.is_none() && all[2].before == ["a shop"]);
         assert_eq!(several(&[String::new()]), "—");
-        // The file not written, and the field it lacks.
-        assert_eq!(attention(&plan()).len(), 2);
-        assert!(attention(&Plan::default()).is_empty());
     }
 
     fn window(ctx: &egui::Context) -> PrepareWindow {
@@ -3766,7 +3730,11 @@ mod tests {
                 for _ in 0..3 {
                     frame(&ctx, &mut window, &mut settings, vec2(w, h));
                 }
-                assert!(window.open && window.plan.is_some());
+                assert!(window.open);
+                // The file that is not there, said once.
+                let (.., plan) = window.plan.as_ref().unwrap();
+                let said = plan.files.iter().find_map(|f| f.skip.as_deref()).unwrap();
+                assert_eq!(plan.warnings.iter().filter(|w| w.contains(said)).count(), 1);
             }
         }
     }
