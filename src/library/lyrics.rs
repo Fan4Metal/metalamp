@@ -931,7 +931,7 @@ fn best(records: Vec<Record>, duration_ms: u32) -> Option<Record> {
 /// The title without a bracketed tail: "Wait for Me (Bonus Track)" as
 /// "Wait for Me" (LRCLIB's search ranks by words, and such tails are
 /// rarely in its titles).
-fn without_tail(title: &str) -> &str {
+pub(super) fn without_tail(title: &str) -> &str {
     let mut t = title.trim_end();
     while let Some(open) = [('(', ')'), ('[', ']')]
         .iter()
@@ -944,18 +944,22 @@ fn without_tail(title: &str) -> &str {
     if t.is_empty() { title } else { t }
 }
 
-fn get(path: &str) -> Result<(u32, Vec<u8>), String> {
-    let agent = format!(
+/// What the program calls itself to the sites it asks.
+pub(super) fn agent() -> String {
+    format!(
         "{}/{} ({})",
         crate::APP_NAME,
         env!("CARGO_PKG_VERSION"),
         env!("CARGO_PKG_REPOSITORY")
-    );
-    crate::win::https_get(HOST, path, &agent, "", TIMEOUT_MS, MAX_ANSWER)
+    )
+}
+
+fn get(path: &str) -> Result<(u32, Vec<u8>), String> {
+    crate::win::https_get(HOST, path, &agent(), "", TIMEOUT_MS, MAX_ANSWER)
 }
 
 /// `key=value&…`, percent-encoded as UTF-8 (all but the unreserved).
-fn query_string(pairs: &[(&str, &str)]) -> String {
+pub(super) fn query_string(pairs: &[(&str, &str)]) -> String {
     fn encode(text: &str, out: &mut String) {
         for b in text.bytes() {
             if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {

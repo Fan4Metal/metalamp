@@ -10,6 +10,7 @@
 //! lyrics, the starred albums, the plays and ratings (`stats.rs`) and the
 //! log of the plays (`history.rs`).
 
+pub mod cover_search;
 pub mod covers;
 pub mod cue;
 pub mod details;

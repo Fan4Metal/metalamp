@@ -355,10 +355,12 @@ impl Covers {
         self.priority = priority;
     }
 
-    /// The covers of the albums in `folder` made again (a `folder.jpg`
-    /// was saved there): its time is newer than their thumbnails.
+    /// The covers of the albums in `folder` (or in its discs' folders) made
+    /// again (a `folder.jpg` was saved there): its time is newer than their
+    /// thumbnails.
     pub fn look_again_in(&mut self, library: &Library, folder: &Path) {
-        for album in library.albums.iter().filter(|a| a.folder == folder) {
+        let there = |a: &&Album| a.folder == folder || disc_parent(&a.folder) == Some(folder);
+        for album in library.albums.iter().filter(there) {
             for priority in CoverPriority::ALL {
                 let key = key_of(library, album, priority);
                 self.textures.remove(&key);
@@ -553,6 +555,32 @@ pub fn large(path: &Path, side: u32, priority: CoverPriority) -> Option<egui::Co
         picture
     };
     Some(color_image(&picture))
+}
+
+/// The picture of the album of `paths`, as it is in its file: the first
+/// of the tags' covers or the folder's picture, by `priority`.
+pub(super) fn picture_of(paths: &[PathBuf], priority: CoverPriority) -> Option<Vec<u8>> {
+    let tags = || {
+        paths
+            .iter()
+            .find_map(|p| crate::guard::catch(p, || embedded(p)).flatten())
+    };
+    let folder = || std::fs::read(folder_picture(paths.first()?.parent()?)?).ok();
+    match priority {
+        CoverPriority::Tags => tags().or_else(folder),
+        CoverPriority::Folder => folder().or_else(tags),
+    }
+}
+
+/// The folder whose picture is the cover of all of `paths`: theirs, or the
+/// album's above its discs' (`CD1`, `CD2`); none: they lie apart.
+pub fn common_folder(paths: &[PathBuf]) -> Option<PathBuf> {
+    let same = |of: fn(&Path) -> Option<&Path>| {
+        let mut folders = paths.iter().map(|p| of(p.parent()?));
+        let first = folders.next()??;
+        folders.all(|f| f == Some(first)).then(|| first.to_path_buf())
+    };
+    same(|p| Some(p)).or_else(|| same(disc_parent))
 }
 
 /// Prefer the selected source, with the other as a fallback when it has
@@ -1074,6 +1102,20 @@ mod tests {
         std::fs::write(dir.join("Folder.JPG"), b"x").unwrap();
         assert_eq!(in_folder(&dir), Some(dir.join("Folder.JPG")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_folder_of_an_albums_files() {
+        let of = |paths: &[&str]| {
+            let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            common_folder(&paths)
+        };
+        assert_eq!(of(&["m/a/1.mp3", "m/a/2.mp3"]), Some("m/a".into()));
+        assert_eq!(of(&["m/a/CD1/1.mp3"]), Some("m/a/CD1".into()));
+        assert_eq!(of(&["m/a/CD1/1.mp3", "m/a/CD2/1.mp3"]), Some("m/a".into()));
+        assert_eq!(of(&["m/a/1.mp3", "m/b/1.mp3"]), None);
+        assert_eq!(of(&["m/a/CD1/1.mp3", "m/b/CD1/1.mp3"]), None);
+        assert_eq!(of(&[]), None);
     }
 
     #[test]

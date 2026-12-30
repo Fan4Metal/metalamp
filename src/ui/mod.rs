@@ -4,6 +4,7 @@
 //! frameless window (`title`). The themes and the colours are `palette`'s.
 
 pub mod about;
+pub mod cover_search;
 pub mod eq_window;
 pub mod frameless;
 pub mod gain_curve;

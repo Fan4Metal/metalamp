@@ -324,6 +324,37 @@ fn shots() -> Vec<Shot> {
             a.prepare_folder(&folder, c);
         }),
     ];
+    // The search for a cover asks its sites (METALAMP_ONLINE=1): of a
+    // well-known album, whatever the library holds.
+    if std::env::var_os("METALAMP_ONLINE").is_some() {
+        let look = |artist: &'static str, album: &'static str, for_info: bool, choose: bool| {
+            move |a: &mut App, c: &egui::Context| {
+                let target = crate::ui::cover_search::Target {
+                    paths: self::album(a),
+                    query: crate::library::cover_search::Query {
+                        artist: artist.into(),
+                        album: album.into(),
+                    },
+                    for_info,
+                };
+                a.cover_search.open(c, target, a.settings.cover_priority);
+                a.cover_search.wait(c, choose);
+            }
+        };
+        all.extend([
+            shot("cover").open(look("Metallica", "Master of Puppets", false, true)),
+            shot("cover_small")
+                .sized(900.0, 560.0)
+                .with(|s| s.cover_search_folder = true)
+                .open(look("Кино", "Группа крови", false, true)),
+            shot("cover_info").open(look("Metallica", "Master of Puppets", true, false)),
+            shot("cover_none").open(look("Zzqqxxyyzz", "Qqzzyyxx", false, false)),
+            shot("cover_narrow")
+                .sized(420.0, 700.0)
+                .with(|s| s.window_layout = WindowLayout::Playlist)
+                .open(look("Opeth", "Damnation", false, true)),
+        ]);
+    }
     for page in Page::ALL {
         for n in 0..6 {
             let name = format!("settings_{page:?}_{n}").to_lowercase();

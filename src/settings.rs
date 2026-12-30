@@ -200,6 +200,10 @@ pub struct Settings {
     pub volume_keys_step: u8,
     /// How large a cover put into tags may be (the file info window).
     pub tag_cover_side: CoverSide,
+    /// Where a cover found on the internet is saved (`ui::cover_search`):
+    /// into the tags, into the folder's `folder.jpg`.
+    pub cover_search_tags: bool,
+    pub cover_search_folder: bool,
     /// The album's preparation's presets (`library::prepare`; none: a
     /// first run's, `first_presets`, made when the window opens) and the
     /// name of the one in use.
@@ -1130,6 +1134,8 @@ impl Default for Settings {
             volume_keys: VolumeKeys::default(),
             volume_keys_step: DEFAULT_VOLUME_KEYS_STEP,
             tag_cover_side: CoverSide::default(),
+            cover_search_tags: true,
+            cover_search_folder: false,
             prepare_presets: Vec::new(),
             prepare_preset: String::new(),
             id3v2_version: Id3Version::default(),

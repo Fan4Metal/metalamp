@@ -97,6 +97,8 @@ pub enum LibraryAction {
     AlbumInfo(Vec<TrackId>),
     /// Prepare an album (`ui::prepare`).
     Prepare(AlbumId),
+    /// Look for an album's cover on the internet (`ui::cover_search`).
+    FindCover(AlbumId),
     /// Choose a folder and prepare its album.
     PrepareFolder,
     /// Put the tags' genres in order, on the genre named if any
@@ -2116,6 +2118,7 @@ fn album_menu(
                 actions.push(LibraryAction::Prepare(album));
             }
         }
+        Some(MenuChoice::FindCover) => actions.extend(album.map(LibraryAction::FindCover)),
         Some(c @ (MenuChoice::Star | MenuChoice::Unstar)) => {
             if let Some(album) = album {
                 actions.push(LibraryAction::Favorite(album, c == MenuChoice::Star));
@@ -2127,7 +2130,7 @@ fn album_menu(
 
 /// An album's menu goes to its artist, stars it or takes its star away,
 /// prepares it (not an album of a CUE sheet, whose tracks are no files to
-/// tag and rename) and shows its tracks' info; the menu of every album
+/// tag and rename), looks for its cover and shows its tracks' info; the menu of every album
 /// shown, none of them.
 fn album_extras(library: &Library, view: &View, album: Option<AlbumId>) -> Vec<MenuChoice> {
     let Some(a) = album else { return Vec::new() };
@@ -2137,7 +2140,7 @@ fn album_extras(library: &Library, view: &View, album: Option<AlbumId>) -> Vec<M
             .iter()
             .any(|&t| crate::library::cue::is_track(&library.tracks[t as usize].path))
     });
-    let mut extras = vec![MenuChoice::GoToArtist, MenuChoice::Info];
+    let mut extras = vec![MenuChoice::GoToArtist, MenuChoice::FindCover, MenuChoice::Info];
     extras.push(if view.is_favorite(a) {
         MenuChoice::Unstar
     } else {
@@ -2897,6 +2900,8 @@ pub(super) enum MenuChoice {
     EditTags,
     /// An album's preparation.
     Prepare,
+    /// An album's cover looked for on the internet.
+    FindCover,
     /// An album starred, or its star taken away.
     Star,
     Unstar,
@@ -3033,6 +3038,9 @@ pub(super) fn context_menu(
                     tr!("Prepare the album…", "Подготовить альбом…"),
                 );
             }
+            if extras.contains(&MenuChoice::FindCover) {
+                item(ui, MenuChoice::FindCover, find_cover_label());
+            }
             if extras.contains(&MenuChoice::Info) {
                 // An album's: all its tracks at once, the first one shown
                 // by I (the selection) does not do.
@@ -3075,6 +3083,11 @@ pub fn play_next_label() -> &'static str {
 /// The menus' mix of a track's genre, shared with the playlist's.
 pub fn mix_like_label() -> &'static str {
     tr!("Mix of this genre", "Подборка в этом жанре")
+}
+
+/// The menus' "Find a cover…", shared with the file info's.
+pub fn find_cover_label() -> &'static str {
+    tr!("Find a cover…", "Найти обложку…")
 }
 
 /// The menus' "Edit tags…", shared with the playlist's.

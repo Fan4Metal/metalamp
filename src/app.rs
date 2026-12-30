@@ -136,6 +136,7 @@ pub struct App {
     /// The album's preparation window.
     prepare: crate::ui::prepare::PrepareWindow,
     genre_order: crate::ui::genre_order::GenreOrder,
+    cover_search: crate::ui::cover_search::CoverSearch,
     /// The file dialog open, on a thread of its own (`win/dialog.rs`).
     dialogs: crate::win::dialog::Dialogs,
     /// The plays and ratings, and the clock of the track heard.
@@ -339,6 +340,7 @@ impl App {
             view_editor: crate::ui::view_editor::ViewEditor::default(),
             prepare: crate::ui::prepare::PrepareWindow::default(),
             genre_order: Default::default(),
+            cover_search: Default::default(),
             dialogs: crate::win::dialog::Dialogs::default(),
             stats: crate::library::stats::Stats::load(),
             favorites: crate::library::favorites::Favorites::load(),
@@ -595,6 +597,7 @@ impl App {
                 }
             }
             LibraryAction::Prepare(album) => self.prepare_album(album, ctx),
+            LibraryAction::FindCover(album) => self.find_cover(album, ctx),
             LibraryAction::PrepareFolder => {
                 let make = || {
                     rfd::FileDialog::new()
@@ -1647,6 +1650,23 @@ impl App {
         self.prepare.open(ctx, paths, title, known, side);
     }
 
+    /// Opens the search for the cover of the library's album (all its
+    /// tracks, whatever the search leaves).
+    fn find_cover(&mut self, album: crate::library::AlbumId, ctx: &egui::Context) {
+        let Some(a) = self.library.albums.get(album as usize) else {
+            return;
+        };
+        let target = crate::ui::cover_search::Target {
+            paths: self.paths_of(&a.tracks),
+            query: crate::library::cover_search::Query {
+                artist: a.artist.clone(),
+                album: a.title.clone(),
+            },
+            for_info: false,
+        };
+        self.cover_search.open(ctx, target, self.settings.cover_priority);
+    }
+
     /// The largest side of the cover the preset in use puts into the tags.
     fn prepare_side(&self) -> Option<u32> {
         crate::ui::prepare::profile_in_use(&self.settings).cover_side.pixels()
@@ -1718,6 +1738,42 @@ impl App {
             self.outside.read_again(ctx);
             self.playlist_view.loose.forget();
         }
+    }
+
+    /// The search for a cover: asked for by the file info, shown, and what
+    /// it saved or took.
+    fn show_cover_search(&mut self, ctx: &egui::Context) {
+        if let Some(target) = self.file_info.find_cover.take() {
+            self.cover_search.open(ctx, target, self.settings.cover_priority);
+        }
+        let how = crate::library::edit::WriteTags {
+            id3v2: self.settings.id3v2_version,
+            id3v1: self.settings.id3v1,
+            ape: self.settings.ape,
+        };
+        let owner = self.file_info.owner().or(self.hwnd);
+        let player = &self.player;
+        let done = self
+            .cover_search
+            .show(ctx, owner, &mut self.settings, how, || player.releaser());
+        if done.changed {
+            self.place_changed = Some(Instant::now());
+        }
+        if let Some(bytes) = self.cover_search.taken.take() {
+            self.file_info.cover_found(bytes);
+            ctx.request_repaint();
+        }
+        if let Some(folder) = &done.folder {
+            self.library_view.covers.look_again_in(&self.library, folder);
+        }
+        if done.written {
+            self.rescan();
+            self.playlist_view.loose.forget();
+        }
+        if done.written || done.folder.is_some() {
+            self.outside.read_again(ctx);
+        }
+        self.file_info.covered = self.cover_search.open;
     }
 
     /// Open files to play (Ctrl+O): they replace the playlist.
@@ -2098,6 +2154,7 @@ impl App {
     /// files renamed, written at once (the playlist by `save_now`).
     fn finish_preparing(&mut self) {
         self.genre_order.finish();
+        self.cover_search.finish();
         if let Some(outcome) = self.prepare.finish()
             && !outcome.moved.is_empty()
         {
@@ -2777,7 +2834,11 @@ impl eframe::App for App {
         self.updates.poll();
         // Not while tags are edited or written: the install quits at once,
         // and what was typed would be lost (it waits till they are done).
-        if !self.file_info.busy() && !self.genre_order.busy() && self.updates.take_install_request() {
+        if !self.file_info.busy()
+            && !self.genre_order.busy()
+            && !self.cover_search.busy()
+            && self.updates.take_install_request()
+        {
             self.install_update();
         }
         self.follow_id3v1_code_page(ctx);
@@ -2914,6 +2975,7 @@ impl eframe::App for App {
             || self.view_editor.open
             || self.prepare.open
             || self.genre_order.open
+            || self.cover_search.open
             || self.live_zoom;
         // Outside the modals only the search fields keep the focus: a
         // button that Tab focused took every key of the player until a
@@ -3429,6 +3491,7 @@ impl eframe::App for App {
         }
         self.show_prepare(&ctx);
         self.show_genre_order(&ctx);
+        self.show_cover_search(&ctx);
         if let Some(rule) = self.view_editor.browse.take() {
             let make = || {
                 rfd::FileDialog::new().set_title(tr!("Folder of the view", "Папка представления"))

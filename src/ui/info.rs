@@ -25,7 +25,8 @@
 //! written again (`App`).
 //!
 //! The cover (a click or the right button opens its menu): a picture
-//! chosen in a dialog, the folder's picture or one dropped on the window
+//! chosen in a dialog, one found on the internet (`ui::cover_search`), the
+//! folder's picture or one dropped on the window
 //! becomes the files' front cover, or the cover is removed; written with
 //! the fields (`edit::CoverChange`), made smaller first when the setting
 //! says (`covers::for_tag`), and shown meanwhile. Not editing, these start
@@ -150,8 +151,15 @@ pub struct InfoView {
     /// A picture is to be chosen for the cover: the app shows the dialog
     /// and hands its answer to `cover_from`.
     pub pick_cover: bool,
-    /// The picture chosen in that dialog, taken in `show`.
-    cover_file: Option<PathBuf>,
+    /// The picture chosen in that dialog, or found on the internet, taken
+    /// in `show`.
+    cover_picked: Option<Picked>,
+    /// A cover is to be looked for on the internet: the app opens the
+    /// window for it and hands the picture taken to `cover_found`.
+    pub find_cover: Option<super::cover_search::Target>,
+    /// That window lies over this one and has the keys (set by the app
+    /// each frame).
+    pub covered: bool,
     /// A text file is to be chosen for the lyrics: the app shows the
     /// dialog and hands its answer to `lyrics_from`.
     pub pick_lyrics: bool,
@@ -407,19 +415,29 @@ const ZOOM_SIDE: u32 = 2560;
 
 /// What a cover's thread did.
 enum CoverDone {
-    /// The picture (from its file) as it is to be written, its preview
-    /// and sizes.
-    Made(PathBuf, Result<crate::library::covers::ForTag, String>),
+    /// The picture (and what it was made from) as it is to be written, its
+    /// preview and sizes.
+    Made(Picked, Result<crate::library::covers::ForTag, String>),
     /// The `folder.jpg` written.
     Saved(Result<PathBuf, String>),
+}
+
+/// A picture chosen for the cover.
+#[derive(Clone)]
+enum Picked {
+    File(PathBuf),
+    /// One found on the internet, as it was received.
+    Found(Arc<Vec<u8>>),
 }
 
 /// What the cover's menu (or a picture dropped) asks for.
 enum CoverAct {
     /// A picture chosen in a dialog.
     Choose,
-    /// This picture (the folder's, or one dropped).
-    File(PathBuf),
+    /// One looked for on the internet.
+    Find,
+    /// This picture (the folder's, one dropped or one found).
+    Take(Picked),
     Remove,
     /// The cover as it was (the change given up).
     Keep,
@@ -435,8 +453,8 @@ enum CoverAct {
 struct NewCover {
     change: CoverChange,
     preview: Option<TextureHandle>,
-    /// The file it was made from.
-    source: Option<PathBuf>,
+    /// What it was made from.
+    source: Option<Picked>,
 }
 
 /// What the window was asked to do this frame.
@@ -1743,7 +1761,40 @@ impl InfoView {
 
     /// The picture chosen in the dialog `pick_cover` asked for.
     pub fn cover_from(&mut self, path: PathBuf) {
-        self.cover_file = Some(path);
+        self.cover_picked = Some(Picked::File(path));
+    }
+
+    /// The picture taken in the window `find_cover` asked for.
+    pub fn cover_found(&mut self, bytes: Arc<Vec<u8>>) {
+        self.cover_picked = Some(Picked::Found(bytes));
+    }
+
+    /// What a cover is looked for by: the files shown, the album and its
+    /// artist as typed in, else as the tag has them.
+    fn cover_target(&self) -> super::cover_search::Target {
+        let form = self.form.as_ref().filter(|f| f.state == State::Ready);
+        let details = self.shown.as_ref().and_then(|(_, d)| d.as_ref().ok());
+        let value = |key: edit::Key, tag: ItemKey| {
+            let typed = form.and_then(|f| f.main.get(key as usize)).map(|f| f.value.trim().to_owned());
+            typed.or_else(|| {
+                let fields = &details?.fields;
+                fields.iter().find(|(k, _)| *k == tag).map(|(_, v)| v.trim().to_owned())
+            })
+        };
+        let of = |key, tag| value(key, tag).filter(|v| !v.is_empty());
+        super::cover_search::Target {
+            paths: match self.at.and_then(|i| self.paths.get(i)) {
+                Some(path) => vec![path.clone()],
+                None => self.paths.clone(),
+            },
+            query: crate::library::cover_search::Query {
+                artist: of(edit::Key::AlbumArtist, ItemKey::AlbumArtist)
+                    .or_else(|| of(edit::Key::Artist, ItemKey::TrackArtist))
+                    .unwrap_or_default(),
+                album: of(edit::Key::Album, ItemKey::AlbumTitle).unwrap_or_default(),
+            },
+            for_info: true,
+        }
     }
 
     /// The window of its own, for a dialog to be owned by; none: the
@@ -1759,6 +1810,11 @@ impl InfoView {
         match act {
             CoverAct::SaveToFolder => {
                 self.save_to_folder(ctx);
+                return;
+            }
+            // Editing starts with the picture taken.
+            CoverAct::Find => {
+                self.find_cover = Some(self.cover_target());
                 return;
             }
             CoverAct::Side(side) => {
@@ -1784,7 +1840,7 @@ impl InfoView {
         }
         match act {
             CoverAct::Choose => self.pick_cover = true,
-            CoverAct::File(path) => self.make_cover(ctx, path),
+            CoverAct::Take(picked) => self.make_cover(ctx, picked),
             CoverAct::Remove | CoverAct::Keep => {
                 if let Some(form) = &mut self.form {
                     form.cover = matches!(act, CoverAct::Remove).then_some(NewCover {
@@ -1794,26 +1850,37 @@ impl InfoView {
                     });
                 }
             }
-            CoverAct::SaveToFolder | CoverAct::Side(_) => {}
+            CoverAct::SaveToFolder | CoverAct::Side(_) | CoverAct::Find => {}
         }
     }
 
-    /// The picture at `path` made ready for the tags on a thread.
-    fn make_cover(&mut self, ctx: &egui::Context, path: PathBuf) {
+    /// The picture made ready for the tags on a thread.
+    fn make_cover(&mut self, ctx: &egui::Context, picked: Picked) {
         let side = self.cover_side.pixels();
         self.cover_job = Some(spawn_cover(ctx, move || {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let made = crate::guard::catch(&path, || {
-                let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-                if size > MAX_PICTURE {
-                    return Err(tr!("the picture is too large", "картинка слишком большая").into());
-                }
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let path = match &picked {
+                Picked::File(path) => path.as_path(),
+                Picked::Found(_) => Path::new("cover"),
+            };
+            let made = crate::guard::catch(path, || {
+                let bytes = match &picked {
+                    Picked::Found(bytes) => bytes.to_vec(),
+                    Picked::File(path) => {
+                        let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+                        if size > MAX_PICTURE {
+                            return Err(tr!("the picture is too large", "картинка слишком большая").into());
+                        }
+                        std::fs::read(path).map_err(|e| e.to_string())?
+                    }
+                };
                 crate::library::covers::for_tag(bytes, side, details::COVER_SIDE)
             })
             .unwrap_or_else(|| Err(tr!("cannot be read", "не удалось прочитать").into()));
-            let made = made.map_err(|e| format!("{name}: {e}"));
-            CoverDone::Made(path, made)
+            let made = made.map_err(|e| match path.file_name() {
+                Some(name) if matches!(picked, Picked::File(_)) => format!("{}: {e}", name.to_string_lossy()),
+                _ => e,
+            });
+            CoverDone::Made(picked, made)
         }));
     }
 
@@ -1941,8 +2008,8 @@ impl InfoView {
     /// tags" edit; editing, Esc gives up and Enter (no field holding it)
     /// saves.
     fn keys(&self, ctx: &egui::Context, keys: &Keymap, acts: &mut Vec<Act>) {
-        // The cover shown large takes the keys.
-        if self.zoom.is_some() {
+        // The cover shown large takes the keys, and the search for one.
+        if self.zoom.is_some() || self.covered {
             return;
         }
         if self.editing {
@@ -2032,8 +2099,8 @@ impl InfoView {
         if !self.open {
             return written;
         }
-        if let Some(path) = self.cover_file.take() {
-            self.cover_act(ctx, CoverAct::File(path));
+        if let Some(picked) = self.cover_picked.take() {
+            self.cover_act(ctx, CoverAct::Take(picked));
         }
         if let Some(path) = self.lyrics_file.take() {
             // The lyrics taken in are shown.
@@ -2245,7 +2312,7 @@ impl InfoView {
             (dropped, dropping)
         });
         if let Some(path) = dropped {
-            acts.push(Act::Cover(CoverAct::File(path)));
+            acts.push(Act::Cover(CoverAct::Take(Picked::File(path))));
         }
         let menu = self.cover_menu(dropping);
         let hero_height = hero(ui, &top, cover.as_ref(), &menu, &nav, acts);
@@ -5444,7 +5511,7 @@ fn cover_button(ui: &mut Ui, cover: Option<&TextureHandle>, menu: &CoverMenu, ac
     }
 }
 
-/// The cover's menu: another picture (a file, the folder's), none, the one
+/// The cover's menu: another picture (a file, one found, the folder's), none, the one
 /// before; the cover saved as the folder's `folder.jpg`.
 fn cover_items(ui: &mut Ui, menu: &CoverMenu, acts: &mut Vec<Act>) {
     ui.set_min_width(240.0);
@@ -5455,6 +5522,9 @@ fn cover_items(ui: &mut Ui, menu: &CoverMenu, acts: &mut Vec<Act>) {
             .clicked()
         {
             act = Some(CoverAct::Choose);
+        }
+        if ui.button(super::library::find_cover_label()).clicked() {
+            act = Some(CoverAct::Find);
         }
         if let Some(found) = menu.folder.as_deref().and_then(crate::library::covers::folder_picture) {
             let name = found
@@ -5467,7 +5537,7 @@ fn cover_items(ui: &mut Ui, menu: &CoverMenu, acts: &mut Vec<Act>) {
                 format!("Картинка папки ({name})")
             );
             if ui.button(label).clicked() {
-                act = Some(CoverAct::File(found));
+                act = Some(CoverAct::Take(Picked::File(found)));
             }
         }
         let remove = egui::Button::new(tr!("Remove the cover", "Удалить обложку"));
