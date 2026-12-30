@@ -1837,18 +1837,12 @@ fn artists_pane(
 ) {
     lv.artists_rect = Some(rect);
     let Some(view) = &lv.view else { return };
-    // A mix of what is chosen, under the list as under the genres.
+    // What the menu's mix is of.
     let source = match view.artist_row {
         Some(row) => Source::Artist(library.artists[view.artists[row].id as usize].name.clone()),
         None if view.in_favorites => Source::Favorites,
         None => Source::All,
     };
-    let foot = rect.with_min_y(rect.bottom() - genres::MIX_ROW);
-    let rect = rect.with_max_y(foot.top());
-    ui.painter().rect_filled(foot, 0.0, palette::list_bg());
-    if genres::mix_button(ui, foot.shrink2(vec2(8.0, 5.0)), &source) {
-        actions.push(LibraryAction::Mix(source.clone()));
-    }
     let columns = [
         Column::left(tr!("Artist", "Исполнитель")),
         Column::right(tr!("Albums", "Альбомы")),
