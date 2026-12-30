@@ -244,6 +244,7 @@ pub fn scene_for(visual: Visual) -> Box<dyn Scene> {
         Visual::Battle => Box::new(battle::Battle::new()),
         Visual::Chroma => Box::new(staff::Staff::default()),
         Visual::Cloth => Box::new(cloth::Cloth::new()),
+        Visual::Disco => Box::new(disco::Disco::new()),
         Visual::Fire => Box::new(fire::Fire::new()),
         Visual::Goniometer => Box::new(goniometer::Goniometer::new()),
         Visual::Fireworks => Box::new(fireworks::Fireworks::new()),

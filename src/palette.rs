@@ -661,6 +661,15 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xfff0e2, 0xffe2f2, 0xece2ff, 0xdfeaff, 0xe2faff, 0xe2fff2],
             by_level: false,
         },
+        // A dance floor's lamps: rose, magenta, violet, blue, cyan.
+        Visual::Disco => Scheme {
+            rows: &[
+                (0.0, &[0x4a0c38, 0x46105a, 0x2c1468, 0x141c6a, 0x0a3060]),
+                (1.0, &[0xff3c7c, 0xff4cc8, 0xa65cff, 0x4c7cff, 0x36ccff]),
+            ],
+            peak: &[0xffe2ec, 0xffe4f8, 0xf0e6ff, 0xe2eaff, 0xe0f8ff],
+            by_level: false,
+        },
         // Cherry blossom: rose, pink, lilac.
         Visual::Spring => Scheme {
             rows: &[

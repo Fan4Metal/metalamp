@@ -21,6 +21,7 @@ pub mod autumn;
 pub mod battle;
 pub mod cloth;
 pub mod discharge;
+pub mod disco;
 pub mod fire;
 pub mod fireworks;
 pub mod goniometer;

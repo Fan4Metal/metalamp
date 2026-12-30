@@ -913,6 +913,9 @@ visuals! {
     /// sparks' place, which it takes in older settings).
     #[serde(alias = "sparks")]
     Fireworks,
+    /// A mirror ball over a dance floor whose tiles are the spectrum, its
+    /// spots sliding over the walls, lamps swinging with the tempo.
+    Disco,
     /// Curtains of light over the spectrum, swaying.
     Aurora,
     /// A snowy glade on New Year's Eve: the garlands on its firs lit as
@@ -982,6 +985,7 @@ impl Visual {
             Visual::Vortex => tr!("Vortex", "Вихрь"),
             Visual::Fire => tr!("Fire", "Огонь"),
             Visual::Fireworks => tr!("Fireworks", "Фейерверк"),
+            Visual::Disco => tr!("Disco", "Диско"),
             Visual::Aurora => tr!("Aurora", "Северное сияние"),
             Visual::NewYear => tr!("New Year's Eve", "Новогодняя ночь"),
             Visual::Spring => tr!("Spring garden", "Весенний сад"),

@@ -1,5 +1,5 @@
 //! What the scenes of the seasons share (`spring`, `summer`,
-//! `autumn`): how they follow the music (`Season`: the bands'
+//! `autumn`; `disco` takes some of it too): how they follow the music (`Season`: the bands'
 //! levels, the notes, the gusts of wind the beats send across, the swing
 //! with the tempo, a rare guest in the sky), what flies in the air
 //! (`Loose`), the place they are painted in (`Place`) and the shapes: a
