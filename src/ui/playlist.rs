@@ -155,6 +155,12 @@ impl PlaylistView {
         self.selected.iter().copied().collect()
     }
 
+    /// Esc: nothing selected; false when nothing was.
+    pub fn deselect(&mut self) -> bool {
+        self.shift_range = None;
+        !std::mem::take(&mut self.selected).is_empty()
+    }
+
     /// The entry selected last, if any.
     pub fn selected_entry(&self) -> Option<usize> {
         self.anchor
@@ -798,8 +804,8 @@ pub fn show(
     });
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::new("playlist_offset"), out.state.offset.y));
-    // Esc gives the drag up.
-    if pv.dragging && ui.input(|i| i.key_pressed(Key::Escape)) {
+    // Esc gives the drag up (and is taken: the selection stays).
+    if pv.dragging && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         pv.dragging = false;
     }
     if from_library

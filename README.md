@@ -476,6 +476,7 @@ The keys below are the defaults; those of the player's actions can be changed in
 | Arrows, `Page Up`, `Page Down`, `Home`, `End` | Move in the pane clicked last |
 | Letters, with the pointer over the artists | Go to the first artist starting with them (the same letter again goes on to the next one) |
 | `Enter` | Play the selection |
+| `Esc` | Clear the selection: of the tracks first, then of the album (in the playlist when it was clicked last) |
 | `Delete` | Remove from the playlist |
 | `Ctrl` + wheel over the covers | Larger or smaller covers (also the right button on the covers' button in the library bar: four sizes and a slider) |
 

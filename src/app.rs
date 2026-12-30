@@ -886,6 +886,19 @@ impl App {
         (!tracks.is_empty()).then(|| self.paths_of(&tracks))
     }
 
+    /// Esc: the selection of what has the keys let go, or, with none there,
+    /// the other's: the playlist's, the library's (when it is shown).
+    fn deselect(&mut self, ctx: &egui::Context) {
+        let library = self.settings.window_layout == WindowLayout::Library;
+        let first = self.playlist_view.focused && self.playlist_view.deselect();
+        if first
+            || library && self.library_view.deselect()
+            || self.playlist_view.deselect()
+        {
+            ctx.request_repaint();
+        }
+    }
+
     /// The file I or Alt+3 shows: the one selected last, in the playlist when
     /// it was clicked last, else in the library's tracks; else the one
     /// playing (or the playlist's current one).
@@ -2986,6 +2999,9 @@ impl eframe::App for App {
             self.view_editor
                 .open_new(&self.library, &self.settings.library_folders);
         }
+        // Esc closes an open menu, and does no more (asked before the menu
+        // is drawn, which closes it).
+        let menu = egui::Popup::is_any_open(&ctx);
         // A modal takes the keys while it is open.
         let modal = self.about.open
             || self.statistics.open
@@ -3405,6 +3421,11 @@ impl eframe::App for App {
             *self.settings.visual_colours_mut() = palette::VisualColours::Scheme;
             palette::set(self.settings.look());
             self.place_changed = Some(Instant::now());
+        }
+        // Esc lets the selection go, when nothing drawn above took it (a
+        // search field, a drag, the windows not modal).
+        if !modal && !menu && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.deselect(&ctx);
         }
         self.file_info.cover_side = self.settings.tag_cover_side;
         self.file_info.lrclib = self.settings.lyrics_online;

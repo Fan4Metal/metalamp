@@ -557,6 +557,20 @@ impl LibraryView {
         Some(view.album_tracks(library, *view.albums.get(view.album_row?)?))
     }
 
+    /// Esc: the tracks selected are let go, then the album chosen (with the
+    /// albums having the keys, both at once); the artist, a filter more than
+    /// a selection, stays. False when there was nothing to let go.
+    pub fn deselect(&mut self) -> bool {
+        self.shift_range = None;
+        let tracks = !std::mem::take(&mut self.selected).is_empty();
+        if tracks && self.focus != Pane::Albums {
+            return true;
+        }
+        let album = self.album.take().is_some();
+        self.reset_tracks |= album;
+        tracks || album
+    }
+
     /// The track selected last in the tracks' table, if any.
     pub fn selected_track(&self) -> Option<TrackId> {
         let row = self
@@ -3394,6 +3408,28 @@ mod tests {
         assert_eq!(lv.album_to_show(&library), None);
         lv.focus = Pane::Albums;
         assert!(lv.album_to_show(&library).is_some());
+        // Esc: the track let go, then the album; then nothing is left.
+        lv.selected = BTreeSet::from([0]);
+        lv.focus = Pane::Tracks;
+        assert!(lv.deselect());
+        refresh(&mut lv);
+        assert_eq!(lv.selected_track_of(&library), None);
+        assert!(lv.album_to_show(&library).is_some());
+        assert!(lv.deselect());
+        refresh(&mut lv);
+        assert_eq!(lv.album_to_show(&library), None);
+        assert!(!lv.deselect());
+        // With the albums having the keys, both at once.
+        lv.choose_album(&library, Some(two as AlbumId));
+        lv.focus = Pane::Albums;
+        refresh(&mut lv);
+        lv.selected = BTreeSet::from([0]);
+        assert!(lv.deselect());
+        refresh(&mut lv);
+        assert_eq!(lv.album_to_show(&library), None);
+        assert_eq!(lv.selected_track_of(&library), None);
+        lv.choose_album(&library, Some(two as AlbumId));
+        refresh(&mut lv);
         // Of a library read anew the ids would name others.
         let anew = Arc::new(Library::new(Vec::new()));
         assert_eq!(lv.album_to_show(&anew), None);
