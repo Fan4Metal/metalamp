@@ -7,8 +7,9 @@
 //! its channel. The wings beat with the tempo, the stroke down on a beat
 //! and the tips after the shoulders; they open as the music is loud and
 //! fold as it goes quiet. A beat flares the heart, runs out along the
-//! feathers as a light and shakes sparks off them; one that stands out as
-//! loud also sends out an aura, a sphere of light growing from the heart through the wings.
+//! feathers as a light and shakes sparks off them; the beats also charge
+//! the heart, which full lets an aura go, a sphere of light growing from it
+//! through the wings.
 //! All of it goes by the sound heard: paused, it stands; stopped, the wings
 //! fold and go out.
 
@@ -71,14 +72,16 @@ const RUN_SPEED: f32 = 1.5;
 const RUN_WIDTH: f32 = 0.09;
 const RUN: f32 = 0.09;
 const RUN_END: f32 = 1.3;
-/// A beat this many deviations louder than the music of the last
-/// `USUAL_S` seconds sends out an aura, or a sound with no beat twice as
-/// many, `AURA_GAP` seconds after the last one at the soonest. The strength
-/// of the beats does not tell: a third to a half of them are strong, and
-/// the auras came 26 times a minute, in fast metal 50. Evenly loud music
-/// has at least `USUAL_LEAST` of a deviation.
-const AURA_OVER: f32 = 1.3;
-const AURA_GAP: f32 = 4.0;
+/// The beats charge the heart, a strong one more, one louder than the music
+/// of the last `USUAL_S` seconds up to `1 + AURA_LOUD` times as much; full,
+/// `AURA_FULL`, it lets an aura go on a beat of `AURA_BEAT` or more,
+/// `AURA_GAP` seconds after the last one at the soonest. Evenly loud music
+/// has at least `USUAL_LEAST` of a deviation. (By each strong beat the auras
+/// came 26 times a minute, by the loud ones alone 9; so they are 15.)
+const AURA_FULL: f32 = 8.0;
+const AURA_LOUD: f32 = 2.5;
+const AURA_BEAT: f32 = 0.55;
+const AURA_GAP: f32 = 2.5;
 const USUAL_S: f32 = 6.0;
 const USUAL_LEAST: f32 = 0.04;
 /// It grows for `AURA_S` to `AURA_REACH` (a share of the width, and of the
@@ -132,6 +135,9 @@ pub struct Wings {
     /// long ago the last aura was.
     usual: Option<(f32, f32)>,
     since_aura: f32,
+    /// The heart's charge, and the share of it seen, easing after it.
+    charge: f32,
+    charge_shown: f32,
     sparks: Vec<Spark>,
     rng: Rng,
 }
@@ -155,6 +161,8 @@ impl Wings {
             auras: Vec::new(),
             usual: None,
             since_aura: AURA_GAP,
+            charge: 0.0,
+            charge_shown: 0.0,
             sparks: Vec::new(),
             rng: Rng::default(),
         }
@@ -220,7 +228,7 @@ impl Wings {
             self.columns.push_front(Column { levels: levels.clone(), lean });
         }
         self.columns.truncate(cap);
-        if heard.is_some() && self.stands_out(loud, &levels, seconds) {
+        if heard.is_some() && self.charged(loud, &levels, seconds) {
             // In a quiet piece it is fainter.
             self.auras.push((0.0, lerp(0.35, 1.0, smoothstep(loud * 2.0))));
         }
@@ -233,24 +241,31 @@ impl Wings {
         }
     }
 
-    /// The sound heard now is an aura's: loud beside the music of the last
-    /// seconds, which it then joins. The bass counts twice, as it is felt.
-    fn stands_out(&mut self, loud: f32, levels: &[f32], seconds: f32) -> bool {
+    /// The heart's charge moves on by `seconds`: true when a beat lets it go
+    /// as an aura. The bass counts twice in the loudness, as it is felt.
+    fn charged(&mut self, loud: f32, levels: &[f32], seconds: f32) -> bool {
+        self.since_aura += seconds;
+        let full = (self.charge / AURA_FULL).min(1.0);
+        self.charge_shown += (full - self.charge_shown) * (1.0 - (-seconds / 0.12).exp());
         let low = &levels[..(levels.len() / 6).max(1)];
         let now = loud + 0.4 * low.iter().sum::<f32>() / low.len() as f32;
         // Broken samples would stay in the mean for good.
         if !now.is_finite() {
             return false;
         }
-        self.since_aura += seconds;
         let (mean, spread) = self.usual.unwrap_or((now, USUAL_LEAST * USUAL_LEAST));
         let part = 1.0 - (-seconds / USUAL_S).exp();
         let off = now - mean;
         self.usual = Some((mean + off * part, spread + (off * off - spread) * part));
-        let over = AURA_OVER * spread.max(0.0).sqrt().max(USUAL_LEAST);
-        let needed = if self.beat.struck().is_some() { over } else { 2.0 * over };
-        let out = loud > 0.15 && off > needed && self.since_aura >= AURA_GAP;
+        let Some(strength) = self.beat.struck().filter(|_| loud > 0.1) else {
+            return false;
+        };
+        let strength = strength.clamp(0.0, 1.0);
+        let over = off / spread.max(0.0).sqrt().max(USUAL_LEAST);
+        self.charge += strength * strength * (1.0 + over.clamp(0.0, AURA_LOUD));
+        let out = self.charge >= AURA_FULL && strength >= AURA_BEAT && self.since_aura >= AURA_GAP;
         if out {
+            self.charge = 0.0;
             self.since_aura = 0.0;
         }
         out
@@ -550,6 +565,8 @@ impl Wings {
     fn heart(&self, mesh: &mut Mesh, rect: Rect, heart: Pos2, kick: f32) {
         let colours = palette::visual_for(Visual::Wings);
         let (h, shown) = (rect.height(), smoothstep(self.open * 2.0));
+        // It swells as it is charged.
+        let kick = (kick + 0.55 * self.charge_shown.powi(2)).min(1.25);
         for (place, radii, light) in [
             (0.5, vec2(0.7 + 0.6 * kick, 0.25 + 0.04 * kick), 0.18 + 0.22 * kick),
             (0.75, vec2(0.18 + 0.12 * kick, 0.2 + 0.09 * kick), 0.35 + 0.3 * kick),
@@ -664,32 +681,42 @@ mod tests {
     }
 
     #[test]
-    fn a_beat_that_stands_out_sends_an_aura_that_grows_and_goes() {
+    fn the_beats_charge_an_aura_that_grows_and_goes() {
+        // A beat every half a second: how many until the aura.
+        let beats = |w: &mut Wings, strength: f32, level: f32| {
+            for n in 1..100 {
+                w.beat.pulse.struck = Some(strength);
+                play(w, level, 0.021);
+                w.beat.pulse.struck = None;
+                if w.since_aura == 0.0 {
+                    return n;
+                }
+                play(w, 0.5, 0.5);
+            }
+            100
+        };
         let mut w = Wings::new();
-        play(&mut w, 0.5, 3.0);
-        // Strong beats no louder than the music: none.
-        w.beat.pulse.struck = Some(1.0);
-        play(&mut w, 0.5, 3.0);
-        assert!(w.auras.is_empty());
-        // A louder one: once.
-        play(&mut w, 0.65, 0.1);
+        play(&mut w, 0.5, 5.0);
+        // As loud as the music: as many as fill it; weak ones never let
+        // it go; louder ones sooner.
+        assert_eq!(beats(&mut w, 1.0, 0.5), AURA_FULL as i32);
         assert_eq!(w.auras.len(), 1);
         let (radius, light) = w.spheres(SIZE).next().unwrap();
-        w.beat.pulse.struck = None;
         play(&mut w, 0.5, 0.3);
         let (later, fainter) = w.spheres(SIZE).next().unwrap();
         assert!(later > radius && fainter < light && later < SIZE.x / 2.0);
         play(&mut w, 0.5, AURA_S);
         assert!(w.auras.is_empty());
-        // Another soon after: not yet; later, yes, and with no beat too
-        // when it is much louder.
-        w.beat.pulse.struck = Some(1.0);
-        play(&mut w, 0.65, 0.1);
-        assert!(w.auras.is_empty());
-        w.beat.pulse.struck = None;
         play(&mut w, 0.5, AURA_GAP);
-        play(&mut w, 0.9, 0.1);
-        assert_eq!(w.auras.len(), 1);
+        assert!(beats(&mut w, 1.0, 0.7) < AURA_FULL as i32);
+        assert_eq!(beats(&mut w, AURA_BEAT - 0.1, 0.5), 100);
+        // The charge is seen, and gone with the aura.
+        assert!(w.charge_shown > 0.9);
+        w.beat.pulse.struck = Some(1.0);
+        play(&mut w, 0.5, 0.021);
+        w.beat.pulse.struck = None;
+        play(&mut w, 0.5, 1.0);
+        assert!(w.charge_shown < 0.1);
     }
 
     #[test]
