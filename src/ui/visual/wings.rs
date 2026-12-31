@@ -18,7 +18,7 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Vec2, pos2, vec2};
 
-use super::draw::{Rng, ellipse, glow, haze, lerp, ribbon, smoothed, smoothstep, spot};
+use super::draw::{Rng, ellipse, glow, haze, lerp, ribbon, ring, smoothed, smoothstep, spot};
 use super::scene::{Beat, Scene, Sound};
 use crate::palette;
 use crate::settings::Visual;
@@ -565,8 +565,22 @@ impl Wings {
     fn heart(&self, mesh: &mut Mesh, rect: Rect, heart: Pos2, kick: f32) {
         let colours = palette::visual_for(Visual::Wings);
         let (h, shown) = (rect.height(), smoothstep(self.open * 2.0));
-        // It swells as it is charged.
-        let kick = (kick + 0.55 * self.charge_shown.powi(2)).min(1.25);
+        // The charge: a ball of light that grows with each beat, a streak
+        // of light through it, trembling when it is nearly full. Only its
+        // core whitens: the ball and its rim keep the colours.
+        let full = self.charge_shown.clamp(0.0, 1.0);
+        if full > 0.01 {
+            let tremble = 1.0 + 0.07 * smoothstep((full - 0.6) / 0.4) * (TAU * (7.0 * self.time).fract()).sin();
+            let r = (0.05 + 0.17 * full + 0.03 * kick) * tremble * h;
+            let shown = shown * smoothstep(full * 6.0);
+            let hue = |place: f32, light: f32| glow(colours.at(1.0, place), light * shown);
+            ellipse(mesh, heart, vec2(2.4, 1.3) * r, hue(0.45, 0.2 + 0.35 * full));
+            ellipse(mesh, heart, vec2(6.0, 0.28) * r, hue(0.7, 0.6 * full * full));
+            ring(mesh, heart, 0.5 * r, 0.5 * r, hue(0.75, 0.25 + 0.25 * full));
+            ring(mesh, heart, 0.88 * r, 0.14 * r, hue(0.5, 0.2 + 0.4 * full));
+            let core = vec2(0.55, 0.55) * r;
+            ellipse(mesh, heart, core, glow(colours.peak(0.75), (0.4 + 0.5 * full) * shown));
+        }
         for (place, radii, light) in [
             (0.5, vec2(0.7 + 0.6 * kick, 0.25 + 0.04 * kick), 0.18 + 0.22 * kick),
             (0.75, vec2(0.18 + 0.12 * kick, 0.2 + 0.09 * kick), 0.35 + 0.3 * kick),
