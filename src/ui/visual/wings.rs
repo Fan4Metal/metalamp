@@ -7,8 +7,10 @@
 //! its channel. The wings beat with the tempo, the stroke down on a beat
 //! and the tips after the shoulders; they open as the music is loud and
 //! fold as it goes quiet. A beat flares the heart, runs out along the
-//! feathers as a light and shakes sparks off them. All of it goes by the
-//! sound heard: paused, it stands; stopped, the wings fold and go out.
+//! feathers as a light and shakes sparks off them; a strong one also sends
+//! out an aura, a sphere of light growing from the heart through the wings.
+//! All of it goes by the sound heard: paused, it stands; stopped, the wings
+//! fold and go out.
 
 use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
@@ -69,6 +71,14 @@ const RUN_SPEED: f32 = 1.5;
 const RUN_WIDTH: f32 = 0.09;
 const RUN: f32 = 0.09;
 const RUN_END: f32 = 1.3;
+/// A beat of `AURA_FROM` or more sends out an aura, `AURA_GAP` seconds
+/// after the last one at the soonest (dense metal has several such beats a
+/// second); it grows for `AURA_S` to `AURA_REACH` (a share of the width,
+/// and of the height, whichever is less).
+const AURA_FROM: f32 = 0.85;
+const AURA_GAP: f32 = 0.9;
+const AURA_S: f32 = 1.5;
+const AURA_REACH: (f32, f32) = (0.44, 2.7);
 /// The most a wing gains or loses by its channel.
 const LEAN: f32 = 0.45;
 /// The veil hides this much of what is behind it.
@@ -110,6 +120,8 @@ pub struct Wings {
     /// The beats' lights running out: their place (a share of the longest
     /// feather) and strength.
     runs: Vec<(f32, f32)>,
+    /// The auras growing: their age in seconds and strength.
+    auras: Vec<(f32, f32)>,
     sparks: Vec<Spark>,
     rng: Rng,
 }
@@ -130,6 +142,7 @@ impl Wings {
             flap: 0.0,
             open: 0.0,
             runs: Vec::new(),
+            auras: Vec::new(),
             sparks: Vec::new(),
             rng: Rng::default(),
         }
@@ -177,6 +190,10 @@ impl Wings {
             run.0 += RUN_SPEED * seconds;
         }
         self.runs.retain(|r| r.0 < RUN_END);
+        for aura in &mut self.auras {
+            aura.0 += seconds;
+        }
+        self.auras.retain(|a| a.0 < AURA_S);
         for s in &mut self.sparks {
             s.age += seconds;
             s.way.y += 16.0 * seconds;
@@ -196,6 +213,11 @@ impl Wings {
         {
             let strength = strength.clamp(0.0, 1.0);
             self.runs.push((0.0, strength));
+            // The strength is told against the music about it: in a quiet
+            // piece the aura is fainter.
+            if strength >= AURA_FROM && self.auras.last().is_none_or(|a| a.0 >= AURA_GAP) {
+                self.auras.push((0.0, strength * lerp(0.35, 1.0, smoothstep(loud * 2.0))));
+            }
             self.shake(strength, size);
         }
     }
@@ -246,6 +268,7 @@ impl Wings {
     /// Nothing is left to be seen.
     fn still(&self) -> bool {
         self.runs.is_empty()
+            && self.auras.is_empty()
             && self.sparks.is_empty()
             && self.open < 0.02
             && self.columns.iter().all(|c| c.levels.iter().all(|&l| l <= 0.0))
@@ -287,6 +310,17 @@ impl Wings {
             .sum()
     }
 
+    /// The auras' radii in a display of `size`, and their light: growing
+    /// quickly at first, as a blast does, and fading.
+    fn spheres(&self, size: Vec2) -> impl Iterator<Item = (f32, f32)> {
+        let reach = (AURA_REACH.0 * size.x).min(AURA_REACH.1 * size.y);
+        self.auras.iter().map(move |&(age, strength)| {
+            let part = (age / AURA_S).clamp(0.0, 1.0);
+            let grown = 1.0 - (1.0 - part).powf(2.2);
+            (reach * lerp(0.06, 1.0, grown), strength * (1.0 - part).powf(1.3))
+        })
+    }
+
     pub fn active(&self) -> bool {
         !self.columns.is_empty()
     }
@@ -303,11 +337,14 @@ impl Wings {
         let kick = self.beat.kick();
         let mut mesh = Mesh::default();
         self.halo(&mut mesh, rect, heart, kick);
+        self.paint_auras(&mut mesh, rect, heart, 1.0);
         for band in 0..bands {
             for side in [-1.0, 1.0] {
                 self.feather(&mut mesh, rect, heart, band, bands, side);
             }
         }
+        // Over the wings too, fainter: the sphere holds them.
+        self.paint_auras(&mut mesh, rect, heart, 0.4);
         self.heart(&mut mesh, rect, heart, kick);
         self.paint_sparks(&mut mesh, heart);
         painter.add(Shape::mesh(mesh));
@@ -322,6 +359,42 @@ impl Wings {
         for (place, wide, tall, share) in [(0.45, 0.42, 0.54, 1.0), (0.85, 0.2, 0.5, 0.9)] {
             let radii = vec2(wide * rect.width() * (1.0 + 0.12 * kick), tall * rect.height());
             ellipse(mesh, at, radii, glow(colours.at(0.8, place), light * share));
+        }
+    }
+
+    /// The auras: spheres of light, faint inside and brightest at the rim,
+    /// where the eye looks along the shell, with a soft glow about it.
+    fn paint_auras(&self, mesh: &mut Mesh, rect: Rect, heart: Pos2, share: f32) {
+        const SIDES: u32 = 72;
+        // From the middle out: the share of the radius, the light, the
+        // colour's place (rose inside, azure at the rim).
+        const SHELL: [(f32, f32, f32); 7] = [
+            (0.0, 0.1, 0.9),
+            (0.45, 0.13, 0.8),
+            (0.75, 0.24, 0.65),
+            (0.92, 0.52, 0.5),
+            (1.0, 0.85, 0.3),
+            (1.06, 0.3, 0.15),
+            (1.22, 0.0, 0.05),
+        ];
+        let colours = palette::visual_for(Visual::Wings);
+        let rings = SHELL.len() as u32;
+        for (radius, light) in self.spheres(rect.size()) {
+            let first = mesh.vertices.len() as u32;
+            for i in 0..SIDES {
+                let way = Vec2::angled(TAU * i as f32 / SIDES as f32);
+                for (at, lit, place) in SHELL {
+                    let c = colours.at(1.0, place).lerp_to_gamma(colours.peak(place), 0.5 * lit * light);
+                    mesh.colored_vertex(heart + way * radius * at, glow(c, 0.75 * lit * light * share));
+                }
+            }
+            for i in 0..SIDES {
+                let (a, b) = (first + rings * i, first + rings * ((i + 1) % SIDES));
+                for k in 0..rings - 1 {
+                    mesh.add_triangle(a + k, a + k + 1, b + k + 1);
+                    mesh.add_triangle(a + k, b + k + 1, b + k);
+                }
+            }
         }
     }
 
@@ -357,19 +430,28 @@ impl Wings {
             })
             .collect();
         let shown = smoothstep(self.open * 3.0);
+        let spheres: Vec<(f32, f32)> = self.spheres(rect.size()).collect();
         // Each point's colour, light and how struck it is.
         let lights: Vec<(Color32, f32, f32)> = places
             .iter()
             .enumerate()
-            .map(|(j, &x)| {
-                let (u, j) = (x / half, j.saturating_sub(1));
+            .map(|(i, &x)| {
+                let (u, j) = (x / half, i.saturating_sub(1));
                 let h = level_at(j).powf(POWER);
                 let rose = ((level_at(j) - level_at(j + 4) - 0.02) * 5.0).clamp(0.0, 1.0);
                 let run = (self.run_at(u) * (1.0 - 0.5 * depth)).clamp(0.0, 1.0);
                 // At the heart the feathers lie on one another and their
                 // lights add up to a white blot.
                 let apart = smoothstep(u / 0.2);
-                let struck = (rose * h.sqrt() + 0.8 * run).min(1.0) * (0.25 + 0.75 * apart);
+                // An aura's shell lights the feathers where it cuts them.
+                let shell: f32 = spheres
+                    .iter()
+                    .map(|&(radius, light)| {
+                        let off = ((points[i] - heart).length() - radius) / (0.1 * rect.height());
+                        light * (-off * off).exp()
+                    })
+                    .sum();
+                let struck = (rose * h.sqrt() + 0.8 * run + 0.5 * shell).min(1.0) * (0.25 + 0.75 * apart);
                 let lit = (0.2 + 0.95 * h.powf(0.75) + 0.6 * struck).min(1.0);
                 // Out at the tip, the last third of the feather.
                 let tip = 1.0 - smoothstep((u / reach - 0.62) / 0.38);
@@ -545,6 +627,26 @@ mod tests {
         w.beat.pulse.struck = Some(1.0);
         play(&mut w, 0.5, 1.0);
         assert!(w.sparks.len() <= SPARKS);
+    }
+
+    #[test]
+    fn a_strong_beat_sends_out_an_aura_that_grows_and_goes() {
+        let mut w = Wings::new();
+        play(&mut w, 0.6, 1.0);
+        w.beat.pulse.struck = Some(AURA_FROM - 0.05);
+        play(&mut w, 0.6, 0.5);
+        assert!(w.auras.is_empty());
+        // Strong beats without end: one at a time in `AURA_GAP`.
+        w.beat.pulse.struck = Some(1.0);
+        play(&mut w, 0.6, AURA_GAP - 0.1);
+        assert_eq!(w.auras.len(), 1);
+        w.beat.pulse.struck = None;
+        let (radius, light) = w.spheres(SIZE).next().unwrap();
+        play(&mut w, 0.6, 0.2);
+        let (later, fainter) = w.spheres(SIZE).next().unwrap();
+        assert!(later > radius && fainter < light && later < SIZE.x / 2.0);
+        play(&mut w, 0.6, AURA_S);
+        assert!(w.auras.is_empty());
     }
 
     #[test]
