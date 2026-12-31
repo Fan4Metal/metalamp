@@ -26,6 +26,7 @@ use crate::library::prepare::{
     self, CoverFile, CoverFrom, DiscFormat, Extras, Fill, GenreChoice, Kind, Known, Made, MaskChoice,
     Need, Numbering, Outcome, Plan, Preset, Profile, Source, TagCover, ThisAlbum, TrackFormat, Unify,
 };
+use crate::library::shelve::{self, Shelf};
 use crate::palette;
 use crate::settings::{CoverSide, Settings};
 use crate::ui::icons::{self, Icon};
@@ -37,8 +38,7 @@ const SIZE: egui::Vec2 = vec2(980.0, 700.0);
 const HINT: f32 = 600.0;
 /// The room the line of the buttons takes, with the gap over it.
 const FOOT: f32 = 40.0;
-/// The room the buttons under the table take (Cancel and Apply, or
-/// Open the folder and Close).
+/// The room the buttons under the table take (Cancel and Apply).
 const BUTTONS: f32 = 250.0;
 /// The table's first column: the field's name.
 const NAME: f32 = 150.0;
@@ -86,7 +86,12 @@ pub struct PrepareWindow {
     /// The covers made ready for the tags, by candidate and side.
     made: HashMap<(usize, Option<u32>), Option<Made>>,
     applying: Option<Applying>,
-    outcome: Option<Outcome>,
+    outcome: Option<Arc<Outcome>>,
+    /// The artist's folder the album prepared may be put into (set by the
+    /// app, which has the library), the move under way and what came of it.
+    pub shelf: Option<Shelf>,
+    shelving: Option<Shelving>,
+    shelved: Option<Result<shelve::Moved, String>>,
     /// Apply was clicked: the app starts it (`start`).
     start_asked: bool,
     /// The table: each file's own changes, not the album's gathered.
@@ -108,6 +113,12 @@ pub struct PrepareWindow {
     pub covered: bool,
 }
 
+struct Shelving {
+    progress: Arc<shelve::Progress>,
+    answer: Receiver<Result<shelve::Moved, String>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
 struct Applying {
     progress: Arc<prepare::Progress>,
     plan: Arc<Plan>,
@@ -123,6 +134,15 @@ pub struct Shown {
     pub changed: bool,
     /// The preparation ended.
     pub done: Option<Outcome>,
+    /// Another album is to be prepared: its folder asked for.
+    pub another: bool,
+    /// The album prepared is to be played: its files as they are now.
+    pub play: Vec<PathBuf>,
+    /// The album is to be put into the artist's folder: the app starts it
+    /// (`shelve`).
+    pub shelve: bool,
+    /// It was: each file, where it was and where it is.
+    pub shelved: Vec<(PathBuf, PathBuf)>,
 }
 
 impl PrepareWindow {
@@ -138,7 +158,7 @@ impl PrepareWindow {
         known: Known,
         side: Option<u32>,
     ) {
-        if paths.is_empty() || self.applying.is_some() {
+        if paths.is_empty() || self.applying.is_some() || self.shelving.is_some() {
             return;
         }
         *self = PrepareWindow {
@@ -254,10 +274,94 @@ impl PrepareWindow {
         }
     }
 
+    /// The album prepared, for its artist's folder: the artist, the name
+    /// of a folder for them, and the album's folder. None when that holds
+    /// other music, or its files lie all over.
+    pub fn album_now(&self) -> Option<(String, String, PathBuf)> {
+        let (outcome, source) = (self.outcome.as_ref()?, self.source.as_ref()?);
+        let (profile, _, plan) = self.plan.as_ref()?;
+        if !source.one_place || !source.foreign.is_empty() {
+            return None;
+        }
+        let artist = if plan.album_artist.trim().is_empty() {
+            // The one artist of its tracks.
+            let of = |f: &prepare::FileRead| f.tag.as_ref().ok().map(|t| t.main[edit::Key::Artist as usize].clone());
+            let first = of(source.files.first()?)?;
+            source.files.iter().all(|f| of(f).as_ref() == Some(&first)).then_some(first)?
+        } else {
+            plan.album_artist.clone()
+        };
+        let name = prepare::as_file_name(&artist, &profile.replacements);
+        Some((artist, name, folder_now(outcome, plan).to_path_buf()))
+    }
+
+    /// The files of the album prepared, as they are now.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let plan = self.plan.as_ref().map(|(_, _, p)| &**p);
+        self.outcome.as_ref().map_or_else(Vec::new, |o| files_now(o, plan, self.moved()))
+    }
+
+    fn moved(&self) -> Option<&shelve::Moved> {
+        self.shelved.as_ref().and_then(|s| s.as_ref().ok())
+    }
+
+    /// Puts the album into the artist's folder, on a thread.
+    pub fn shelve(&mut self, ctx: &egui::Context, releaser: crate::audio::Releaser) {
+        let (Some(shelf), Some((.., album))) = (self.shelf.clone(), self.album_now()) else {
+            return;
+        };
+        if self.shelving.is_some() {
+            return;
+        }
+        let files = self.files();
+        let journal = self.outcome.as_ref().and_then(|o| o.journal.clone());
+        let progress = Arc::new(shelve::Progress::default());
+        let (tx, rx) = channel();
+        let shared = progress.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("shelve".into()).spawn(move || {
+            let held = releaser.hold(files);
+            let done = shelve::put(&album, &shelf.folder, &shared);
+            drop(held);
+            if let (Ok(moved), Some(journal)) = (&done, journal) {
+                prepare::note_moved(&journal, &moved.from, &moved.to);
+            }
+            let _ = tx.send(done);
+            ctx.request_repaint();
+        });
+        match spawned {
+            Ok(thread) => {
+                self.shelved = None;
+                self.shelving = Some(Shelving { progress, answer: rx, thread: Some(thread) });
+            }
+            Err(e) => log::error!("cannot start the thread that moves the album: {e}"),
+        }
+    }
+
+    /// What came of the move: each file, where it was and where it is.
+    fn take_shelved(&mut self, done: Result<shelve::Moved, String>) -> Vec<(PathBuf, PathBuf)> {
+        let before = self.files();
+        self.shelved = Some(done);
+        if self.moved().is_none() {
+            return Vec::new();
+        }
+        before.into_iter().zip(self.files()).collect()
+    }
+
     /// The program ends: a preparation under way is waited for (cut
     /// short between a file's two renames, it left a `.metalamp-tmp`
-    /// name), and what it did given back.
+    /// name), and what it did given back. A move to another drive is
+    /// cancelled, the album left where it was, unless it is past that.
     pub fn finish(&mut self) -> Option<Outcome> {
+        if let Some(mut shelving) = self.shelving.take() {
+            log::info!("the program ends: waiting for the album's move");
+            shelving.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(thread) = shelving.thread.take() {
+                let _ = thread.join();
+            }
+            let moved = self.take_shelved(shelving.answer.try_recv().ok()?);
+            return Some(Outcome { moved, ..Default::default() });
+        }
         let mut applying = self.applying.take()?;
         log::info!("the program ends: waiting for the album's preparation");
         if let Some(thread) = applying.thread.take() {
@@ -277,8 +381,16 @@ impl PrepareWindow {
         if let Some(applying) = &self.applying {
             if let Ok(outcome) = applying.answer.try_recv() {
                 shown.done = Some(outcome.clone());
-                self.outcome = Some(outcome);
+                self.outcome = Some(Arc::new(outcome));
                 self.applying = None;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+        if let Some(shelving) = &self.shelving {
+            if let Ok(done) = shelving.answer.try_recv() {
+                self.shelving = None;
+                shown.shelved = self.take_shelved(done);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
@@ -319,7 +431,7 @@ impl PrepareWindow {
             self.plan = Some((profile, self.this.clone(), Arc::new(plan)));
         }
 
-        let busy = self.applying.is_some();
+        let busy = self.applying.is_some() || self.shelving.is_some();
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("prepare_album"))
             .frame(
@@ -345,21 +457,30 @@ impl PrepareWindow {
                             .strong()
                             .color(palette::text_bright()),
                     );
-                    ui.add(
-                        egui::Label::new(RichText::new(&self.title).size(font::HEAD).color(palette::text_weak()))
-                            .truncate(),
-                    );
+                    // Done, the album is named under it as it is now.
+                    if self.outcome.is_none() {
+                        ui.add(
+                            egui::Label::new(RichText::new(&self.title).size(font::HEAD).color(palette::text_weak()))
+                                .truncate(),
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !busy {
                             close |= super::close_cross(ui);
                         }
                     });
                 });
-                if let Some(outcome) = &self.outcome {
-                    let plan = self.plan.as_ref().map(|(_, _, p)| p.clone());
+                if let Some(outcome) = self.outcome.clone() {
                     ui.add_space(4.0);
                     let height = left(ui);
-                    report(ui, outcome, plan.as_deref(), height);
+                    match self.report(ui, &outcome, height) {
+                        Some(Act::Play) => {
+                            shown.play = self.files();
+                            close = true;
+                        }
+                        Some(Act::Shelve) => shown.shelve = true,
+                        None => {}
+                    }
                 } else {
                     if size.y >= HINT {
                         let hint = tr!(
@@ -420,6 +541,20 @@ impl PrepareWindow {
                                 format!("{}… {done} of {total}", step.label()),
                                 format!("{}… {done} из {total}", step.label())
                             ));
+                        } else if let Some(shelving) = &self.shelving {
+                            use std::sync::atomic::Ordering::Relaxed;
+                            ui.spinner();
+                            let mb = |n: u64| n.div_ceil(1 << 20);
+                            let total = mb(shelving.progress.total.load(Relaxed));
+                            let done = mb(shelving.progress.done.load(Relaxed));
+                            ui.label(if total == 0 {
+                                tr!("Moving the folder…", "Перенос папки…").to_owned()
+                            } else {
+                                tr!(
+                                    format!("Copying… {done} of {total} MB"),
+                                    format!("Копирование… {done} из {total} МБ")
+                                )
+                            });
                         } else if self.outcome.is_none()
                             && let Some((_, _, plan)) = &self.plan
                         {
@@ -427,19 +562,16 @@ impl PrepareWindow {
                         }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(outcome) = &self.outcome {
-                            close |= ui
-                                .add(egui::Button::new(tr!("Close", "Закрыть")).min_size(vec2(90.0, 0.0)))
-                                .clicked();
-                            let folder = outcome
-                                .folder
-                                .as_ref()
-                                .map(|(_, new)| new.clone())
-                                .or_else(|| self.plan.as_ref().map(|(_, _, p)| p.folder.clone()));
-                            if let Some(folder) = folder
-                                && ui.button(tr!("Open the folder", "Открыть папку")).clicked()
-                            {
-                                crate::win::shell_open(&folder);
+                        if self.outcome.is_some() {
+                            // The report stays until the folder is chosen.
+                            let another = tr!("Prepare another album…", "Подготовить ещё альбом…");
+                            shown.another = super::main_button(ui, !busy, another, 110.0).clicked();
+                            let word = if busy { tr!("Cancel", "Отмена") } else { tr!("Close", "Закрыть") };
+                            if ui.add(egui::Button::new(word).min_size(vec2(90.0, 0.0))).clicked() {
+                                match &self.shelving {
+                                    Some(s) => s.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed),
+                                    None => close = true,
+                                }
                             }
                         } else {
                             let ready = !busy && self.plan.as_ref().is_some_and(|(_, _, p)| !p.is_empty());
@@ -482,6 +614,8 @@ impl PrepareWindow {
             self.made.clear();
             self.picking = false;
             self.find_cover = None;
+            self.shelf = None;
+            self.shelved = None;
             self.thumbs = Thumbs::default();
         }
         shown
@@ -591,6 +725,155 @@ impl PrepareWindow {
             paint_pic(ui.painter(), rect, &pic);
         }
         larger(resp, &pic);
+    }
+
+    /// What was done: the album as it is now (`report_head`), a card of
+    /// what each step did, the errors in a card of their own, the files by
+    /// their new names and the old, the journal. What was clicked.
+    fn report(&mut self, ui: &mut Ui, outcome: &Outcome, height: f32) -> Option<Act> {
+        let plan = self.plan.as_ref().map(|(_, _, p)| p.clone());
+        egui::ScrollArea::vertical()
+            .id_salt("prepare_report")
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let act = self.report_head(ui, outcome, plan.as_deref());
+                let shelved = match (&self.shelved, &self.shelf) {
+                    (Some(Ok(moved)), _) => Some((moved.to.display().to_string(), moved_words(moved))),
+                    (Some(Err(e)), Some(shelf)) => Some((
+                        shelf.folder.display().to_string(),
+                        tr!(format!("the album is not moved: {e}"), format!("альбом не переложен: {e}")),
+                    )),
+                    (_, Some(shelf)) => Some((shelf.folder.display().to_string(), shelf_words(shelf))),
+                    _ => None,
+                };
+                report_body(ui, outcome, plan.as_deref(), shelved);
+                act
+            })
+            .inner
+    }
+
+    /// The report's head: the cover, the mark, the album and what to do
+    /// with it. What was clicked.
+    fn report_head(&mut self, ui: &mut Ui, outcome: &Outcome, plan: Option<&Plan>) -> Option<Act> {
+        let mut act = None;
+        let busy = self.shelving.is_some();
+        egui::Frame::new()
+            .fill(palette::card_bg())
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(CARD as i8, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    self.cover_picture(ui);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.set_min_height(COVER);
+                        let errors = outcome.errors.len();
+                        let (icon, colour, said) = if errors > 0 {
+                            let said = tr!(
+                                format!("Done, with errors: {errors}; the rest is done"),
+                                format!("Готово, но с ошибками: {errors}; остальное сделано")
+                            );
+                            (Icon::Close, palette::error(), said)
+                        } else {
+                            let said = tr!("The album is prepared", "Альбом подготовлен");
+                            (Icon::Check, palette::accent(), said.to_owned())
+                        };
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                            let stroke = egui::Stroke::new(1.5, colour);
+                            ui.painter().circle_stroke(rect.center(), 8.5, stroke);
+                            icons::paint(ui.painter(), icon, rect.center(), 10.0, colour, palette::card_bg());
+                            ui.add(egui::Label::new(RichText::new(said).color(colour)).truncate());
+                        });
+                        let album = plan.map(|p| p.album.as_str()).filter(|a| !a.is_empty());
+                        let album = RichText::new(album.unwrap_or(&self.title)).size(20.0).strong();
+                        ui.add(egui::Label::new(album.color(palette::text_bright())).truncate());
+                        if let Some(plan) = plan {
+                            if !plan.album_artist.is_empty() {
+                                ui.add(egui::Label::new(&plan.album_artist).truncate());
+                            }
+                            let n = plan.files.len();
+                            let files = tr!(
+                                format!("{n} {}", files_word(n)),
+                                format!("{n} {}", crate::i18n::ru_plural(n as u64, "файл", "файла", "файлов"))
+                            );
+                            let facts: Vec<&str> = [&plan.year, &plan.genre.1, &files]
+                                .into_iter()
+                                .map(String::as_str)
+                                .filter(|f| !f.is_empty())
+                                .collect();
+                            let facts = RichText::new(facts.join(" · ")).color(palette::text_weak());
+                            ui.add(egui::Label::new(facts).truncate());
+                        }
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if busy {
+                                ui.disable();
+                            }
+                            if ui.button(tr!("Listen", "Слушать")).clicked() {
+                                act = Some(Act::Play);
+                            }
+                            if let Some(shelf) = &self.shelf
+                                && self.moved().is_none()
+                                && ui
+                                    .button(tr!("Move to the artist's folder", "Переложить в папку группы"))
+                                    .on_hover_text(shelf.folder.display().to_string())
+                                    .clicked()
+                            {
+                                act = Some(Act::Shelve);
+                            }
+                            let folder = match self.moved() {
+                                Some(moved) => Some(moved.to.as_path()),
+                                None => plan.map(|p| folder_now(outcome, p)),
+                            };
+                            if let Some(folder) = folder
+                                && ui
+                                    .button(tr!("Open the folder", "Открыть папку"))
+                                    .on_hover_text(folder.display().to_string())
+                                    .clicked()
+                            {
+                                crate::win::shell_open(folder);
+                            }
+                        });
+                    });
+                });
+            });
+        act
+    }
+
+    /// As if the album had been prepared, no file touched (the pictures of
+    /// `app/frames.rs` and the tests): `wrong`, with an error.
+    #[cfg(test)]
+    pub fn pretend(&mut self, wrong: bool) {
+        let settings = Settings { prepare_presets: prepare::first_presets(), ..Settings::default() };
+        let source = self.source.as_ref().expect("the files read");
+        let profile = settings.prepare_presets[0].profile.clone();
+        let plan = prepare::plan(source, &profile, &self.this, &mut |i, side| {
+            prepare::make_cover(&source.candidates[i].bytes, side)
+        });
+        let folder = plan.new_folder.clone().unwrap_or_else(|| plan.folder.clone());
+        let named = |f: &prepare::FilePlan| match &f.rename {
+            Some(name) => name.clone(),
+            None => f.path.file_name().unwrap_or_default().into(),
+        };
+        let mut outcome = Outcome {
+            written: plan.files.len(),
+            moved: plan.files.iter().map(|f| (f.path.clone(), folder.join(named(f)))).collect(),
+            folder: plan.new_folder.clone().map(|new| (plan.folder.clone(), new)),
+            cover_file: plan.cover_file.is_some(),
+            journal: Some(PathBuf::from("1798727505.json")),
+            ..Default::default()
+        };
+        if wrong {
+            outcome.written -= 1;
+            let error = "Access is denied. (os error 5)".to_owned();
+            outcome.errors.push((plan.files[0].path.clone(), error));
+        }
+        self.plan = Some((profile, self.this.clone(), Arc::new(plan)));
+        self.outcome = Some(Arc::new(outcome));
     }
 
     /// The album, its artist, year and genre: what most files will have,
@@ -1872,165 +2155,214 @@ fn extras_row(ui: &mut Ui, w: [f32; 4], plan: &Plan, kept: &mut Vec<PathBuf>) {
     });
 }
 
-/// What was done: a heading with a mark, a card of what each step did,
-/// the errors in a card of their own, the journal under them.
-fn report(ui: &mut Ui, outcome: &Outcome, plan: Option<&Plan>, height: f32) {
-    egui::ScrollArea::vertical()
-        .id_salt("prepare_report")
-        .max_height(height)
-        .min_scrolled_height(height)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            let failed = !outcome.errors.is_empty();
-            let files = plan.map_or(outcome.moved.len(), |p| p.files.len());
-            ui.add_space(8.0);
+/// What was clicked in the report.
+enum Act {
+    Play,
+    Shelve,
+}
+
+/// The album's folder after the preparation.
+fn folder_now<'a>(outcome: &'a Outcome, plan: &'a Plan) -> &'a Path {
+    outcome.folder.as_ref().map_or(&plan.folder, |(_, new)| new)
+}
+
+/// What the artist's folder is, before the album is put there.
+fn shelf_words(shelf: &Shelf) -> String {
+    if !shelf.there {
+        tr!("will be made", "будет создана").to_owned()
+    } else if shelf.albums == 0 {
+        tr!("is there already", "уже есть").to_owned()
+    } else {
+        tr!(format!("albums there: {}", shelf.albums), format!("альбомов в ней: {}", shelf.albums))
+    }
+}
+
+/// The album put there.
+fn moved_words(moved: &shelve::Moved) -> String {
+    if moved.left == 0 {
+        return tr!("the album is moved there", "альбом переложен туда").to_owned();
+    }
+    let (n, from) = (moved.left, moved.from.display());
+    tr!(
+        format!("the album is copied there; files not deleted in {from}: {n} (in use by another program?)"),
+        format!("альбом скопирован туда; в {from} не удалено файлов: {n} (не заняты ли они другой программой?)")
+    )
+}
+
+/// Where the album's files are now, in its order: after the preparation
+/// and the move to the artist's folder.
+fn files_now(outcome: &Outcome, plan: Option<&Plan>, shelved: Option<&shelve::Moved>) -> Vec<PathBuf> {
+    let there = |path: PathBuf| match shelved.and_then(|s| Some(s.to.join(path.strip_prefix(&s.from).ok()?))) {
+        Some(new) => new,
+        None => path,
+    };
+    let Some(plan) = plan else {
+        return outcome.moved.iter().map(|(_, new)| there(new.clone())).collect();
+    };
+    let moved: HashMap<&Path, &Path> = outcome.moved.iter().map(|(old, new)| (&**old, &**new)).collect();
+    plan.files
+        .iter()
+        .map(|f| there(moved.get(&*f.path).map_or_else(|| f.path.clone(), |new| new.to_path_buf())))
+        .collect()
+}
+
+/// The files by their names now, the old ones beside them.
+fn report_files(ui: &mut Ui, outcome: &Outcome, plan: &Plan) {
+    section(ui, tr!("Files", "Файлы"), |ui| {
+        ui.add_space(4.0);
+        for (f, now) in plan.files.iter().zip(files_now(outcome, Some(plan), None)) {
+            let (was, now) = (name_of(&f.path), name_of(&now));
             ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::hover());
-                let colour = if failed { palette::error() } else { palette::accent() };
-                ui.painter().circle_stroke(rect.center(), 16.0, egui::Stroke::new(2.0, colour));
-                let icon = if failed { Icon::Close } else { Icon::Check };
-                icons::paint(ui.painter(), icon, rect.center(), 18.0, colour, palette::panel_bg());
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    let title = if failed {
-                        tr!("Done, with errors", "Готово, но с ошибками")
-                    } else {
-                        tr!("The album is prepared", "Альбом подготовлен")
-                    };
-                    ui.label(RichText::new(title).size(17.0).strong().color(palette::text_bright()));
-                    let sub = if failed {
-                        tr!(
-                            format!("Errors: {}; the rest is done", outcome.errors.len()),
-                            format!("Ошибок: {}; остальное сделано", outcome.errors.len())
-                        )
-                    } else {
-                        tr!(format!("Files: {files}"), format!("Файлов: {files}"))
-                    };
-                    ui.label(RichText::new(sub).color(palette::text_weak()));
-                });
-            });
-
-            ui.add_space(12.0);
-            card(ui, |ui| {
-                let mut first = true;
-                let mut fact = |ui: &mut Ui, name: &str, value: String, note: Option<String>| {
-                    if !std::mem::take(&mut first) {
-                        divider(ui);
-                    }
-                    report_row(ui, name, &value, note.as_deref());
+                let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                let mut cell = |text: RichText| {
+                    ui.allocate_ui_with_layout(vec2(half, 18.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_width(half);
+                        ui.add(egui::Label::new(text).truncate());
+                    });
                 };
-                let of = |n: usize| {
-                    if n == files || files == 0 {
-                        String::new()
-                    } else {
-                        tr!(format!(" of {files}"), format!(" из {files}"))
-                    }
-                };
-                fact(
-                    ui,
-                    tr!("Tags", "Теги"),
-                    if outcome.written == 0 {
-                        tr!("not changed", "не менялись").to_owned()
-                    } else {
-                        // "в 3 файлах", but "в 3 из 16 файлов": the word goes
-                        // with the last number.
-                        let n = outcome.written;
-                        let of = of(n);
-                        let last = if of.is_empty() { n } else { files };
-                        let word = if of.is_empty() {
-                            crate::i18n::ru_plural(n as u64, "файле", "файлах", "файлах")
-                        } else {
-                            crate::i18n::ru_plural(files as u64, "файла", "файлов", "файлов")
-                        };
-                        tr!(
-                            format!("written to {n}{of} {}", files_word(last)),
-                            format!("записаны в {n}{of} {word}")
-                        )
-                    },
-                    None,
-                );
-                let renamed = outcome
-                    .moved
-                    .iter()
-                    .filter(|(a, b)| a.file_name() != b.file_name())
-                    .count();
-                fact(
-                    ui,
-                    tr!("Files' names", "Имена файлов"),
-                    if renamed == 0 {
-                        tr!("not changed", "не менялись").to_owned()
-                    } else {
-                        tr!(format!("renamed: {renamed}{}", of(renamed)), format!("переименовано: {renamed}{}", of(renamed)))
-                    },
-                    None,
-                );
-                if let Some((old, new)) = &outcome.folder {
-                    fact(
-                        ui,
-                        tr!("Folder", "Папка"),
-                        name_of(new),
-                        Some(tr!(format!("was {}", name_of(old)), format!("была {}", name_of(old)))),
-                    );
-                }
-                if outcome.cover_file {
-                    let value = match plan {
-                        Some(plan) => {
-                            let name = cover_file_name(plan);
-                            tr!(format!("{name} written"), format!("{name} записан"))
-                        }
-                        None => tr!("written", "записан").to_owned(),
-                    };
-                    fact(ui, tr!("The cover's file", "Файл обложки"), value, None);
-                }
-                if outcome.extras > 0 {
-                    fact(
-                        ui,
-                        tr!("Other files", "Прочие файлы"),
-                        match plan {
-                            Some(plan) => tr!(
-                                format!("moved {}: {}", extras_where(plan), outcome.extras),
-                                format!("{}: {}", extras_where(plan), outcome.extras)
-                            ),
-                            None => tr!(format!("moved: {}", outcome.extras), format!("перемещено: {}", outcome.extras)),
-                        },
-                        None,
-                    );
+                cell(RichText::new(&now).color(palette::text_bright()));
+                if was != now {
+                    let was = tr!(format!("was {was}"), format!("был {was}"));
+                    cell(RichText::new(was).size(font::NOTE).color(palette::text_weak()));
                 }
             });
+        }
+        ui.add_space(4.0);
+    });
+}
 
-            if failed {
-                section(ui, tr!("Errors", "Ошибки"), |ui| {
-                    for (i, (path, e)) in outcome.errors.iter().enumerate() {
-                        if i > 0 {
-                            divider(ui);
-                        }
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(name_of(path)).color(palette::text_bright()));
-                        ui.label(RichText::new(e).size(font::NOTE).color(palette::error()));
-                        ui.add_space(6.0);
-                    }
-                });
+/// The report under its head: a card of what each step did, the errors,
+/// the files, the journal; `shelf` the artist's folder and a word on it.
+fn report_body(ui: &mut Ui, outcome: &Outcome, plan: Option<&Plan>, shelf: Option<(String, String)>) {
+    let failed = !outcome.errors.is_empty();
+    let files = plan.map_or(outcome.moved.len(), |p| p.files.len());
+    ui.add_space(12.0);
+    card(ui, |ui| {
+        let mut first = true;
+        let mut fact = |ui: &mut Ui, name: &str, value: String, note: Option<String>| {
+            if !std::mem::take(&mut first) {
+                divider(ui);
             }
+            report_row(ui, name, &value, note.as_deref());
+        };
+        let of = |n: usize| {
+            if n == files || files == 0 {
+                String::new()
+            } else {
+                tr!(format!(" of {files}"), format!(" из {files}"))
+            }
+        };
+        fact(
+            ui,
+            tr!("Tags", "Теги"),
+            if outcome.written == 0 {
+                tr!("not changed", "не менялись").to_owned()
+            } else {
+                // "в 3 файлах", but "в 3 из 16 файлов": the word goes
+                // with the last number.
+                let n = outcome.written;
+                let of = of(n);
+                let last = if of.is_empty() { n } else { files };
+                let word = if of.is_empty() {
+                    crate::i18n::ru_plural(n as u64, "файле", "файлах", "файлах")
+                } else {
+                    crate::i18n::ru_plural(files as u64, "файла", "файлов", "файлов")
+                };
+                tr!(
+                    format!("written to {n}{of} {}", files_word(last)),
+                    format!("записаны в {n}{of} {word}")
+                )
+            },
+            None,
+        );
+        let renamed = outcome
+            .moved
+            .iter()
+            .filter(|(a, b)| a.file_name() != b.file_name())
+            .count();
+        fact(
+            ui,
+            tr!("Files' names", "Имена файлов"),
+            if renamed == 0 {
+                tr!("not changed", "не менялись").to_owned()
+            } else {
+                tr!(format!("renamed: {renamed}{}", of(renamed)), format!("переименовано: {renamed}{}", of(renamed)))
+            },
+            None,
+        );
+        if let Some((old, new)) = &outcome.folder {
+            fact(
+                ui,
+                tr!("Folder", "Папка"),
+                name_of(new),
+                Some(tr!(format!("was {}", name_of(old)), format!("была {}", name_of(old)))),
+            );
+        }
+        if outcome.cover_file {
+            let value = match plan {
+                Some(plan) => {
+                    let name = cover_file_name(plan);
+                    tr!(format!("{name} written"), format!("{name} записан"))
+                }
+                None => tr!("written", "записан").to_owned(),
+            };
+            fact(ui, tr!("The cover's file", "Файл обложки"), value, None);
+        }
+        if outcome.extras > 0 {
+            fact(
+                ui,
+                tr!("Other files", "Прочие файлы"),
+                match plan {
+                    Some(plan) => tr!(
+                        format!("moved {}: {}", extras_where(plan), outcome.extras),
+                        format!("{}: {}", extras_where(plan), outcome.extras)
+                    ),
+                    None => tr!(format!("moved: {}", outcome.extras), format!("перемещено: {}", outcome.extras)),
+                },
+                None,
+            );
+        }
+        if let Some((folder, word)) = shelf {
+            fact(ui, tr!("Artist's folder", "Папка группы"), folder, Some(word));
+        }
+    });
 
-            if let Some(journal) = &outcome.journal {
-                ui.add_space(12.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(
-                        RichText::new(tr!("What was done is kept in the journal", "Что сделано, записано в журнал"))
-                            .size(font::NOTE)
-                            .color(palette::text_weak()),
-                    );
-                    if ui
-                        .link(RichText::new(name_of(journal)).size(font::NOTE))
-                        .on_hover_text(journal.display().to_string())
-                        .clicked()
-                    {
-                        crate::win::show_in_folder(journal);
-                    }
-                });
+    if failed {
+        section(ui, tr!("Errors", "Ошибки"), |ui| {
+            for (i, (path, e)) in outcome.errors.iter().enumerate() {
+                if i > 0 {
+                    divider(ui);
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new(name_of(path)).color(palette::text_bright()));
+                ui.label(RichText::new(e).size(font::NOTE).color(palette::error()));
+                ui.add_space(6.0);
             }
         });
+    }
+
+    if let Some(plan) = plan {
+        report_files(ui, outcome, plan);
+    }
+
+    if let Some(journal) = &outcome.journal {
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(
+                RichText::new(tr!("What was done is kept in the journal", "Что сделано, записано в журнал"))
+                    .size(font::NOTE)
+                    .color(palette::text_weak()),
+            );
+            if ui
+                .link(RichText::new(name_of(journal)).size(font::NOTE))
+                .on_hover_text(journal.display().to_string())
+                .clicked()
+            {
+                crate::win::show_in_folder(journal);
+            }
+        });
+    }
 }
 
 /// A row of the report's card: the step's name in a column of its own,
@@ -4053,6 +4385,39 @@ mod tests {
                 assert_eq!(plan.warnings.iter().filter(|w| w.contains(said)).count(), 1);
             }
         }
+    }
+
+    /// The report at any size, with errors and without; the files played
+    /// are where they are now.
+    #[test]
+    fn the_report_is_laid_out() {
+        let mut settings = Settings::default();
+        for (w, h) in [(1.0, 1.0), (420.0, 300.0), (900.0, 560.0), (4000.0, 90.0), (1280.0, 800.0)] {
+            for wrong in [false, true] {
+                let ctx = egui::Context::default();
+                let mut window = window(&ctx);
+                window.pretend(wrong);
+                window.shelf = Some(Shelf { folder: r"D:\Music\Somebody".into(), there: true, albums: 3 });
+                if wrong {
+                    window.shelved = Some(Err("why".into()));
+                }
+                for _ in 0..3 {
+                    frame(&ctx, &mut window, &mut settings, vec2(w, h));
+                }
+                assert!(window.open && window.outcome.is_some());
+            }
+        }
+        let plan = plan();
+        let outcome = Outcome {
+            moved: vec![("2.mp3".into(), "new/02.mp3".into())],
+            ..Default::default()
+        };
+        let now = files_now(&outcome, Some(&plan), None);
+        assert_eq!(now.len(), 5);
+        assert_eq!((&now[0], &now[1]), (&PathBuf::from("1.mp3"), &PathBuf::from("new/02.mp3")));
+        let moved = shelve::Moved { from: "new".into(), to: "there/new".into(), left: 0 };
+        let now = files_now(&outcome, Some(&plan), Some(&moved));
+        assert_eq!((&now[0], &now[1]), (&PathBuf::from("1.mp3"), &PathBuf::from("there/new/02.mp3")));
     }
 
     /// The editor's every tab at any size; its undo puts the presets back.

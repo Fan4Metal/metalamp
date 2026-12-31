@@ -602,20 +602,7 @@ impl App {
                 let priority = self.settings.cover_priority;
                 self.cover_search.open_queue(ctx, &self.library, priority);
             }
-            LibraryAction::PrepareFolder => {
-                let from = self.settings.prepare_from.clone();
-                let make = move || {
-                    let dialog = rfd::FileDialog::new()
-                        .set_title(tr!("The album's folder", "Папка альбома"));
-                    // Looked for here, on the dialog's thread: a network
-                    // folder may answer slowly.
-                    match from.as_deref().and_then(dialog::nearest_folder) {
-                        Some(folder) => dialog.set_directory(folder),
-                        None => dialog,
-                    }
-                };
-                self.ask(ctx, Ask::PrepareFolder, make, dialog::pick_folder);
-            }
+            LibraryAction::PrepareFolder => self.ask_prepare_folder(ctx),
             LibraryAction::Favorite(album, starred) => {
                 if let Some(a) = self.library.albums.get(album as usize) {
                     let now = std::time::SystemTime::now()
@@ -1655,6 +1642,22 @@ impl App {
         }
     }
 
+    /// Asks for the folder of an album to prepare, from where the last one
+    /// was chosen.
+    fn ask_prepare_folder(&mut self, ctx: &egui::Context) {
+        let from = self.settings.prepare_from.clone();
+        let make = move || {
+            let dialog = rfd::FileDialog::new().set_title(tr!("The album's folder", "Папка альбома"));
+            // Looked for here, on the dialog's thread: a network folder may
+            // answer slowly.
+            match from.as_deref().and_then(dialog::nearest_folder) {
+                Some(folder) => dialog.set_directory(folder),
+                None => dialog,
+            }
+        };
+        self.ask(ctx, Ask::PrepareFolder, make, dialog::pick_folder);
+    }
+
     /// Opens the preparation of the album in `folder` (its audio files),
     /// unless it holds an album ripped as one file with a CUE sheet: as the
     /// album's menu, its tracks are no files to tag and rename, and the
@@ -1673,6 +1676,13 @@ impl App {
             return;
         }
         let files = audio_in_folder(folder);
+        if files.is_empty() {
+            win::error_box(
+                crate::APP_NAME,
+                tr!("There are no audio files in the folder.", "В папке нет аудиофайлов."),
+            );
+            return;
+        }
         let title = folder
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1750,20 +1760,55 @@ impl App {
         if shown.changed {
             self.settings.save_in_background();
         }
-        if let Some(outcome) = shown.done {
-            if !outcome.moved.is_empty() {
-                self.stats.moved(&outcome.moved, false);
-                self.player.moved(&outcome.moved, false);
-                self.favorites.moved(&outcome.moved);
-            }
-            if let Some((old, _)) = &outcome.folder {
-                self.library_view.covers.look_again_in(&self.library, old);
-            }
-            self.rescan();
-            self.outside.read_again(ctx);
-            self.playlist_view.loose.forget();
-            self.lyrics.again();
+        if shown.another {
+            self.ask_prepare_folder(ctx);
         }
+        if !shown.play.is_empty() {
+            self.player.play_paths(shown.play, 0);
+        }
+        if shown.shelve {
+            // As before the files' own renaming.
+            let low = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
+            let files: Vec<String> = self.prepare.files().iter().map(|p| low(p)).collect();
+            if self.player.playing_path().is_some_and(|p| files.contains(&low(p))) {
+                self.player.stop();
+            }
+            self.prepare.shelve(ctx, self.player.releaser());
+        }
+        if let Some(outcome) = shown.done {
+            self.files_moved(ctx, &outcome.moved, outcome.folder.as_ref().map(|(old, _)| old.as_path()));
+            self.offer_shelf();
+        }
+        if !shown.shelved.is_empty() {
+            let old = shown.shelved[0].0.parent().map(std::path::Path::to_path_buf);
+            self.files_moved(ctx, &shown.shelved, old.as_deref());
+        }
+    }
+
+    /// Files prepared or moved: the plays, ratings, loudness, playlist and
+    /// stars go to their new paths, `old` the folder they were in; the
+    /// folders and the files outside the library are read again.
+    fn files_moved(&mut self, ctx: &egui::Context, moved: &[(PathBuf, PathBuf)], old: Option<&std::path::Path>) {
+        if !moved.is_empty() {
+            self.stats.moved(moved, false);
+            self.player.moved(moved, false);
+            self.favorites.moved(moved);
+        }
+        if let Some(old) = old {
+            self.library_view.covers.look_again_in(&self.library, old);
+        }
+        self.rescan();
+        self.outside.read_again(ctx);
+        self.playlist_view.loose.forget();
+        self.lyrics.again();
+    }
+
+    /// The artist's folder for the album just prepared, offered in the
+    /// preparation's window.
+    fn offer_shelf(&mut self) {
+        self.prepare.shelf = self.prepare.album_now().and_then(|(artist, name, album)| {
+            crate::library::shelve::shelf(&self.library, &self.settings.library_folders, &artist, &name, &album)
+        });
     }
 
     /// The genres' window: the files it wrote are read again.

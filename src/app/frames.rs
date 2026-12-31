@@ -347,6 +347,22 @@ fn shots() -> Vec<Shot> {
         let folder = PathBuf::from(folder);
         let found = folder.clone();
         all.push(shot("prepare_album").open(move |a, c| a.prepare_folder(&folder, c)));
+        for (name, wrong) in [("prepare_done", false), ("prepare_done_errors", true)] {
+            let done = found.clone();
+            all.push(shot(name).open(move |a, c| {
+                a.prepare_folder(&done, c);
+                a.prepare.wait();
+                a.prepare.pretend(wrong);
+                a.offer_shelf();
+            }));
+        }
+        let small = found.clone();
+        all.push(shot("prepare_done_small").sized(900.0, 560.0).open(move |a, c| {
+            a.prepare_folder(&small, c);
+            a.prepare.wait();
+            a.prepare.pretend(false);
+            a.offer_shelf();
+        }));
         // With a cover as found on the internet: a square of one colour.
         all.push(shot("prepare_found").open(move |a, c| {
             a.prepare_folder(&found, c);

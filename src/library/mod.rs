@@ -31,6 +31,7 @@ pub mod ogg_flac;
 pub mod outside;
 pub mod prepare;
 pub mod scan;
+pub mod shelve;
 pub mod stats;
 pub mod summary;
 pub mod tags;

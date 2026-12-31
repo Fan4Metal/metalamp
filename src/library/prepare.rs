@@ -1142,7 +1142,7 @@ fn holds_audio(dir: &Path) -> bool {
 }
 
 /// A path as Windows compares it.
-fn folded(path: &Path) -> String {
+pub(super) fn folded(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
@@ -2854,7 +2854,7 @@ pub fn apply(
 /// refused: an antivirus looks at a file just written and holds it a
 /// moment, and a rename back to a file's name that failed so left it
 /// under its temporary name, unsaid.
-fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(super) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
         match std::fs::rename(from, to) {
@@ -2905,11 +2905,27 @@ fn taken_name() -> String {
     .to_owned()
 }
 
-fn in_use(e: std::io::Error) -> String {
+pub(super) fn in_use(e: std::io::Error) -> String {
     if e.raw_os_error() == Some(32) {
         tr!("in use by another program", "занят другой программой").to_owned()
     } else {
         e.to_string()
+    }
+}
+
+/// The album put elsewhere after its preparation (`shelve`), written into
+/// its journal: the names there are those before it.
+pub fn note_moved(journal: &Path, from: &Path, to: &Path) {
+    let noted = std::fs::read(journal)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string()))
+        .and_then(|mut content| {
+            content["then_moved"] = serde_json::json!({ "from": from, "to": to });
+            let text = serde_json::to_vec_pretty(&content).map_err(|e| e.to_string())?;
+            std::fs::write(journal, text).map_err(|e| e.to_string())
+        });
+    if let Err(e) = noted {
+        log::warn!("{}: {e}", journal.display());
     }
 }
 

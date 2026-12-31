@@ -308,7 +308,9 @@ pub fn walk(folders: &[PathBuf], cancel: &AtomicBool) -> Walked {
         unreadable: Vec::new(),
     };
     for folder in folders {
-        for entry in walkdir::WalkDir::new(folder).follow_links(false) {
+        // An album being copied into the library (`shelve`) is not there yet.
+        let whole = |e: &walkdir::DirEntry| !e.file_name().to_string_lossy().ends_with(super::shelve::COPYING);
+        for entry in walkdir::WalkDir::new(folder).follow_links(false).into_iter().filter_entry(whole) {
             if cancel.load(Relaxed) {
                 return walked;
             }
