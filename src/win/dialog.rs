@@ -7,7 +7,7 @@
 //! the answer is taken in `App::logic` ([`Dialogs::take`]).
 
 use std::num::NonZeroIsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use raw_window_handle::{
@@ -135,6 +135,12 @@ pub fn pick_folder(dialog: rfd::FileDialog) -> Vec<PathBuf> {
     dialog.pick_folder().into_iter().collect()
 }
 
+/// `folder`, or the nearest one above it that is still there: where a
+/// dialog starts when the remembered folder was moved or deleted.
+pub fn nearest_folder(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|f| f.is_dir())
+}
+
 /// The program's window as a dialog's owner, from another thread.
 struct Owner(NonZeroIsize);
 
@@ -149,5 +155,22 @@ impl HasWindowHandle for Owner {
 impl HasDisplayHandle for Owner {
     fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
         Ok(DisplayHandle::windows())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_is_gone_gives_the_nearest_above_it() {
+        let dir = std::env::temp_dir();
+        assert_eq!(nearest_folder(&dir), Some(dir.as_path()));
+        let gone = dir.join("metalamp-no-such-folder").join("album");
+        assert_eq!(
+            nearest_folder(&gone).map(|f| f.components().collect::<PathBuf>()),
+            Some(dir.components().collect())
+        );
+        assert_eq!(nearest_folder(Path::new("")), None);
     }
 }

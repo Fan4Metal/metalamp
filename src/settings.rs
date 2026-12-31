@@ -213,6 +213,9 @@ pub struct Settings {
     #[serde(deserialize_with = "crate::library::prepare::presets_one_by_one")]
     pub prepare_presets: Vec<crate::library::prepare::Preset>,
     pub prepare_preset: String,
+    /// Where the last album prepared from a folder lay (the folder that
+    /// holds the album's): the next choice starts there.
+    pub prepare_from: Option<PathBuf>,
     /// The ID3v2 version an MP3's (or a WAV's) tag is written in.
     pub id3v2_version: Id3Version,
     /// What becomes of an MP3's ID3v1 tag when its tags are written.
@@ -1146,6 +1149,7 @@ impl Default for Settings {
             cover_small_side: 500,
             prepare_presets: Vec::new(),
             prepare_preset: String::new(),
+            prepare_from: None,
             id3v2_version: Id3Version::default(),
             id3v1: Id3v1Tag::default(),
             id3v1_encoding: Id3v1Encoding::default(),
@@ -1798,6 +1802,7 @@ mod tests {
                 maximized: true,
             }),
             library_folders: vec![PathBuf::from(r"D:\Music")],
+            prepare_from: Some(PathBuf::from(r"D:\New")),
             cover_priority: CoverPriority::Folder,
             ..Settings::default()
         };

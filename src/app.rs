@@ -603,9 +603,16 @@ impl App {
                 self.cover_search.open_queue(ctx, &self.library, priority);
             }
             LibraryAction::PrepareFolder => {
-                let make = || {
-                    rfd::FileDialog::new()
-                        .set_title(tr!("The album's folder", "Папка альбома"))
+                let from = self.settings.prepare_from.clone();
+                let make = move || {
+                    let dialog = rfd::FileDialog::new()
+                        .set_title(tr!("The album's folder", "Папка альбома"));
+                    // Looked for here, on the dialog's thread: a network
+                    // folder may answer slowly.
+                    match from.as_deref().and_then(dialog::nearest_folder) {
+                        Some(folder) => dialog.set_directory(folder),
+                        None => dialog,
+                    }
                 };
                 self.ask(ctx, Ask::PrepareFolder, make, dialog::pick_folder);
             }
@@ -1633,6 +1640,14 @@ impl App {
             Ask::Lyrics => self.file_info.lyrics_from(path),
             Ask::Spectrum => self.file_info.spectrum_to(path),
             Ask::PrepareFolder => {
+                // The folder around the album's, not the album's own: the
+                // next album lies beside it, and the preparation may
+                // rename this one.
+                let from = path.parent().unwrap_or(&path).to_path_buf();
+                if self.settings.prepare_from.as_ref() != Some(&from) {
+                    self.settings.prepare_from = Some(from);
+                    self.place_changed = Some(Instant::now());
+                }
                 if let Some(ctx) = self.wake.get().cloned() {
                     self.prepare_folder(&path, &ctx);
                 }
