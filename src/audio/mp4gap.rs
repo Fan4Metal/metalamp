@@ -8,8 +8,8 @@
 //! Measured on ffmpeg's and QuickTime's files: Media Foundation's samples
 //! are ffmpeg's of the same file, the first frame's the first, so the music
 //! starts at the priming told and nothing is added for the decoder. Its
-//! samples' times do heed the edit list: the first is before 0 by the
-//! priming (`Decoder::origin`).
+//! samples' times do heed the edit list, each Windows in its own way
+//! (`decoder::origin_of`).
 //!
 //! But for HE-AAC: a file that counts the core's samples, half of those
 //! given, tells the core's priming alone, and the SBR decoder is late by

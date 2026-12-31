@@ -42,8 +42,15 @@ pub struct Decoder {
     /// An AAC of the reader's: a seek starts `AAC_PREROLL` earlier.
     aac: bool,
     /// The reader's time of the first sample it gives: an AAC's with an
-    /// edit list is before 0 (`mp4gap`); 0 for the others.
+    /// edit list is before 0 or after it, by the Windows (`origin_of`); 0
+    /// for the others.
     origin: i64,
+    /// The reader says 0 for the times before it (Windows 11's of an AAC
+    /// with an edit list): its first blocks' are not to be gone by.
+    clamped: bool,
+    /// The samples (per channel) read since a seek to the start of such a
+    /// file, by which its blocks' times are worked out; else none.
+    counted: Option<u64>,
     /// The next block, as `next` gives it, read ahead by `prime`.
     pending: Option<Vec<f32>>,
     /// The last samples given (`TAIL` frames), by which `reacquire` finds
@@ -111,6 +118,9 @@ const LOOK_FOR: usize = 12;
 /// on the same samples as decoded through, but for the noise an encoder has
 /// the decoder make (PNS), which is new each time (ffmpeg's: 1e-6).
 const AAC_PREROLL: i64 = SECOND / 4;
+/// The most blocks read at the opening of an AAC for a time that is not 0:
+/// the priming is three frames at most, but for odd files.
+const MOST_AT_ZERO: usize = 18;
 
 const STREAM: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
@@ -202,6 +212,8 @@ impl Decoder {
                 at: 0,
                 aac: false,
                 origin: 0,
+                clamped: false,
+                counted: None,
                 pending: None,
                 tail: VecDeque::new(),
                 carry: None,
@@ -233,7 +245,7 @@ impl Decoder {
         // at twice the rate the file says, which the reader tells with the
         // first sample: read, so the output is opened for what comes. Not
         // an MP3, whose samples are counted from the start for the trim.
-        let (mut first, mut origin) = (None, 0);
+        let (mut first, mut origin, mut clamped) = (None, 0, false);
         let aac = is_aac(&reader);
         if !is_mp3 {
             let (block, changed) = first_block(&reader)?;
@@ -241,9 +253,20 @@ impl Decoder {
                 (rate, channels) = format_of(&reader)?;
                 log::debug!("{}: decoded as {rate} Hz, {channels} ch", path.display());
             }
-            if let Some((floats, time)) = block {
+            if let Some((mut floats, time)) = block {
+                if aac {
+                    // On to the first time that is sure to be told as it is.
+                    let wide = usize::from(channels.max(1));
+                    let mut told = vec![(time, 0)];
+                    while told.last().is_some_and(|t| t.0 == 0) && told.len() < MOST_AT_ZERO {
+                        let Some((more, time)) = read(&reader)? else { break };
+                        told.push((time, (floats.len() / wide) as u64));
+                        floats.extend(more);
+                    }
+                    origin = origin_of(&told, rate);
+                    clamped = origin < 0 && time == 0;
+                }
                 first = Some(floats);
-                origin = if aac { time } else { 0 };
             }
         }
         let trim = if is_mp3 {
@@ -273,6 +296,8 @@ impl Decoder {
             at: 0,
             aac,
             origin,
+            clamped,
+            counted: None,
             pending: None,
             tail: VecDeque::new(),
             carry: first,
@@ -294,6 +319,8 @@ impl Decoder {
             at: 0,
             aac: false,
             origin: 0,
+            clamped: false,
+            counted: None,
             pending: None,
             tail: VecDeque::new(),
             carry: None,
@@ -355,7 +382,12 @@ impl Decoder {
         let Some(reader) = &self.reader else {
             return Err(E_FAIL.into());
         };
-        Ok(read(reader)?.map(|(floats, time)| (floats, Some(time))))
+        let Some((floats, mut time)) = read(reader)? else { return Ok(None) };
+        if let Some(n) = &mut self.counted {
+            time = self.origin + time_of(*n, self.rate);
+            *n += (floats.len() / usize::from(self.channels.max(1))) as u64;
+        }
+        Ok(Some((floats, Some(time))))
     }
 
     /// The file read on from about the music's time `time` (100 ns): a
@@ -373,7 +405,12 @@ impl Decoder {
             return Err(E_FAIL.into());
         };
         let preroll = if self.aac { AAC_PREROLL } else { 0 };
-        let position = PROPVARIANT::from((self.reader_time(time.max(0)) - preroll).max(self.origin.min(0)));
+        let mut position = (self.reader_time(time.max(0)) - preroll).max(self.origin.min(0));
+        self.counted = None;
+        if self.clamped && position < AAC_PREROLL {
+            (position, self.counted) = (0, Some(0));
+        }
+        let position = PROPVARIANT::from(position);
         unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &position)? };
         Ok(())
     }
@@ -563,6 +600,25 @@ impl Decoder {
     }
 }
 
+/// The time (100 ns) `n` samples take at `rate`, to the nearest.
+fn time_of(n: u64, rate: u32) -> i64 {
+    let rate = i128::from(rate.max(1));
+    ((i128::from(n) * i128::from(SECOND) + rate / 2) / rate) as i64
+}
+
+/// The time of the first sample of an AAC, by the times `told` of its first
+/// blocks, each with the samples before it (`Decoder::origin`). With an edit
+/// list Windows 10 says the first is a frame after 0 or the priming before
+/// it; Windows 11 (measured on Server 2025, 10.0.26100) counts from the
+/// music and says 0 for each block before it: the first time that is not 0
+/// is gone by, all being 0 taken as told.
+fn origin_of(told: &[(i64, u64)], rate: u32) -> i64 {
+    let Some((time, before)) = told.iter().find(|t| t.0 != 0) else { return 0 };
+    let origin = time - time_of(*before, rate);
+    // Times are cut to whole 100 ns.
+    if origin.abs() <= 2 { 0 } else { origin }
+}
+
 /// Two runs of samples the same (a decoder gives the same floats for the
 /// same frames).
 fn same(a: &[f32], b: &[f32]) -> bool {
@@ -680,3 +736,20 @@ fn read_with(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The times two Windows gave of `chirp.m4a` (1024 of priming), and of
+    /// an AAC that tells none.
+    #[test]
+    fn the_first_samples_time_of_an_aac() {
+        // Windows 10: a frame late.
+        assert_eq!(origin_of(&[(232_199, 0)], 44_100), 232_199);
+        // Windows 11: 0 until the music.
+        assert_eq!(origin_of(&[(0, 0), (0, 1024), (232_199, 2048)], 44_100), -232_200);
+        assert_eq!(origin_of(&[(0, 0), (232_199, 1024)], 44_100), 0);
+        assert_eq!(origin_of(&[(-478_911, 0)], 44_100), -478_911);
+        assert_eq!(origin_of(&[(0, 0), (0, 1024)], 44_100), 0);
+    }
+}

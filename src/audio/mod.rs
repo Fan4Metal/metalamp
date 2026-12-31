@@ -3056,10 +3056,26 @@ mod tests {
     /// makes anew each time; 1024 samples of priming told by its edit list)
     /// its 66150 frames, each in its place (looked at where the chirp is
     /// high: at 200 Hz a few samples either way are as like); a seek gives the same samples,
-    /// at the start too, whose frame needs the priming's before it.
+    /// at the start too, whose frame needs the priming's before it. The same
+    /// with a priming of 2112 told, as Apple's: Windows 11 gives the blocks
+    /// before the music the time 0.
     #[test]
     fn aac_decodes_to_its_music_and_seeks_exactly() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/audio/chirp.m4a");
+        aac_seeks_exactly(&path, 0);
+        let mut file = std::fs::read(&path).unwrap();
+        // Its version and flags, the count, the edit's length, its start.
+        let edit = file.windows(4).position(|w| w == b"elst").unwrap() + 4;
+        assert_eq!(file[edit + 12..edit + 16], 1024u32.to_be_bytes());
+        file[edit + 12..edit + 16].copy_from_slice(&2112u32.to_be_bytes());
+        let path = std::env::temp_dir().join(format!("metalamp_2112_{}.m4a", std::process::id()));
+        std::fs::write(&path, file).unwrap();
+        aac_seeks_exactly(&path, 2112 - 1024);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `chirp.m4a` at `path` without the first `less` frames of its music.
+    fn aac_seeks_exactly(path: &std::path::Path, less: usize) {
         let _com = mf::com_init_mta();
         let _mf = mf::Mf::start().unwrap();
         let read = |d: &mut Decoder| {
@@ -3069,12 +3085,14 @@ mod tests {
             }
             out
         };
-        let mut d = Decoder::open(&path).unwrap();
-        assert_eq!((d.rate, d.channels, d.duration), (44_100, 2, SECOND * 3 / 2));
+        let mut d = Decoder::open(path).unwrap();
+        let frames = 66_150 - less;
+        assert_eq!((d.rate, d.channels), (44_100, 2));
+        assert_eq!(d.duration, frames as i64 * SECOND / 44_100);
         let whole = read(&mut d);
-        assert_eq!(whole.len(), 66_150 * 2);
+        assert_eq!(whole.len(), frames * 2);
         let chirp = |i: i64| {
-            let t = i as f64 / 44_100.0;
+            let t = (i + less as i64) as f64 / 44_100.0;
             (std::f64::consts::TAU * (200.0 + 400.0 * t) * t).sin()
         };
         let likeness = |shift: i64| -> f64 {
@@ -3083,7 +3101,7 @@ mod tests {
         };
         let best = (-16..=16).max_by(|&a, &b| likeness(a).total_cmp(&likeness(b)));
         assert_eq!(best, Some(0));
-        for frame in [0usize, 1, 1000, 30_000, 44_100, 66_000] {
+        for frame in [0usize, 1, 1000, 9000, 12_000, 30_000, 44_100, 65_000] {
             d.seek((frame as i64 * SECOND + 22_050) / 44_100).unwrap();
             let given = read(&mut d);
             assert_eq!(given.len(), whole.len() - frame * 2, "from {frame}");
@@ -3091,11 +3109,11 @@ mod tests {
             assert_eq!(wrong, None, "from {frame}");
         }
         // Released and opened again, it goes on where it was.
-        let mut d = Decoder::open(&path).unwrap();
+        let mut d = Decoder::open(path).unwrap();
         let mut given = d.next().unwrap().unwrap();
         given.extend(d.next().unwrap().unwrap());
         d.release();
-        d.reacquire(&path, given.len() as u64 / 2).unwrap();
+        d.reacquire(path, given.len() as u64 / 2).unwrap();
         given.extend(read(&mut d));
         assert_eq!(given.len(), whole.len());
         assert!(given.iter().zip(&whole).all(|(a, b)| (a - b).abs() <= 1e-6));
