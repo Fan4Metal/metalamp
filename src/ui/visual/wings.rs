@@ -7,8 +7,8 @@
 //! its channel. The wings beat with the tempo, the stroke down on a beat
 //! and the tips after the shoulders; they open as the music is loud and
 //! fold as it goes quiet. A beat flares the heart, runs out along the
-//! feathers as a light and shakes sparks off them; a strong one also sends
-//! out an aura, a sphere of light growing from the heart through the wings.
+//! feathers as a light and shakes sparks off them; one that stands out as
+//! loud also sends out an aura, a sphere of light growing from the heart through the wings.
 //! All of it goes by the sound heard: paused, it stands; stopped, the wings
 //! fold and go out.
 
@@ -71,12 +71,18 @@ const RUN_SPEED: f32 = 1.5;
 const RUN_WIDTH: f32 = 0.09;
 const RUN: f32 = 0.09;
 const RUN_END: f32 = 1.3;
-/// A beat of `AURA_FROM` or more sends out an aura, `AURA_GAP` seconds
-/// after the last one at the soonest (dense metal has several such beats a
-/// second); it grows for `AURA_S` to `AURA_REACH` (a share of the width,
-/// and of the height, whichever is less).
-const AURA_FROM: f32 = 0.85;
-const AURA_GAP: f32 = 0.9;
+/// A beat this many deviations louder than the music of the last
+/// `USUAL_S` seconds sends out an aura, or a sound with no beat twice as
+/// many, `AURA_GAP` seconds after the last one at the soonest. The strength
+/// of the beats does not tell: a third to a half of them are strong, and
+/// the auras came 26 times a minute, in fast metal 50. Evenly loud music
+/// has at least `USUAL_LEAST` of a deviation.
+const AURA_OVER: f32 = 1.3;
+const AURA_GAP: f32 = 4.0;
+const USUAL_S: f32 = 6.0;
+const USUAL_LEAST: f32 = 0.04;
+/// It grows for `AURA_S` to `AURA_REACH` (a share of the width, and of the
+/// height, whichever is less).
 const AURA_S: f32 = 1.5;
 const AURA_REACH: (f32, f32) = (0.44, 2.7);
 /// The most a wing gains or loses by its channel.
@@ -122,6 +128,10 @@ pub struct Wings {
     runs: Vec<(f32, f32)>,
     /// The auras growing: their age in seconds and strength.
     auras: Vec<(f32, f32)>,
+    /// The loudness of the last seconds, its mean and variance, and how
+    /// long ago the last aura was.
+    usual: Option<(f32, f32)>,
+    since_aura: f32,
     sparks: Vec<Spark>,
     rng: Rng,
 }
@@ -143,6 +153,8 @@ impl Wings {
             open: 0.0,
             runs: Vec::new(),
             auras: Vec::new(),
+            usual: None,
+            since_aura: AURA_GAP,
             sparks: Vec::new(),
             rng: Rng::default(),
         }
@@ -208,18 +220,40 @@ impl Wings {
             self.columns.push_front(Column { levels: levels.clone(), lean });
         }
         self.columns.truncate(cap);
+        if heard.is_some() && self.stands_out(loud, &levels, seconds) {
+            // In a quiet piece it is fainter.
+            self.auras.push((0.0, lerp(0.35, 1.0, smoothstep(loud * 2.0))));
+        }
         if heard.is_some()
             && let Some(strength) = self.beat.struck()
         {
             let strength = strength.clamp(0.0, 1.0);
             self.runs.push((0.0, strength));
-            // The strength is told against the music about it: in a quiet
-            // piece the aura is fainter.
-            if strength >= AURA_FROM && self.auras.last().is_none_or(|a| a.0 >= AURA_GAP) {
-                self.auras.push((0.0, strength * lerp(0.35, 1.0, smoothstep(loud * 2.0))));
-            }
             self.shake(strength, size);
         }
+    }
+
+    /// The sound heard now is an aura's: loud beside the music of the last
+    /// seconds, which it then joins. The bass counts twice, as it is felt.
+    fn stands_out(&mut self, loud: f32, levels: &[f32], seconds: f32) -> bool {
+        let low = &levels[..(levels.len() / 6).max(1)];
+        let now = loud + 0.4 * low.iter().sum::<f32>() / low.len() as f32;
+        // Broken samples would stay in the mean for good.
+        if !now.is_finite() {
+            return false;
+        }
+        self.since_aura += seconds;
+        let (mean, spread) = self.usual.unwrap_or((now, USUAL_LEAST * USUAL_LEAST));
+        let part = 1.0 - (-seconds / USUAL_S).exp();
+        let off = now - mean;
+        self.usual = Some((mean + off * part, spread + (off * off - spread) * part));
+        let over = AURA_OVER * spread.max(0.0).sqrt().max(USUAL_LEAST);
+        let needed = if self.beat.struck().is_some() { over } else { 2.0 * over };
+        let out = loud > 0.15 && off > needed && self.since_aura >= AURA_GAP;
+        if out {
+            self.since_aura = 0.0;
+        }
+        out
     }
 
     /// The wings' beat moves on by `seconds`: with the tempo, a stroke
@@ -630,23 +664,32 @@ mod tests {
     }
 
     #[test]
-    fn a_strong_beat_sends_out_an_aura_that_grows_and_goes() {
+    fn a_beat_that_stands_out_sends_an_aura_that_grows_and_goes() {
         let mut w = Wings::new();
-        play(&mut w, 0.6, 1.0);
-        w.beat.pulse.struck = Some(AURA_FROM - 0.05);
-        play(&mut w, 0.6, 0.5);
-        assert!(w.auras.is_empty());
-        // Strong beats without end: one at a time in `AURA_GAP`.
+        play(&mut w, 0.5, 3.0);
+        // Strong beats no louder than the music: none.
         w.beat.pulse.struck = Some(1.0);
-        play(&mut w, 0.6, AURA_GAP - 0.1);
+        play(&mut w, 0.5, 3.0);
+        assert!(w.auras.is_empty());
+        // A louder one: once.
+        play(&mut w, 0.65, 0.1);
         assert_eq!(w.auras.len(), 1);
-        w.beat.pulse.struck = None;
         let (radius, light) = w.spheres(SIZE).next().unwrap();
-        play(&mut w, 0.6, 0.2);
+        w.beat.pulse.struck = None;
+        play(&mut w, 0.5, 0.3);
         let (later, fainter) = w.spheres(SIZE).next().unwrap();
         assert!(later > radius && fainter < light && later < SIZE.x / 2.0);
-        play(&mut w, 0.6, AURA_S);
+        play(&mut w, 0.5, AURA_S);
         assert!(w.auras.is_empty());
+        // Another soon after: not yet; later, yes, and with no beat too
+        // when it is much louder.
+        w.beat.pulse.struck = Some(1.0);
+        play(&mut w, 0.65, 0.1);
+        assert!(w.auras.is_empty());
+        w.beat.pulse.struck = None;
+        play(&mut w, 0.5, AURA_GAP);
+        play(&mut w, 0.9, 0.1);
+        assert_eq!(w.auras.len(), 1);
     }
 
     #[test]
