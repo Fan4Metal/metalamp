@@ -540,6 +540,16 @@ fn scheme(visual: Visual) -> Scheme {
             peak: &[0xffe0e4, 0xffdcf0, 0xeee4ff],
             by_level: false,
         },
+        // Wings at dusk: azure along the leading edge, indigo, violet, rose
+        // at the short feathers inside.
+        Visual::Wings => Scheme {
+            rows: &[
+                (0.0, &[0x0c2e66, 0x1a2070, 0x34145e, 0x4c0e3e]),
+                (1.0, &[0x46b8ff, 0x6f7dff, 0xb866ff, 0xff5cae]),
+            ],
+            peak: &[0xe2f4ff, 0xe6e8ff, 0xf2e4ff, 0xffe2f0],
+            by_level: false,
+        },
         // Dusk by the level: midnight, blue, violet, rose, near white (a
         // thermal camera's before: violet, crimson, orange, pale yellow).
         Visual::Spectrogram => Scheme {

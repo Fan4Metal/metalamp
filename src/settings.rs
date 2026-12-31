@@ -889,6 +889,9 @@ visuals! {
     /// A string per band held at a nut on the left, the levels running
     /// right along them as vibrating swells, plucked by the beats.
     Strata,
+    /// A pair of wings, a feather per band, the levels running out along
+    /// them from the middle; they beat with the tempo.
+    Wings,
     /// The spectrum's bands as colours rolling from the right.
     Spectrogram,
     /// A flight over a grid with mountains of the spectrum, a sun over
@@ -979,6 +982,7 @@ impl Visual {
             Visual::Mirror => tr!("Mirrored spectrum", "Зеркальный спектр"),
             Visual::Ridges => tr!("Ridges", "Хребты"),
             Visual::Strata => tr!("Strata", "Пласты"),
+            Visual::Wings => tr!("Wings", "Крылья"),
             Visual::Spectrogram => tr!("Spectrogram", "Спектрограмма"),
             Visual::Synthwave => tr!("Synthwave", "Синтвейв"),
             Visual::Hyperspace => tr!("Hyperspace", "Гиперпространство"),

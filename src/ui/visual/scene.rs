@@ -266,6 +266,7 @@ pub fn scene_for(visual: Visual) -> Box<dyn Scene> {
         Visual::Strings => Box::new(strings::Strings::new()),
         Visual::Synthwave => Box::new(synthwave::Synthwave::new()),
         Visual::Vortex => Box::new(vortex::Vortex::new()),
+        Visual::Wings => Box::new(wings::Wings::new()),
         Visual::Waveform => Box::new(waveform::Waveform::default()),
         Visual::Spectrum | Visual::Led | Visual::Curve | Visual::Mirror => {
             Box::new(spectrum::Spectrum::new(visual))

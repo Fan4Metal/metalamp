@@ -52,6 +52,7 @@ pub mod summer;
 pub mod synthwave;
 pub mod vortex;
 pub mod waveform;
+pub mod wings;
 
 use std::time::Instant;
 
